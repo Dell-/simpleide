@@ -28,7 +28,7 @@ impl Fixture {
         self.frame(cx);
     }
 
-    fn right_click(&self, at: (f32, f32), cx: &mut TestAppContext) {
+    pub(super) fn right_click(&self, at: (f32, f32), cx: &mut TestAppContext) {
         self.mouse_click(at, MouseButton::Right, Modifiers::default(), cx);
     }
 

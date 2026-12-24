@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::frame::app_setup::window_only;
+use crate::frame::user_facts::UserFacts;
 
 #[cfg(unix)]
 pub(crate) mod terminals;
@@ -17,26 +18,13 @@ pub(crate) mod terminals;
 const COMPONENTS: &[Component] =
     &[agent_tools_component::COMPONENT, file_tree_component::COMPONENT, editor_component::COMPONENT];
 
-/// A launch whose app home is this folder.
-struct AppHome(PathBuf);
-
-impl contract::LaunchFacts for AppHome {
-    fn helper(&self, _: &str) -> PathBuf {
-        PathBuf::new()
-    }
-
-    fn app_home(&self) -> Result<PathBuf, String> {
-        Ok(self.0.clone())
-    }
-}
-
 fn window_of(home: &Path, folder: &Path, cx: &mut TestAppContext) -> Fixture {
     window_with(COMPONENTS, home, folder, cx)
 }
 
 fn window_with(components: &'static [Component], home: &Path, folder: &Path, cx: &mut TestAppContext) -> Fixture {
     cx.executor().allow_parking();
-    let launch = Launch::prepare(components, &Choices::all_on(), Rc::new(AppHome(home.to_path_buf()))).unwrap();
+    let launch = Launch::prepare(components, &Choices::all_on(), Arc::new(UserFacts::new(None, Some(home)))).unwrap();
     cx.update(|cx| {
         ::frame::test_support::init_prepared(cx, None, &launch);
         terminal_component::test_support::use_shell(cx, "/bin/sh");

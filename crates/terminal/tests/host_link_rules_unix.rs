@@ -235,9 +235,18 @@ fn a_start_ends_within_its_deadline_and_leaves_no_process_and_no_socket() {
     let started = Instant::now();
     let verdict = start_within(helper, runtime.path().into(), Duration::from_secs(1));
     assert!(started.elapsed() < Duration::from_secs(3), "{:?} for a deadline of 1 s", started.elapsed());
-    assert_eq!(verdict, Err(LinkError::Start(StartFault::Silent)));
+    match verdict {
+        Err(LinkError::Start(StartFault::Silent { connect: Some(error) })) => {
+            assert!(error.contains("Connection refused"), "{error}");
+        }
+        other => panic!("{other:?}"),
+    }
     assert!(!bound.join().unwrap().exists(), "the socket is left");
     assert!(wait_dead(recorded_pid(&pid_file), Duration::from_secs(5)), "the helper is left");
+
+    let helper = script(dir.path(), "makes-no-socket", "exec sleep 60");
+    let verdict = start_within(helper, runtime.path().into(), Duration::from_millis(300));
+    assert_eq!(verdict, Err(LinkError::Start(StartFault::Silent { connect: None })));
 
     let helper = script(dir.path(), "exits-at-once", "exit 3");
     let started = Instant::now();

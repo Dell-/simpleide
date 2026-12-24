@@ -3,25 +3,25 @@
 use std::any::Any;
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::{Point, PointId};
 
 /// What `Component::start` gets: it gives its contributions here. The registry hands one `Start` to every component, so
 /// what is given is kept per point, in the order the components start.
 pub struct Start {
-    facts: Rc<dyn LaunchFacts>,
+    facts: Arc<dyn LaunchFacts>,
     given: Vec<(PointId, Box<dyn Any>)>,
 }
 
 impl Start {
     /// An empty start, for the registry.
     pub fn new() -> Self {
-        Self::with_facts(Rc::new(UnavailableLaunchFacts))
+        Self::with_facts(Arc::new(UnavailableLaunchFacts))
     }
 
     /// A fresh registry for a prepared launch.
-    pub fn with_facts(facts: Rc<dyn LaunchFacts>) -> Self {
+    pub fn with_facts(facts: Arc<dyn LaunchFacts>) -> Self {
         Self { facts, given: Vec::new() }
     }
 
@@ -63,8 +63,24 @@ pub struct CannotRun {
     pub fix: String,
 }
 
-/// The prepared launch facts given to prerequisite checks and every window's component start.
-pub trait LaunchFacts {
+/// Why this launch has no runtime folder to use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RuntimeProblem {
+    NoPlace,
+    Unusable { folder: PathBuf, fault: RuntimeFault },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RuntimeFault {
+    NotAFolder,
+    AnotherUsers,
+    /// The system's text of the error and nothing else.
+    Refused(String),
+}
+
+/// The prepared launch facts given to prerequisite checks and every window's component start. They hold the whole
+/// environment, so they have no `Debug`.
+pub trait LaunchFacts: Send + Sync {
     /// Locate a helper by its ordinary filename. An empty path means the path is unavailable.
     fn helper(&self, name: &str) -> PathBuf;
     /// Read an OS string from the captured environment.
@@ -74,6 +90,10 @@ pub trait LaunchFacts {
     /// The prepared, absolute application home or the reason it is unavailable.
     fn app_home(&self) -> Result<PathBuf, String> {
         Err("app home unavailable".into())
+    }
+    /// The user's runtime folder, made ready at each call.
+    fn runtime(&self) -> Result<PathBuf, RuntimeProblem> {
+        Err(RuntimeProblem::NoPlace)
     }
 }
 

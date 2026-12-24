@@ -23,7 +23,7 @@ allowed_deps() {
     editor) echo "image local_link regex rustix similar" ;;
     claude_code) echo "agent_sessions rustix serde_json" ;;
     codex) echo "agent_sessions rustix serde_json" ;;
-    file_tree) echo "log notify" ;;
+    file_tree) echo "log notify objc2-foundation" ;;
     agent_link) echo "local_link log serde_json" ;;
     ide_link) echo "local_link log serde_json tungstenite" ;;
     local_link) echo "getrandom log serde_json" ;;
@@ -297,11 +297,15 @@ mc6() {
   done < <(find crates components -path '*/src/*' -name '*.rs' ! -name '*_tests.rs' | sort)
 }
 
-# Only `run` (lib.rs) builds the per-user places from the real environment; no test does.
+# Only `run` (lib.rs) builds the per-user places from the real environment, and the launch facts (registry.rs) from the
+# variables they captured; no test does.
 mc15() {
   local hit
   while IFS= read -r hit; do
-    [[ "${hit%%:*}" == crates/frame/src/lib.rs ]] || fail 15 "$(echo "$hit" | cut -d: -f1,2): Places::from_env outside crates/frame/src/lib.rs"
+    case "${hit%%:*}" in
+      crates/frame/src/lib.rs | crates/frame/src/registry.rs) continue ;;
+    esac
+    fail 15 "$(echo "$hit" | cut -d: -f1,2): Places::from_env outside crates/frame/src/lib.rs and registry.rs"
   done < <(grep -rn 'Places::from_env' crates/frame/src crates/app/src crates/app/tests | grep -vE '^[^:]+:[0-9]+:\s*//')
 }
 

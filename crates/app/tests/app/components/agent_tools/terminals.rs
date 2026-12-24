@@ -5,6 +5,7 @@ use gpui_kit::assets::IconName;
 
 use super::*;
 use crate::components::terminal::starting::{Gate, silent_shell};
+use crate::frame::user_facts::UserFacts;
 
 const WITH_TERMINALS: &[Component] =
     &[agent_tools_component::COMPONENT, file_tree_component::COMPONENT, terminal_component::COMPONENT];
@@ -555,23 +556,6 @@ fn a_yes_to_typing_does_not_reach_the_shell_that_restart_waits_for(cx: &mut Test
     assert!(!folder.join("no").exists());
 }
 
-/// A launch whose app home and user's HOME are this folder.
-struct Homes(PathBuf);
-
-impl contract::LaunchFacts for Homes {
-    fn helper(&self, _: &str) -> PathBuf {
-        PathBuf::new()
-    }
-
-    fn var(&self, name: &str) -> Option<std::ffi::OsString> {
-        (name == ide_link::HOME_VARIABLE).then(|| self.0.clone().into())
-    }
-
-    fn app_home(&self) -> Result<PathBuf, String> {
-        Ok(self.0.clone())
-    }
-}
-
 // Breaks (bug): Claude Code that an agent starts in the window's first terminal does not find the window.
 #[gpui_kit::test]
 fn the_first_terminal_knows_the_port_when_an_agent_opens_it(cx: &mut TestAppContext) {
@@ -587,7 +571,7 @@ fn the_first_terminal_knows_the_port_when_an_agent_opens_it(cx: &mut TestAppCont
     std::fs::write(folder.join("a.txt"), "a\n").unwrap();
     switch::set(&home.join(agent_link::FOLDER), true).unwrap();
     cx.executor().allow_parking();
-    let launch = Launch::prepare(PARTS, &Choices::all_on(), Rc::new(Homes(home.clone()))).unwrap();
+    let launch = Launch::prepare(PARTS, &Choices::all_on(), Arc::new(UserFacts::new(Some(&home), Some(&home)))).unwrap();
     cx.update(|cx| {
         ::frame::test_support::init_prepared(cx, None, &launch);
         terminal_component::test_support::use_shell(cx, "/bin/sh");

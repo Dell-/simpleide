@@ -27,7 +27,9 @@ fn the_popover_waits_for_the_answer_asks_once_in_flight_and_again_every_second(c
     std::fs::create_dir(&folder).unwrap();
     cx.executor().allow_parking();
     let window_setup = setup(&install, install.binary()).apply(cx);
-    cx.update(|cx| ::frame::test_support::init_with_probe(cx, None, LIST, &Choices::all_on()));
+    cx.update(|cx| {
+        ::frame::test_support::init_with_probe(cx, None, LIST, &Choices::all_on(), crate::frame::test_facts(&[]))
+    });
     plan_items(vec![ItemPlan::named("stuck").hanging()]);
     let arg = Some(folder.as_os_str().to_owned());
     let start: StartInstance = Rc::new(|_| Ok(()));
@@ -76,7 +78,9 @@ fn a_background_program_is_a_row_in_the_background(cx: &mut TestAppContext) {
     std::fs::create_dir(&folder).unwrap();
     cx.executor().allow_parking();
     let window_setup = setup(&install, install.binary()).apply(cx);
-    cx.update(|cx| ::frame::test_support::init_with_probe(cx, None, LIST, &Choices::all_on()));
+    cx.update(|cx| {
+        ::frame::test_support::init_with_probe(cx, None, LIST, &Choices::all_on(), crate::frame::test_facts(&[]))
+    });
     plan_items(vec![ItemPlan::named("bash 1").running(Running::Background(Some("sleep".into())))]);
     let arg = Some(folder.as_os_str().to_owned());
     let start: StartInstance = Rc::new(|_| Ok(()));

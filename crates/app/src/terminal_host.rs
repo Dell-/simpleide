@@ -4,20 +4,18 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use terminal::host::{self, HostConfig};
-
-const NAME: &str = "simple-ide-terminal-host";
+use terminal::host::{self, HELPER_NAME, HostConfig};
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
         [option] if option == "--version" => {
-            println!("{NAME} {}", env!("CARGO_PKG_VERSION"));
+            println!("{HELPER_NAME} {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
         [option, runtime] if option == "--runtime" => serve(runtime.into()),
         _ => {
-            eprintln!("usage: {NAME} --version | --runtime <dir>");
+            eprintln!("usage: {HELPER_NAME} --version | --runtime <dir>");
             ExitCode::from(2)
         }
     }
@@ -32,7 +30,7 @@ fn serve(runtime: PathBuf) -> ExitCode {
     match served {
         Ok(()) => ExitCode::SUCCESS,
         Err(reason) => {
-            eprintln!("{NAME}: {reason}");
+            eprintln!("{HELPER_NAME}: {reason}");
             ExitCode::FAILURE
         }
     }

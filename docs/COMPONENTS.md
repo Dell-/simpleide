@@ -47,7 +47,7 @@ an existing component must react to.
   `start`.
 - **`start`**: `fn(&mut Start)`; it gives the component's contributions with `Start::contribute::<P>(value)` and does
   nothing else at launch. Read injected launch facts through `Start::facts()`
-  for the app home and environment values. The registry calls it only when the component is on, so an
+  for the app home, the runtime folder and environment values. The registry calls it only when the component is on, so an
   off component has no view, thread, watch or process.
 - **An item kind**: contribute `contract::points::ItemKind` (id, name, icon, least panel size, `home`, `new_item`,
   `restore`, panel actions, `opens_with_folder`, `single_panel`). `new_item` is `NewItem::Open(open)`:
@@ -78,7 +78,8 @@ an existing component must react to.
   frame routes it and answers `Routed`), `notices` (`PostNotice`: `post` gives a `NoticeKey`, `dismiss(key)` closes
   it), `folder_gone`, `contributions` (`Contributions`), `clock` (`Clock`) and `open_files` (an entity holding the paths of the files
   that have a tab in this window, as their tabs spell them; only the frame writes it; a part observes it, as the File tree
-  does for its bookmarks). No component builds a `Ports`.
+  does for its bookmarks) and `launch` (`Arc<dyn LaunchFacts>`, the facts of this launch, for a part that needs them after
+  `start` or off the UI thread). No component builds a `Ports`.
 - **An app-wide setup**: contribute `contract::points::AppSetup`, a `fn(&mut App)` that the frame's init runs once per
   process, before the first window; it binds keys and actions in the component's own key contexts and nothing else; details in section 5.
 - **Messages**: a `contract::Notice` is plain values (title, detail, the paths in them, `tone`, `actions`); the frame
@@ -91,8 +92,10 @@ an existing component must react to.
   from the `gpui-kit` re-export only (AR-2).
 - **Prepared launch facts**: `Start::facts()` reads the same owned snapshot used for the prerequisite queries.
   `helper` keeps its launch-time directory, `var` looks up a captured OS string and `app_home` returns the prepared
-  absolute `<HOME>/.simple-ide` directory or the reason it is unavailable. A component uses
-  these facts without rereading the process environment.
+  absolute `<HOME>/.simple-ide` directory or the reason it is unavailable. `runtime()` answers the
+  user's runtime folder, made ready (mode 0700) at each call, or a `RuntimeProblem`: `NoPlace`, or `Unusable { folder,
+  fault }` with `NotAFolder`, `AnotherUsers` or `Refused` (the system's text of the error). A component uses these facts
+  without rereading the process environment. They hold the whole environment, so they have no `Debug`.
 
 ## 4. What it needs
 
@@ -307,6 +310,8 @@ Its second contribution is one `file_tree_points::FolderMenu` entry (section 5):
   changes come back in the next window keeps them in `keep` and answers `is_kept`: the window then closes without a question.
 - **Version 6, added**: `WorkItem::saves_itself`, with a default; nothing to change. An item that answers true is saved at the close of
   its tab without a question; only a refused `save` leaves one.
+- **Version 6, added**: `WorkItem::kept_label`, with a default; nothing to change. An item whose tab shows a passing name
+  answers the one a restored tab is to have.
 - **Version 6, added**: `WorkItem::terminal`, with a default, and `Ports.terminals.by_use`; nothing to change. An item that shows a
   terminal of the service names its target.
 - **Version 6, added**: the point `SideHeaderElement` (section 5); nothing to change.

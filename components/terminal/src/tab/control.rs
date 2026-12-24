@@ -73,7 +73,7 @@ impl TerminalTab {
         match &mut self.state {
             State::Starting(starting) => starting.held.give_up_command(),
             State::Shell { view, .. } => view.update(cx, |view, _| view.give_up_command()),
-            State::NoShell => {}
+            State::NoShell(_) => {}
         }
         cx.notify();
     }

@@ -1,5 +1,9 @@
 //! User messages: one pattern, a stack of at most three, the same text once.
 
+mod terminal_host;
+
+pub use terminal_host::{HostFault, RuntimeFault, TerminalLaunchFault, TerminalStartFault, terminal_cannot_run};
+
 use std::ffi::OsStr;
 use std::ops::Range;
 use std::path::Path;
@@ -140,16 +144,6 @@ impl Notice {
             detail: "Check that its disk or network share is connected and that you may open it, then try again."
                 .into(),
             path: Some(prefix.len()..prefix.len() + path.len()),
-            detail_path: None,
-        }
-    }
-
-    pub fn terminals_do_not_work_here() -> Notice {
-        Notice {
-            id: 0,
-            title: "Cannot start a terminal: terminals do not work on this system yet.".into(),
-            detail: "Everything else works as usual.".into(),
-            path: None,
             detail_path: None,
         }
     }

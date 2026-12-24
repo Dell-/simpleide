@@ -34,10 +34,11 @@ impl Folder {
     }
 
     /// A script that outlives its hang-up: it notes the hang-up in `hup-<name>` and ends, with status 5, only when
-    /// the file `go` is there. `ready-<name>` says that the trap is set.
+    /// the file `go` is there. `ready-<name>` says that the trap is set. The note starts no program: on a busy PC
+    /// that can outlast the 2 s before the kill.
     pub fn stubborn(&self, name: &str) -> String {
         let body =
-            format!("trap 'touch hup-{name}' HUP\ntouch ready-{name}\nwhile [ ! -e go ]; do sleep 0.02; done\nexit 5");
+            format!("trap ': >hup-{name}' HUP\ntouch ready-{name}\nwhile [ ! -e go ]; do sleep 0.02; done\nexit 5");
         self.script(name, &body)
     }
 

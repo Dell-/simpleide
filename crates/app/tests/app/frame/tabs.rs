@@ -294,9 +294,12 @@ fn closing_the_window_ends_every_tab_first_and_waits_once(cx: &mut TestAppContex
     let closed = Instant::now();
     cx.update_window(app.window.into(), |_, window, _| window.remove_window()).unwrap();
     cx.run_until_parked();
+    let waited = closed.elapsed();
+    // One wait of 1.5 s for all tabs: not none, and not one per tab.
+    assert!((Duration::from_millis(1400)..Duration::from_millis(1900)).contains(&waited), "waited {waited:?}");
     for program in programs {
         wait_until_gone(program, Duration::from_secs(5));
     }
-    // One wait of 1.5 s for all tabs; a wait per tab, or none, is left to the 2 s kill of `Session::end`.
-    assert!(closed.elapsed() < Duration::from_millis(1900), "took {:?}", closed.elapsed());
+    // What ignores the hang-up is killed by the host, 2 s after it.
+    assert!(closed.elapsed() < Duration::from_secs(4), "took {:?}", closed.elapsed());
 }

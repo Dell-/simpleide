@@ -1,0 +1,10 @@
+# simple-ide build manifest
+format = 1
+version = 0.5.73
+commit = 3b610489d2a3dc86cfc10d2c20799a8f5850cf78
+published = 2026-12-24 02:30
+binary = simple-ide-0.5.73
+size = 78643224
+keeps = terminal 2
+helper = simple-ide-terminal-host 999432
+note = Updates from GitHub now come from the public repository, github.com/Dell-/simpleide.

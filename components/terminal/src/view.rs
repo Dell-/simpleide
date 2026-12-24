@@ -3,17 +3,19 @@
 use std::cell::{Cell, OnceCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use terminal::{
-    CursorShape, Frame, Key, Modifiers, Palette, Rgb, Session, SessionConfig, SessionEvent, Size, StartError,
+    CursorShape, Frame, HostLink, Key, Modifiers, Palette, Rgb, Session, SessionConfig, SessionEvent, Size, StartError,
 };
 
 mod files;
+mod ime;
 mod input;
 mod menu;
 mod mouse;
@@ -22,6 +24,7 @@ pub(crate) use files::Files;
 pub(crate) use input::typed;
 
 use crate::held::{Held, Input};
+use crate::window_state::LET_GO_AFTER;
 
 actions!(terminal, [SendTab, SendBackTab, CopySelection, PasteClipboard]);
 
@@ -55,6 +58,8 @@ struct Grid {
     cell_width: Pixels,
     cols: usize,
     lines: usize,
+    /// Row and column of the cell where the next text goes.
+    caret: Option<(usize, usize)>,
 }
 
 impl Grid {
@@ -66,14 +71,24 @@ impl Grid {
     }
 }
 
-/// The shell of the terminal ended by itself (`exit`, Ctrl+D, a kill).
-pub struct Ended;
+pub enum Ended {
+    /// `exit`, Ctrl+D, a kill.
+    ByItself,
+    HostLost,
+    Taken,
+}
+
+/// A program named the terminal's window.
+pub(crate) struct Titled(pub(crate) String);
 
 /// The user pressed into the terminal. The focus alone does not tell it: a menu can have it before the next draw.
 pub(crate) struct Pressed;
 
 pub struct TerminalView {
     session: Rc<Session>,
+    hosted: bool,
+    told_to_end: Cell<bool>,
+    waited_since: Cell<Option<Instant>>,
     focus: FocusHandle,
     grid: Rc<Cell<Grid>>,
     font: Rc<OnceCell<Font>>,
@@ -96,6 +111,8 @@ pub struct TerminalView {
     /// The left press on a file name, until it is a click or a drag.
     held: Option<files::Held>,
     menu: Option<menu::OpenMenu>,
+    /// Text that is not complete yet: the shell gets nothing of it before it is.
+    composed: SharedString,
     /// What waits for the shell's first output.
     typeahead: Held,
     /// Ends the drag when the window loses the focus: the release may go to another program.
@@ -106,42 +123,51 @@ pub struct TerminalView {
 /// A started shell and its events, before the view that shows it exists.
 pub(crate) struct Started {
     session: Session,
+    hosted: bool,
     events: UnboundedReceiver<SessionEvent>,
 }
 
 impl Started {
     /// Ends a shell that no tab will show; the answer asks whether it is gone.
     pub(crate) fn end(self) -> terminal::Gone {
+        let let_go_at = self.hosted.then(|| Instant::now() + LET_GO_AFTER);
         self.session.end();
         let session = self.session;
-        Box::new(move || session.is_gone())
+        Box::new(move || session.is_gone() || let_go_at.is_some_and(|at| Instant::now() >= at))
     }
 }
 
-/// Starts `shell` in `folder`.
-pub(crate) fn start(shell: String, folder: PathBuf, env: Vec<(String, String)>) -> Result<Started, StartError> {
+/// Starts `shell` in `folder`: in `host` by `deadline`, else as the app's own child.
+pub(crate) fn start(
+    shell: String,
+    folder: PathBuf,
+    env: Vec<(String, String)>,
+    host: Option<Arc<HostLink>>,
+    deadline: Option<Instant>,
+) -> Result<Started, StartError> {
+    let hosted = host.is_some();
     let (tx, events) = unbounded();
     let config = SessionConfig {
         shell,
         folder,
         size: Size { cols: 80, lines: 24, cell_width: 8, cell_height: LINE_HEIGHT as u16 },
         palette: terminal_palette(),
-        host: None,
+        host,
         env,
-        deadline: None,
+        deadline,
     };
     let session = Session::start(config, move |event| {
         // The receiver is gone only when the view is.
         let _ = tx.unbounded_send(event);
     })?;
-    Ok(Started { session, events })
+    Ok(Started { session, hosted, events })
 }
 
 impl TerminalView {
     /// `held` is sent once the shell has written something, or after `FIRST_OUTPUT` without it: typed before the
     /// prompt, it would be shown twice.
     pub(crate) fn new(started: Started, files: Files, focus: FocusHandle, held: Held, cx: &mut Context<Self>) -> Self {
-        let Started { session, events: mut rx } = started;
+        let Started { session, hosted, events: mut rx } = started;
         let task = cx.spawn(async move |this, cx| {
             while let Some(first) = rx.next().await {
                 // Everything queued so far is one update, one repaint.
@@ -165,6 +191,9 @@ impl TerminalView {
         }
         Self {
             session: Rc::new(session),
+            hosted,
+            told_to_end: Cell::new(false),
+            waited_since: Cell::new(None),
             focus,
             grid: Rc::default(),
             font: Rc::default(),
@@ -179,6 +208,7 @@ impl TerminalView {
             unanswered: terminal::Unanswered::default(),
             held: None,
             menu: None,
+            composed: SharedString::default(),
             typeahead: held,
             _deactivation: None,
             _events: task,
@@ -205,7 +235,21 @@ impl TerminalView {
 
     /// Ends the shell and its programs without waiting.
     pub fn end(&self) {
+        self.told_to_end.set(true);
         self.session.end();
+    }
+
+    /// A shell of the host that was told to end: it may still hold the link to the host. Whether it has gone is not
+    /// asked here.
+    pub(crate) fn awaits_release(&self) -> bool {
+        self.hosted && self.told_to_end.get()
+    }
+
+    /// How long ago the first call was.
+    pub(crate) fn time_since_first_look(&self, now: Instant) -> Duration {
+        let since = self.waited_since.get().unwrap_or(now);
+        self.waited_since.set(Some(since));
+        now - since
     }
 
     pub(crate) fn shell_pid(&self) -> Option<u32> {
@@ -235,8 +279,23 @@ impl TerminalView {
         if events.contains(&SessionEvent::Output) {
             self.send_held();
         }
+        // Only the last of a batch is still true.
+        let title = events.iter().rev().find_map(|event| match event {
+            SessionEvent::Title(title) => Some(title.clone()),
+            _ => None,
+        });
+        if let Some(title) = title {
+            cx.emit(Titled(title));
+        }
         if events.contains(&SessionEvent::Exited) {
-            cx.emit(Ended);
+            // The host stays while the window is attached, so a shell that ends by itself leaves the link whole.
+            cx.emit(if self.session.taken() {
+                Ended::Taken
+            } else if self.session.host_lost() {
+                Ended::HostLost
+            } else {
+                Ended::ByItself
+            });
         }
         if self.echo.get() == Echo::WaitingForOutput {
             contract::probe::stamp("echo", cx);
@@ -355,8 +414,12 @@ fn paint(
     if (known.cols, known.lines) != (cols, lines) {
         session.resize(fit);
     }
-    grid.set(Grid { origin: bounds.origin, cell_width: cell_w, cols, lines });
     let frame = session.frame();
+    let now = Grid { origin: bounds.origin, cell_width: cell_w, cols, lines, caret: frame.caret };
+    grid.set(now);
+    if focused && (known.origin, known.caret) != (now.origin, now.caret) {
+        window.invalidate_character_coordinates();
+    }
     paint_frame(&frame, bounds.origin, cell_w, &base_font, focused, window, cx);
 }
 
@@ -429,6 +492,7 @@ fn paint_frame(
 impl EventEmitter<Ended> for TerminalView {}
 
 impl EventEmitter<Pressed> for TerminalView {}
+impl EventEmitter<Titled> for TerminalView {}
 
 impl Focusable for TerminalView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -443,6 +507,7 @@ impl Render for TerminalView {
         let echo = self.echo.clone();
         let focused = self.focus.is_focused(window);
         let font = self.font.clone();
+        let (view, focus, composed) = (cx.entity(), self.focus.clone(), self.composed.clone());
         let held = (self.reported_press.is_some() || self.held.is_some()).then(|| cx.entity().downgrade());
         let terminal = div()
             .id("terminal")
@@ -478,14 +543,18 @@ impl Render for TerminalView {
                     |_, _, _| (),
                     move |bounds, _, window, cx| {
                         // A drag the program has the mouse for goes on outside the terminal (xterm, VTE).
-                        if let Some(view) = held {
+                        if let Some(held) = held {
                             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                                 if phase == DispatchPhase::Bubble {
-                                    view.update(cx, |this, cx| this.on_mouse_move(event, window, cx)).ok();
+                                    held.update(cx, |this, cx| this.on_mouse_move(event, window, cx)).ok();
                                 }
                             });
                         }
                         paint(bounds, &session, &grid, &font, focused, window, cx);
+                        if let Some(font) = font.get() {
+                            ime::paint_composed(composed, grid.get(), font.clone(), window, cx);
+                        }
+                        window.handle_input(&focus, ElementInputHandler::new(bounds, view), cx);
                         if echo.get() == Echo::WaitingForPaint {
                             echo.set(Echo::Idle);
                             contract::probe::stamp("paint_end", cx);

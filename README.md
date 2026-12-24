@@ -35,7 +35,7 @@ Questions, bugs and proposals: open an issue. Code: [how to contribute](CONTRIBU
 | System | State |
 |---|---|
 | Linux x86_64 | Released, with an installer and updates |
-| macOS (Apple silicon) | Released as an archive, not signed; no installer, no updates and no deleting to the trash yet |
+| macOS (Apple silicon) | Released as an archive, not signed; no installer and no updates yet |
 | Windows x86_64 | Released as an archive, not signed, but not ready for use: the window was never tested, and terminals and deleting to the trash do not work yet |
 
 Linux needs a Vulkan driver, a Wayland or X11 session, fontconfig with a monospace font, libxkbcommon (and

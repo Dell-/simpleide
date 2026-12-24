@@ -233,8 +233,9 @@ impl Shared {
         if registry.shells.remove(&session).is_none() {
             return;
         }
-        let owner = registry.owner.as_ref().map(|owner| owner.writer.clone());
-        let done = registry.shells.is_empty() && owner.is_none();
+        let done = registry.shells.is_empty() && registry.owner.is_none();
+        // With the host itself going, the end of the connection says it: an `Exited` would read as the shell's own end.
+        let owner = registry.owner.as_ref().filter(|_| !registry.ending).map(|owner| owner.writer.clone());
         if done {
             registry.mark_ending();
         }

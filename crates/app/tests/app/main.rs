@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use file_tree_component::test_support::TreeView;
@@ -25,5 +26,6 @@ mod frame;
 mod menu;
 mod scratch_env;
 mod temp_home;
+mod warnings;
 
 use self::frame::*;

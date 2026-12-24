@@ -47,10 +47,10 @@ pub mod test_support {
         probe: Option<std::path::PathBuf>,
         components: &[contract::Component],
         choices: &component_set::Choices,
+        facts: crate::registry::ExecutableLaunchFacts,
     ) {
         contract::probe::install(probe, cx);
-        let facts = crate::registry::ExecutableLaunchFacts::new(None);
-        let launch = crate::registry::Launch::prepare(components, choices, std::rc::Rc::new(facts));
+        let launch = crate::registry::Launch::prepare(components, choices, std::sync::Arc::new(facts));
         crate::init(cx, launch.ok());
     }
 
@@ -67,6 +67,7 @@ pub mod test_support {
 }
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// The theme and the key bindings.
 fn init(cx: &mut App, launch: Option<Launch>) {
@@ -127,7 +128,7 @@ pub fn run(
     let projects = projects_setup(restart_file.is_some(), folder_arg.is_none());
     let own_exe = std::env::current_exe().ok();
     let prepare_start = std::time::Instant::now();
-    let launch = Launch::prepare(components, &choices, Rc::new(ExecutableLaunchFacts::capture(own_exe.as_deref())))
+    let launch = Launch::prepare(components, &choices, Arc::new(ExecutableLaunchFacts::capture(own_exe.as_deref())))
         .expect("the composition list passes its check");
     let prepare_time = prepare_start.elapsed();
     let own_exe = own_exe.unwrap_or_default();

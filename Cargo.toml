@@ -28,7 +28,7 @@ edition = "2024"
 rust-version = "1.100"
 publish = false
 license = "Apache-2.0"
-version = "0.5.74"
+version = "0.5.76"
 
 [workspace.dependencies]
 gpui-kit = "1.0"

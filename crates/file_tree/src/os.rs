@@ -18,7 +18,17 @@ pub fn to_trash(path: &Path) -> Result<(), String> {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+/// Asks the system itself, which needs no permission to control the Finder.
+#[cfg(target_os = "macos")]
+pub fn to_trash(path: &Path) -> Result<(), String> {
+    use objc2_foundation::{NSFileManager, NSURL};
+
+    let url = NSURL::from_file_path(path).ok_or("The path cannot be given to the system.")?;
+    let moved = NSFileManager::defaultManager().trashItemAtURL_resultingItemURL_error(&url, None);
+    moved.map_err(|error| error.localizedDescription().to_string())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn to_trash(_path: &Path) -> Result<(), String> {
     Err(String::from("Moving to the trash is not available on this system yet."))
 }

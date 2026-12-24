@@ -6,7 +6,7 @@ use super::starting::{Gate, silent_shell};
 use super::*;
 use crate::components::agent_tools::terminals::rename_tab;
 
-const AGAIN: &str = "Install or repair it, then try again. Or fix the SHELL variable (when it is not set, /bin/sh is \
+pub(super) const AGAIN: &str = "Install or repair it, then try again. Or fix the SHELL variable (when it is not set, /bin/sh is \
                      used), then open simple-ide again.";
 const GONE: &str = "Close its tab and open a terminal in another folder.";
 #[cfg(unix)]
@@ -160,15 +160,15 @@ fn each_reason_has_its_own_notice_and_button(cx: &mut TestAppContext) {
     assert_eq!(app.toasts(cx), [with_button(&three)]);
 }
 
-// Breaks: "Install or repair it" and a Try Again that can never help on a system that starts no shell.
+// Breaks: a system that starts no shell, where Terminal is off, blamed on the SHELL variable.
 #[gpui_kit::test]
-fn a_system_that_starts_no_shell_is_told_without_a_button(cx: &mut TestAppContext) {
+fn a_system_that_starts_no_shell_blames_no_shell(cx: &mut TestAppContext) {
     let (_guard, folder) = dir();
-    cx.update(terminal_component::test_support::no_shells);
+    cx.update(|cx| terminal_component::test_support::use_shell_path(cx, ::terminal::ShellPath::None));
     let app = open(cx, Some(&folder));
     assert!(app.not_started(cx).is_some());
-    let title = "Cannot start a terminal: terminals do not work on this system yet.";
-    assert_eq!(app.toasts(cx), [(title.into(), "Everything else works as usual.".into(), Vec::<String>::new())]);
+    let title = "Cannot start a terminal: it did not start.";
+    assert_eq!(app.toasts(cx), [(title.into(), "Try again in a moment.".into(), vec!["Try Again".into()])]);
 }
 
 // Breaks: a folder that is gone blamed on the SHELL variable, with a button that can never help.

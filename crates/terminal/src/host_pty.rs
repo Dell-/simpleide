@@ -1,6 +1,6 @@
 //! alacritty's pseudo terminal interface over a host's data connection and the exit signal.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::sync::{Arc, Mutex};
 
@@ -20,11 +20,35 @@ const CHILD_EVENT_TOKEN: usize = 1;
 /// The event loop is built with `drain_on_exit`, so output written before the exit is read before it.
 pub(crate) struct HostPty {
     /// The connection, after the bytes `read_first` gave.
-    data: io::Chain<io::Cursor<Vec<u8>>, Stream>,
+    data: io::Chain<io::Cursor<Vec<u8>>, Data>,
     /// The read end of the exit pipe: it hangs up when the signal is given.
     exit_pipe: Stream,
     status: Arc<Mutex<Option<i32>>>,
     resize: Box<dyn Fn(WindowSize) + Send>,
+}
+
+/// The data connection as the event loop may see it. The loop ends on an error of either side and then never asks for
+/// the exit, so a broken connection reads as ended and takes what is written; the exit signal follows it.
+pub(crate) struct Data(Stream);
+
+fn passes(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted)
+}
+
+impl Read for Data {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buffer).or_else(|error| if passes(&error) { Err(error) } else { Ok(0) })
+    }
+}
+
+impl Write for Data {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes).or_else(|error| if passes(&error) { Err(error) } else { Ok(bytes.len()) })
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
 }
 
 /// The sending end of a `HostPty`'s exit signal: the control reader calls it when `Exited` arrives.
@@ -41,7 +65,7 @@ impl HostPty {
         exit_pipe.set_nonblocking(true)?;
         let status = Arc::new(Mutex::new(None));
         let signal = ExitSignal { exit_pipe: signal_pipe, status: status.clone() };
-        let data = io::Cursor::new(Vec::new()).chain(data);
+        let data = io::Cursor::new(Vec::new()).chain(Data(data));
         Ok((HostPty { data, exit_pipe, status, resize }, signal))
     }
 
@@ -62,26 +86,26 @@ impl ExitSignal {
 }
 
 impl EventedReadWrite for HostPty {
-    type Reader = io::Chain<io::Cursor<Vec<u8>>, Stream>;
-    type Writer = Stream;
+    type Reader = io::Chain<io::Cursor<Vec<u8>>, Data>;
+    type Writer = Data;
 
     unsafe fn register(&mut self, poll: &Arc<Poller>, mut interest: Event, mode: PollMode) -> io::Result<()> {
         interest.key = READ_WRITE_TOKEN;
         // SAFETY: the sockets live as long as `self`, which the loop deregisters before it drops it.
         unsafe {
-            poll.add_with_mode(self.data.get_ref().1, interest, mode)?;
+            poll.add_with_mode(&self.data.get_ref().1.0, interest, mode)?;
             poll.add_with_mode(&self.exit_pipe, Event::readable(CHILD_EVENT_TOKEN), PollMode::Level)
         }
     }
 
     fn reregister(&mut self, poll: &Arc<Poller>, mut interest: Event, mode: PollMode) -> io::Result<()> {
         interest.key = READ_WRITE_TOKEN;
-        poll.modify_with_mode(self.data.get_ref().1, interest, mode)?;
+        poll.modify_with_mode(&self.data.get_ref().1.0, interest, mode)?;
         poll.modify_with_mode(&self.exit_pipe, Event::readable(CHILD_EVENT_TOKEN), PollMode::Level)
     }
 
     fn deregister(&mut self, poll: &Arc<Poller>) -> io::Result<()> {
-        poll.delete(self.data.get_ref().1)?;
+        poll.delete(&self.data.get_ref().1.0)?;
         poll.delete(&self.exit_pipe)
     }
 
@@ -89,7 +113,7 @@ impl EventedReadWrite for HostPty {
         &mut self.data
     }
 
-    fn writer(&mut self) -> &mut Stream {
+    fn writer(&mut self) -> &mut Data {
         self.data.get_mut().1
     }
 }

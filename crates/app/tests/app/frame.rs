@@ -56,6 +56,7 @@ mod ports;
 mod restart_port;
 mod terminal_ports;
 mod unsaved_close;
+pub(crate) mod user_facts;
 mod window_shapes;
 
 pub(crate) use panels::*;

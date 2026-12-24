@@ -28,6 +28,11 @@ pub trait WorkItem {
     }
     /// The name the user gave the tab, one line without spaces round it; empty: the item's own one again.
     fn rename(&mut self, _name: &str) {}
+    /// The label the window's layout keeps, under which a restored tab comes back (`RestoreItem`). An item whose tab
+    /// shows a passing name answers the lasting one.
+    fn kept_label(&self, cx: &App) -> String {
+        self.tab(cx).label
+    }
     /// What one of the kind's panel actions (`PanelAction::id`) does to this item; `folder` is the open folder.
     fn act(&mut self, _action: &'static str, _folder: &Path, _cx: &mut App) -> Result<(), Notice> {
         Ok(())

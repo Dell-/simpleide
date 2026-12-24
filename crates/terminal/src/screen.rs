@@ -150,6 +150,8 @@ pub struct Frame {
     pub selection: Vec<Span>,
     /// `None` when the program hid the cursor or the view is scrolled back.
     pub cursor: Option<Cursor>,
+    /// Row and column where the next text goes, the cursor hidden or not; none while the view is scrolled back.
+    pub caret: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -184,6 +186,8 @@ impl EventListener for Listener {
         match event {
             Event::Wakeup => (self.on_event)(SessionEvent::Output),
             Event::Exit => (self.on_event)(SessionEvent::Exited),
+            Event::Title(title) => (self.on_event)(SessionEvent::Title(title)),
+            Event::ResetTitle => (self.on_event)(SessionEvent::Title(String::new())),
             // Answers to the program's queries (cursor position, device attributes, colours): Claude Code asks.
             Event::PtyWrite(text) => self.write(text.into_bytes()),
             Event::ColorRequest(index, format) => {
@@ -374,6 +378,7 @@ impl Screen {
             text: Vec::new(),
             selection: Vec::new(),
             cursor: self.cursor(&term, content.cursor.shape, content.cursor.point, offset),
+            caret: (offset == 0).then_some((content.cursor.point.line.0 as usize, content.cursor.point.column.0)),
         };
         // Index of the text run the next narrow cell may extend.
         let mut open_run: Option<usize> = None;

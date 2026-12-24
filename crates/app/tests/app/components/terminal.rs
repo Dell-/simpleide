@@ -7,7 +7,23 @@ mod busy_answer;
 mod context_menu;
 mod file_links;
 #[cfg(all(target_os = "linux", feature = "terminal"))]
+mod host_failures;
+#[cfg(all(target_os = "linux", feature = "terminal"))]
+mod host_gone;
+#[cfg(all(target_os = "linux", feature = "terminal"))]
+mod host_hangs;
+#[cfg(all(target_os = "linux", feature = "terminal"))]
 mod host_helper_linux;
+#[cfg(all(target_os = "linux", feature = "terminal"))]
+mod host_reasons;
+#[cfg(all(target_os = "linux", feature = "terminal"))]
+mod hosted;
+#[cfg(all(target_os = "linux", feature = "terminal"))]
+mod hosted_private;
+#[cfg(all(target_os = "linux", feature = "terminal"))]
+mod hosted_world;
+#[cfg(all(target_os = "linux", feature = "terminal"))]
+mod launch_check;
 mod panel_list;
 mod restart_confirm;
 mod split_menu;

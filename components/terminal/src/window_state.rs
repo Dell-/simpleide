@@ -4,29 +4,39 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 use std::{io, panic};
 
 use contract::{
-    ItemEnded, ItemKey, OpenFile, Ports, PostNotice, TerminalFacts, TerminalScope, TerminalTarget, WINDOW_VARIABLE,
-    WindowParts,
+    ItemEnded, ItemKey, LaunchFacts, OpenFile, Ports, PostNotice, TerminalFacts, TerminalScope, TerminalTarget,
+    WINDOW_VARIABLE, WindowParts,
 };
 use gpui_kit::{App, Entity};
-use terminal::{Gone, Opener, StartError, TerminalNames};
+use terminal::{Gone, HostLink, OPEN_LIMIT, Opener, ShellPath, StartError, TerminalNames, host};
 use terminal_points::{ShellVariables, Variables};
 
-use crate::start_failed::{Failure, StartFailed};
-use crate::tab::{Answer, TerminalTab};
+use crate::start_failed::{Failure, NoHost, StartFailed};
+use crate::tab::{Asked, TerminalTab};
 use crate::view::{self, Files, Started, TerminalView};
 
 /// The window close waits this long for the shells to go before it kills them.
 const CLOSE_WAIT: Duration = Duration::from_millis(1500);
+/// How often a closed shell of the host is asked whether it is gone: the host says nothing to a closed session.
+const RELEASE_EVERY: Duration = Duration::from_millis(100);
+/// A closed shell of a host that hangs is never reported gone: it is let go after this, well past the host's own kill.
+pub(crate) const LET_GO_AFTER: Duration = Duration::from_secs(4);
+/// The link gives up this long before the tab does, so that the reason it names arrives in time.
+const ANSWER_LEAD: Duration = Duration::from_millis(100);
 
 /// One start of a shell, as the settings were at the press.
 struct Request {
     shell: String,
     folder: PathBuf,
     env: Vec<(String, String)>,
+    shells: ShellPath,
+    host_env: Vec<(String, String)>,
+    pressed: Instant,
 }
 
 #[derive(Default)]
@@ -37,6 +47,8 @@ pub(crate) struct TerminalWindow {
     /// Every shell started and not yet gone: a closed terminal's shell may run until the kill after 2 s, so the window
     /// close still waits for it.
     shells: RefCell<Vec<Entity<TerminalView>>>,
+    releasing: Cell<bool>,
+    launch: OnceCell<Arc<dyn LaunchFacts>>,
     /// The open terminals, in the order they were opened.
     rows: RefCell<Vec<Row>>,
     last_row: Cell<u64>,
@@ -79,17 +91,30 @@ impl TerminalWindow {
 
     /// Before the window's first shell.
     pub(crate) fn hear(&self, parts: &WindowParts, ports: &Ports) {
+        self.launch.get_or_init(|| ports.launch.clone());
         self.variables
             .get_or_init(|| ports.contributions.of::<ShellVariables>().iter().map(|make| make(parts)).collect());
     }
 
     /// Asks for a new shell in `folder`; a file clicked in it goes to `open_file`.
-    pub(crate) fn ask(&self, folder: &Path, open_file: OpenFile, cx: &App) -> (Answer, Files) {
+    pub(crate) fn ask(&self, folder: &Path, open_file: OpenFile, cx: &App) -> Asked {
         let given = self.variables.get().into_iter().flatten().flat_map(|given| given());
         let env = given.map(|(name, value)| (name.to_string(), value)).chain(extra_env(cx)).collect();
-        let request = Request { shell: shell(cx), folder: folder.into(), env };
-        let answer = self.opener.get_or_init(|| opener(cx)).ask(request);
-        (answer, Files { open: open_file, folder: folder.into() })
+        let request = Request {
+            shell: shell(cx),
+            folder: folder.into(),
+            env,
+            shells: shell_path(cx),
+            host_env: host_env(cx),
+            pressed: Instant::now(),
+        };
+        let limit = (request.shells == ShellPath::Host).then_some(OPEN_LIMIT);
+        let opener = self.opener.get_or_init(|| {
+            let launch = self.launch.get().expect("the window hears its ports before its first shell");
+            opener(launch.clone(), cx)
+        });
+        let answer = opener.ask(request);
+        Asked { answer, limit, files: Files { open: open_file, folder: folder.into() } }
     }
 
     /// The window close waits for this shell from now on.
@@ -100,6 +125,49 @@ impl TerminalWindow {
         if let Some(row) = self.rows.borrow_mut().iter_mut().find(|row| row.id == id) {
             row.left_by_program = false;
         }
+    }
+
+    /// The terminal's shell went with its host or was taken over: the session is dropped, and the link with the last.
+    pub(crate) fn let_go(&self, id: u64, view: &Entity<TerminalView>) {
+        self.retire(id);
+        self.shells.borrow_mut().retain(|of| of != view);
+    }
+
+    /// Lets go of the closed shells once they are gone: the link to the host goes with the last of its sessions, and
+    /// the host with the link.
+    pub(crate) fn release_closed(self: &Rc<Self>, cx: &mut App) {
+        if !self.awaits_release(cx) || self.releasing.replace(true) {
+            return;
+        }
+        let window = Rc::downgrade(self);
+        cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor().timer(RELEASE_EVERY).await;
+                let Some(window) = window.upgrade() else { return };
+                let waiting = cx.update(|cx| {
+                    let now = cx.background_executor().now();
+                    window.shells.borrow_mut().retain(|view| {
+                        let view = view.read(cx);
+                        !view.is_gone() && !(view.awaits_release() && view.time_since_first_look(now) >= LET_GO_AFTER)
+                    });
+                    window.awaits_release(cx)
+                });
+                if !waiting {
+                    window.releasing.set(false);
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn awaits_release(&self, cx: &App) -> bool {
+        self.shells.borrow().iter().any(|view| view.read(cx).awaits_release())
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn releasing(&self) -> bool {
+        self.releasing.get()
     }
 
     pub(crate) fn enlist(
@@ -127,7 +195,7 @@ impl TerminalWindow {
         id
     }
 
-    /// The terminal's shell is replaced or did not start: who held the old target holds nothing.
+    /// The terminal's shell is replaced, gone or did not start: who held the old target holds nothing.
     fn retire(&self, id: u64) {
         let mut rows = self.rows.borrow_mut();
         let Some(row) = rows.iter_mut().find(|row| row.id == id) else { return };
@@ -151,7 +219,7 @@ impl TerminalWindow {
 
     /// The user starts the shell again, in `folder` or where it was last asked for. The press itself ends an agent's
     /// right to the tab, before anything is held for the new shell, which is the user's.
-    pub(crate) fn start_again(&self, id: u64, folder: Option<&Path>, cx: &mut App) {
+    pub(crate) fn start_again(self: &Rc<Self>, id: u64, folder: Option<&Path>, cx: &mut App) {
         self.failed.forget(id, cx);
         self.retire(id);
         let row = self.rows.borrow_mut().iter_mut().find(|row| row.id == id).map(|row| {
@@ -162,8 +230,9 @@ impl TerminalWindow {
             (row.folder.clone(), row.open_file.clone(), row.tab.clone())
         });
         let Some((folder, open_file, tab)) = row else { return };
-        let (answer, files) = self.ask(&folder, open_file, cx);
-        tab.update(cx, |tab, cx| tab.restart(answer, files, cx));
+        let asked = self.ask(&folder, open_file, cx);
+        tab.update(cx, |tab, cx| tab.restart(asked, cx));
+        self.release_closed(cx);
     }
 
     /// The program that opened the terminal, unless the user has started it again.
@@ -262,11 +331,10 @@ impl TerminalWindow {
 /// The thread that starts the window's shells. A start that panics is a failed start, else the thread would die with
 /// every later terminal waiting for it.
 #[cfg_attr(not(feature = "test-support"), allow(unused_variables))]
-fn opener(cx: &App) -> Opener<Request, Result<Started, Failure>> {
+fn opener(launch: Arc<dyn LaunchFacts>, cx: &App) -> Opener<Request, Result<Started, Failure>> {
     #[cfg(feature = "test-support")]
     let before = cx.try_global::<crate::test_support::BeforeStart>().map(|hook| hook.0.clone());
-    #[cfg(feature = "test-support")]
-    let no_shells = cx.has_global::<crate::test_support::NoShells>();
+    let window_host = Mutex::new(WindowHost::default());
     let start = move |request: Request| {
         let program = request.shell.clone();
         let started = panic::catch_unwind(panic::AssertUnwindSafe(|| {
@@ -282,12 +350,26 @@ fn opener(cx: &App) -> Opener<Request, Result<Started, Failure>> {
                     kind => Failure::FolderClosed(request.folder, kind),
                 });
             }
-            #[cfg(feature = "test-support")]
-            if no_shells {
-                let kind = io::ErrorKind::Unsupported;
-                return Err(Failure::Start(StartError::Shell { program: request.shell, kind }));
+            let host = match request.shells {
+                ShellPath::Host => {
+                    let mut host = window_host.lock().unwrap_or_else(PoisonError::into_inner);
+                    Some(host.for_request(&*launch, &request.host_env, request.pressed)?)
+                }
+                ShellPath::Direct => None,
+                // Terminal is off on such a system.
+                ShellPath::None => return Err(Failure::NotStarted),
+            };
+            let (link, deadline) = host.unzip();
+            let started = view::start(request.shell, request.folder, request.env, link.clone(), deadline);
+            if let (Err(error), Some((link, deadline))) = (&started, link.zip(deadline)) {
+                let mut host = window_host.lock().unwrap_or_else(PoisonError::into_inner);
+                let lost = host.open_failed(link, deadline, error);
+                // A lost link's socket may be gone too, with no terminal left to close.
+                if lost && matches!(error, StartError::Host { .. }) {
+                    return Err(Failure::NotStarted);
+                }
             }
-            view::start(request.shell, request.folder, request.env).map_err(Failure::Start)
+            started.map_err(Failure::Start)
         }));
         started.unwrap_or(Err(Failure::Start(StartError::Shell { program, kind: io::ErrorKind::Other })))
     };
@@ -299,6 +381,92 @@ fn opener(cx: &App) -> Opener<Request, Result<Started, Failure>> {
     })
 }
 
+/// The window's host, as the thread that starts its shells knows it.
+#[derive(Default)]
+struct WindowHost {
+    /// Weak: only the sessions keep the link, so the host exits with the window's last shell.
+    link: Weak<HostLink>,
+    /// The last failure of the link as a whole, and when it was known.
+    failed: Option<(Instant, NoHost)>,
+}
+
+impl WindowHost {
+    /// The link for a request's turn, and by when its shell is to be open.
+    fn for_request(
+        &mut self,
+        launch: &dyn LaunchFacts,
+        env: &[(String, String)],
+        pressed: Instant,
+    ) -> Result<(Arc<HostLink>, Instant), Failure> {
+        // It answers every request that was asked before it was known; a later press tries again.
+        if let Some((_, fault)) = self.failed.as_ref().filter(|(known, _)| pressed < *known) {
+            return Err(Failure::NoHost(fault.clone()));
+        }
+        let deadline = pressed + OPEN_LIMIT - ANSWER_LEAD;
+        if Instant::now() >= deadline {
+            return Err(Failure::NotStarted);
+        }
+        if let Some(link) = self.link.upgrade().filter(|link| !link.is_lost() && !link.is_taken()) {
+            return Ok((link, deadline));
+        }
+        let helper = launch.helper(host::HELPER_NAME);
+        let runtime = launch.runtime().map_err(|problem| self.fail(NoHost::Runtime(problem)))?;
+        if !host::socket_fits(&runtime) {
+            return Err(self.fail(NoHost::PathTooLong(runtime)));
+        }
+        match HostLink::start(&helper, &runtime, env, deadline) {
+            Ok(link) => {
+                let link = Arc::new(link);
+                self.link = Arc::downgrade(&link);
+                Ok((link, deadline))
+            }
+            Err(error) => Err(self.fail(NoHost::Link { runtime, error })),
+        }
+    }
+
+    /// A failed open may be the host's failure as a whole. A host that let the time pass and has no other shell goes with
+    /// that open: the terminals that waited behind it have too little time left for another one.
+    /// Returns whether the link is lost.
+    fn open_failed(&mut self, link: Arc<HostLink>, deadline: Instant, error: &StartError) -> bool {
+        let lost = link.is_lost();
+        drop(link);
+        let fault = if lost {
+            Some(NoHost::Lost)
+        } else if Instant::now() >= deadline && self.link.strong_count() == 0 {
+            Some(NoHost::Unanswered)
+        } else {
+            None
+        };
+        // The notice does not tell these kinds apart.
+        let kind = match error {
+            StartError::Host { kind } => Some(format!(" ({kind:?})")),
+            _ => None,
+        };
+        match fault {
+            Some(fault) => {
+                log::warn!("terminal host: {fault}{}", kind.unwrap_or_default());
+                self.remember(fault);
+            }
+            None => {
+                if let Some(kind) = kind {
+                    log::warn!("terminal host: a terminal did not open{kind}");
+                }
+            }
+        }
+        lost
+    }
+
+    fn fail(&mut self, fault: NoHost) -> Failure {
+        log::warn!("terminal host: {fault}");
+        self.remember(fault.clone());
+        Failure::NoHost(fault)
+    }
+
+    fn remember(&mut self, fault: NoHost) {
+        self.failed = Some((Instant::now(), fault));
+    }
+}
+
 /// The terminal's program: the user's shell; a test names its own.
 #[cfg_attr(not(feature = "test-support"), allow(unused_variables))]
 fn shell(cx: &App) -> String {
@@ -307,6 +475,26 @@ fn shell(cx: &App) -> String {
         return chosen.0.clone();
     }
     terminal::default_shell()
+}
+
+/// How this system starts a shell; a test answers for another one.
+#[cfg_attr(not(feature = "test-support"), allow(unused_variables))]
+fn shell_path(cx: &App) -> ShellPath {
+    #[cfg(feature = "test-support")]
+    if let Some(chosen) = cx.try_global::<crate::test_support::ChosenShellPath>() {
+        return chosen.0;
+    }
+    terminal::shell_path()
+}
+
+/// More variables for the host: a test starts its host in the shells' temporary HOME.
+#[cfg_attr(not(feature = "test-support"), allow(unused_variables))]
+fn host_env(cx: &App) -> Vec<(String, String)> {
+    #[cfg(feature = "test-support")]
+    if let Some(chosen) = cx.try_global::<crate::test_support::ChosenEnv>() {
+        return chosen.0.clone();
+    }
+    Vec::new()
 }
 
 /// More variables for the shell: the window it runs in; a test gives its shells a temporary HOME too.

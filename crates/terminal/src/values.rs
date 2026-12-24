@@ -9,6 +9,24 @@ pub struct Size {
     pub cell_height: u16,
 }
 
+/// How a shell is started on this system.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellPath {
+    /// Through the terminal host.
+    Host,
+    /// As the app's own child.
+    Direct,
+    None,
+}
+
+/// Why the file of the host's helper cannot be run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HelperProblem {
+    Missing,
+    NotAFile,
+    NotExecutable,
+}
+
 /// What runs in a terminal (the answer of `ForegroundProbe::running`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Running {

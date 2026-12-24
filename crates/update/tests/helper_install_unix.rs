@@ -136,8 +136,8 @@ fn an_install_puts_the_helper_beside_the_program_and_keeps_the_previous_pair() {
         }
         assert_eq!(dot_files(install.dir()), Vec::<PathBuf>::new());
     }
-    assert_eq!(install.helper(HELPER), file(&install, HELPER));
-    assert_eq!(install.previous_helper(HELPER), file(&install, PREVIOUS_HELPER));
+    assert!(file(&install, HELPER).is_file());
+    assert!(file(&install, PREVIOUS_HELPER).is_file());
 }
 
 /// Bug: the first update of an app that came through an old app (no helper, no line) invents a previous helper, one

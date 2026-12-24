@@ -12,6 +12,8 @@ const FIELD: f32 = 110.;
 
 pub(super) struct Renaming {
     item: ItemId,
+    /// The label at the start; the item may change its own meanwhile.
+    before: String,
     input: Entity<InputState>,
     _events: Subscription,
 }
@@ -35,7 +37,7 @@ impl WorkArea {
         // The field takes the focus instead.
         self.refocus = false;
         let name = self.tabs[&item].item.title();
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(name.clone()));
         let events = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                 let entered = matches!(event, InputEvent::PressEnter { .. });
@@ -48,7 +50,7 @@ impl WorkArea {
             input.focus(window, cx);
             input.select_all(window, cx);
         });
-        self.renaming = Some(Renaming { item, input, _events: events });
+        self.renaming = Some(Renaming { item, before: name, input, _events: events });
         cx.notify();
     }
 
@@ -58,7 +60,7 @@ impl WorkArea {
             let typed: String = renaming.input.read(cx).value().chars().filter(|c| !c.is_control()).collect();
             let name: String = typed.trim().chars().take(LONGEST_NAME).collect();
             // The label as it was: the item's own name stays its own.
-            if name != tab.item.title() {
+            if name != renaming.before {
                 tab.item.rename(name.trim_end());
             }
         }

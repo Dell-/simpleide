@@ -6,6 +6,8 @@
 # Exit 2: refused, nothing started. Exit 69: bubblewrap missing or cannot make the sandbox, nothing ran, no fallback.
 # Env: BWRAP (bubblewrap), X11_DIR (folder of the X sockets).
 set -uo pipefail
+# shellcheck source=../install/read-helpers.sh
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../install/read-helpers.sh"
 
 BWRAP=${BWRAP:-bwrap}
 X11_DIR=${X11_DIR:-/tmp/.X11-unix}
@@ -69,14 +71,33 @@ shift
 home=$scratch/home
 mkdir -p "$home/.config" "$home/.local/share" "$home/.local/state" "$home/.cache" "$home/run"
 chmod 700 "$home/run"
+# The terminal host's socket lies in $XDG_RUNTIME_DIR/simple-ide; its path holds 107 bytes, which leaves the folder 78.
+runtime=$home/run
+if (($(printf %s "$runtime/simple-ide" | wc -c) > 78)); then
+  runtime=/run/user/$uid
+  echo "run.sh: $home/run/simple-ide is over 78 bytes, too long for a terminal's socket:" \
+    "XDG_RUNTIME_DIR is $runtime, inside the sandbox" >&2
+fi
 
 args=(--unshare-pid --unshare-net --die-with-parent --new-session
   --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp --tmpfs "$real_home")
 # A fresh /run: a path socket of the system (docker, snapd, the system bus) stays connectable through a read-only bind.
 args+=(--tmpfs /run --dir "/run/user/$uid")
 [[ -z $display ]] || args+=(--bind "$X11_DIR/X${display#:}" "/tmp/.X11-unix/X${display#:}")
-# What lies under the real HOME is hidden by the empty folder: the program and the --ro paths come back read-only.
-[[ $program == "$real_home"/* || $(realpath -m "$program") == "$real_home"/* ]] && args+=(--ro-bind "$program" "$program")
+# What lies under the real HOME is hidden by the empty folder: the program, its helpers and the --ro paths come back
+# read-only.
+if [[ $program == "$real_home"/* || $(realpath -m "$program") == "$real_home"/* ]]; then
+  args+=(--ro-bind "$program" "$program")
+  read_helpers
+  folder=$(dirname -- "$(realpath -m "$program")")
+  # A program given by its link is mounted at the link's path, and looks for its helpers there.
+  link=$(dirname -- "$program")
+  for name in "${helpers[@]}"; do
+    [[ -f $folder/$name ]] || continue
+    args+=(--ro-bind "$folder/$name" "$folder/$name")
+    [[ $link == "$folder" || $link != "$real_home"/* ]] || args+=(--ro-bind "$folder/$name" "$link/$name")
+  done
+fi
 for path in "${ro_paths[@]}"; do
   args+=(--ro-bind "$path" "$path")
 done
@@ -88,7 +109,7 @@ args+=(--clearenv
   --setenv PATH /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin --setenv LANG C.UTF-8
   --setenv HOME "$home" --setenv XDG_CONFIG_HOME "$home/.config" --setenv XDG_DATA_HOME "$home/.local/share"
   --setenv XDG_STATE_HOME "$home/.local/state" --setenv XDG_CACHE_HOME "$home/.cache"
-  --setenv XDG_RUNTIME_DIR "$home/run" --setenv DISABLE_AUTOUPDATER 1)
+  --setenv XDG_RUNTIME_DIR "$runtime" --setenv DISABLE_AUTOUPDATER 1)
 [[ -z $display ]] || args+=(--setenv DISPLAY "$display")
 for pair in "${env_pairs[@]}"; do
   args+=(--setenv "${pair%%=*}" "${pair#*=}")

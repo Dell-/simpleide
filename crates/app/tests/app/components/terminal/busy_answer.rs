@@ -6,12 +6,11 @@
 use std::os::unix::fs::PermissionsExt;
 
 use contract::points::{ItemKind, NewItem, Running};
-use contract::{ItemEnded, WindowParts, WorkItem};
+use contract::{Contributions, ItemEnded, Start, WindowParts, WorkItem};
 use gpui_kit::{
     AnyView, App, Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _,
     TestSupportExt as _, Window, div,
 };
-use ::frame::registry::Registry;
 use component_set::Choices;
 
 use crate::temp_home::temp_home_env;
@@ -27,12 +26,16 @@ fn terminal_running(body: &str, cx: &mut TestAppContext) -> (Vec<tempfile::TempD
     let script = folder.join("shell.sh");
     std::fs::write(&script, format!("#!/bin/sh\nset -m\n{body}\n")).unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let registry = Registry::start(&[terminal_component::COMPONENT], &Choices::all_on()).expect("Terminal alone starts");
+    let mut start = Start::new();
+    (terminal_component::COMPONENT.start)(&mut start);
+    let contributed = Contributions::new(start.into_contributions());
     let item = cx.update(|cx| {
-        ::frame::test_support::init_with_probe(cx, None, &[terminal_component::COMPONENT], &Choices::all_on());
+        ::frame::test_support::init_with_probe(
+            cx, None, &[terminal_component::COMPONENT], &Choices::all_on(), crate::frame::test_facts(&[]),
+        );
         terminal_component::test_support::use_shell(cx, script.to_str().unwrap());
         terminal_component::test_support::use_env(cx, &temp_home_env(&home));
-        let kind: &ItemKind = &registry.of::<ItemKind>()[0];
+        let kind: &ItemKind = &contributed.of::<ItemKind>()[0];
         let NewItem::Open(open) = kind.new_item else { panic!("Terminal opens items") };
         open(&folder, &WindowParts::new(), bare_ports(cx), ItemEnded::new(|_| {}), cx).expect("the terminal starts")
     });

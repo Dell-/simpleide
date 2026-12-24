@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::{HostLink, LinkError, Shared, Slot, StartFault, remove_socket_of_gone_host};
+use super::{CONTROL_WRITE_LIMIT, HostLink, LinkError, Shared, Slot, StartFault, remove_socket_of_gone_host};
 use crate::deadline::Until;
 use crate::host::{remove_dead_socket, socket_prefix};
 use crate::os::{RuntimeFault, Stream, check_runtime, is_own_socket, own_uid, peer, spawn_detached};
@@ -54,6 +54,7 @@ fn find_socket(runtime: &Path, pid: u32) -> Option<PathBuf> {
 /// Connects to the host `child` runs once it listens; gives up when `child` ends or at `deadline`.
 fn wait_for_host(child: &mut Child, runtime: &Path, deadline: Instant) -> Result<HostLink, LinkError> {
     let system = |error: io::Error| LinkError::Start(StartFault::System(error.to_string()));
+    let mut connect_error = None;
     loop {
         if let Some(status) = child.try_wait().map_err(system)? {
             return Err(LinkError::Start(StartFault::Ended { status: status.to_string() }));
@@ -63,11 +64,11 @@ fn wait_for_host(child: &mut Child, runtime: &Path, deadline: Instant) -> Result
                 Ok(link) => return Ok(link),
                 Err(final_answer @ (LinkError::Refused { .. } | LinkError::Peer)) => return Err(final_answer),
                 // Not listening or not answering yet; only the deadline ends this.
-                Err(_) => {}
+                Err(error) => connect_error = Some(error.to_string()),
             }
         }
         if Instant::now() >= deadline {
-            return Err(LinkError::Start(StartFault::Silent));
+            return Err(LinkError::Start(StartFault::Silent { connect: connect_error }));
         }
         std::thread::sleep(START_POLL);
     }
@@ -175,6 +176,7 @@ impl HostLink {
         held: &[SessionInfo],
     ) -> Result<HostLink, LinkError> {
         stream.set_read_timeout(None).map_err(io_error)?;
+        stream.set_write_timeout(Some(CONTROL_WRITE_LIMIT)).map_err(io_error)?;
         let shared = Arc::new(Shared::default());
         // Filled before the reader runs, so that an `Exited` at once finds its session.
         shared.sessions().slots.extend(held.iter().map(|info| {

@@ -176,7 +176,7 @@ fn window_choosing(
     let home_root = tempfile::tempdir().unwrap();
     let setup = updates.apply(cx);
     cx.update(|cx| {
-        ::frame::test_support::init_with_probe(cx, None, components, choices);
+        ::frame::test_support::init_with_probe(cx, None, components, choices, crate::frame::test_facts(&[]));
         terminal_component::test_support::use_shell(cx, shell);
         terminal_component::test_support::use_env(cx, &temp_home_env(home_root.path()));
     });

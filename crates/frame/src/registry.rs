@@ -5,11 +5,15 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use component_set::{CannotRun, Catalogue, CatalogueError, Choices, Failures, Part, Resolution, State, resolve};
-use contract::{Component, Contributions, LaunchFacts, Point, Start, check_composition};
+use contract::{
+    Component, Contributions, LaunchFacts, Point, RuntimeFault, RuntimeProblem, Start, check_composition,
+};
 use gpui_kit::Global;
-use workbench::{Notice, places::Places};
+use workbench::Notice;
+use workbench::places::{Places, RuntimeDirError};
 
 /// Why a start was refused.
 #[derive(Debug, PartialEq, Eq)]
@@ -69,6 +73,21 @@ impl LaunchFacts for ExecutableLaunchFacts {
     fn app_home(&self) -> Result<PathBuf, String> {
         self.app_home.clone()
     }
+
+    fn runtime(&self) -> Result<PathBuf, RuntimeProblem> {
+        let places = Places::from_env(&|name| self.var(name)).ok_or(RuntimeProblem::NoPlace)?;
+        places.prepare_runtime().map(Path::to_path_buf).map_err(runtime_problem)
+    }
+}
+
+fn runtime_problem(error: RuntimeDirError) -> RuntimeProblem {
+    let (folder, fault) = match error {
+        RuntimeDirError::NotBuilt => return RuntimeProblem::NoPlace,
+        RuntimeDirError::NotAFolder(folder) => (folder, RuntimeFault::NotAFolder),
+        RuntimeDirError::NotOwned(folder) => (folder, RuntimeFault::AnotherUsers),
+        RuntimeDirError::Io { path, source } => (path, RuntimeFault::Refused(source.to_string())),
+    };
+    RuntimeProblem::Unusable { folder, fault }
 }
 
 /// Prepared inputs owned by the application and shared by every window registry.
@@ -78,7 +97,7 @@ pub struct Launch(Rc<Prepared>);
 impl Global for Launch {}
 
 struct Prepared {
-    facts: Rc<dyn LaunchFacts>,
+    facts: Arc<dyn LaunchFacts>,
     components: Vec<Component>,
     failures: Failures,
     resolution: Resolution,
@@ -89,7 +108,7 @@ impl Launch {
     pub fn prepare(
         components: &[Component],
         choices: &Choices,
-        facts: Rc<dyn LaunchFacts>,
+        facts: Arc<dyn LaunchFacts>,
     ) -> Result<Self, RegistryError> {
         check_composition(components).map_err(RegistryError::Composition)?;
         let catalogue = Catalogue::new(components.iter().map(part).collect());
@@ -150,14 +169,14 @@ pub struct Registry {
     started: Vec<&'static str>,
     /// Per point, its contributions in component-id order; the windows' `Ports` read the same storage.
     given: Contributions,
-    facts: Rc<dyn LaunchFacts>,
+    facts: Arc<dyn LaunchFacts>,
     lacks_a_part: bool,
 }
 
 impl Registry {
     /// Standalone registry for tests that do not need a shared launch or installed helpers.
     pub fn start(components: &[Component], choices: &Choices) -> Result<Self, RegistryError> {
-        Launch::prepare(components, choices, Rc::new(ExecutableLaunchFacts::new(None))).map(|launch| launch.start())
+        Launch::prepare(components, choices, Arc::new(ExecutableLaunchFacts::new(None))).map(|launch| launch.start())
     }
 
     /// The ids of the started components, in the order they started.
@@ -173,6 +192,11 @@ impl Registry {
     /// What the launch captured: a window takes every place of the user from here.
     pub(crate) fn facts(&self) -> &dyn LaunchFacts {
         self.facts.as_ref()
+    }
+
+    /// The same facts, for a holder that outlives the registry.
+    pub(crate) fn shared_facts(&self) -> Arc<dyn LaunchFacts> {
+        self.facts.clone()
     }
 
     /// Whether a part of this build answered "cannot run" in this launch.

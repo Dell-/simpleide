@@ -195,6 +195,7 @@ impl AppWindow {
             clock,
             terminals,
             open_files,
+            launch: registry.shared_facts(),
         };
         let title_elements =
             registry.of::<TitleBarElement>().iter().map(|make| make(&parts, &ports, restart.clone(), cx)).collect();

@@ -6,7 +6,8 @@
 //! (a data connection; the host answers one `Attached` frame, then its parts, as many bytes as it announces, and
 //! then live output as raw bytes). Every request on a control connection is answered on it: `Spawn` by `Spawned` or
 //! `NotStarted`, `AskSessions` and an obeyed `Take` by `Sessions`, `AskRunning` by `Running`, `AskFolders` by
-//! `Folders`; a shell's end is pushed to the owner as `Exited`. Who may say what is `registry`'s.
+//! `Folders`; a shell's end is pushed to the owner as `Exited`, unless the host itself is ending. Who may say what is
+//! `registry`'s.
 
 mod registry;
 mod serve;
@@ -24,6 +25,11 @@ use crate::os::{
     stop_listening,
 };
 use registry::{Registry, Shared};
+
+pub use crate::values::HelperProblem;
+
+/// The file name of the host's helper.
+pub const HELPER_NAME: &str = "simple-ide-terminal-host";
 
 /// How long a requested stop waits for the shells to go; they are killed after 2 s.
 const STOP_LIMIT: Duration = Duration::from_millis(2500);
@@ -109,6 +115,11 @@ impl std::fmt::Debug for EndingHook {
 /// Whether the longest socket name of a host fits the system's limit of a socket path under the folder `runtime`.
 pub fn socket_fits(runtime: &Path) -> bool {
     os::socket_fits(runtime)
+}
+
+/// What keeps the helper at `path` (a link is followed) from being run; its metadata alone is read.
+pub fn helper_problem(path: &Path) -> Option<HelperProblem> {
+    os::helper_problem(path)
 }
 
 /// The start of the name of a socket that the process `pid` hosts; a number follows.

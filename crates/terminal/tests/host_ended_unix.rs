@@ -99,6 +99,9 @@ fn a_shell_told_to_end_is_not_held(told: Told) {
         // The stop's own bound is 2.5 s, which a held shell would use up.
         assert!(host.finished_within(Duration::from_secs(2)), "run waited for a shell that had ended");
         assert!(ending.elapsed() < Duration::from_secs(2));
+        // The owner is told by the end of the connection that the host went, not the shell by itself.
+        let exited = std::iter::from_fn(|| owner.next()).find(|message| matches!(message, Message::Exited { .. }));
+        assert!(exited.is_none(), "{exited:?}");
     } else {
         assert_eq!(owner.exited().0, 1);
         assert_gone(&mut owner, 1);

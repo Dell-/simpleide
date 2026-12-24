@@ -5,6 +5,7 @@ mod connect;
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, Write};
+use std::net::Shutdown;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -25,6 +26,8 @@ pub const OPEN_LIMIT: Duration = Duration::from_secs(2);
 
 /// How long a question about a shell waits; it is asked off the UI thread.
 const QUESTION_LIMIT: Duration = Duration::from_secs(1);
+/// How long a write to the host may wait. `Session::end` writes on the UI thread.
+const CONTROL_WRITE_LIMIT: Duration = Duration::from_millis(500);
 /// The status of a shell whose host was lost or taken.
 const HOST_LOST: i32 = -1;
 
@@ -50,8 +53,8 @@ pub enum StartFault {
     System(String),
     /// The helper ended before its host was listening.
     Ended { status: String },
-    /// No host answered by the deadline.
-    Silent,
+    /// No host answered by the deadline; `connect` is the last failed connection's error.
+    Silent { connect: Option<String> },
 }
 
 impl fmt::Display for StartFault {
@@ -59,7 +62,7 @@ impl fmt::Display for StartFault {
         match self {
             StartFault::System(reason) => f.write_str(reason),
             StartFault::Ended { status } => write!(f, "the helper ended with {status} before its host listened"),
-            StartFault::Silent => f.write_str("its host did not answer in time"),
+            StartFault::Silent { .. } => f.write_str("its host did not answer in time"),
         }
     }
 }
@@ -95,7 +98,7 @@ struct Slot {
 #[derive(Default)]
 struct Sessions {
     slots: HashMap<u32, Slot>,
-    /// The control connection ended without `Taken`: no session is served any more.
+    /// The control connection ended or a write to it failed: no session is served any more.
     lost: bool,
     /// Another window has the shells.
     taken: bool,
@@ -189,7 +192,8 @@ pub struct HostLink {
     socket: PathBuf,
     /// The process that must be behind `socket`.
     host_pid: u32,
-    /// Control frames are small and the host reads them at once, so the lock is never held for long.
+    /// Control frames are small and the host reads them at once; a write that waits `CONTROL_WRITE_LIMIT` ends the
+    /// connection, so the lock is never held for long.
     control: Mutex<Stream>,
     shared: Arc<Shared>,
     next_session: AtomicU32,
@@ -208,7 +212,8 @@ impl fmt::Debug for HostLink {
 impl HostLink {
     /// The control connection ended without `Taken`.
     pub fn is_lost(&self) -> bool {
-        self.shared.sessions().lost
+        let sessions = self.shared.sessions();
+        sessions.lost && !sessions.taken
     }
 
     /// The host said `Taken`: another window has the shells.
@@ -227,7 +232,23 @@ impl HostLink {
         if self.is_taken() {
             return Err(io::ErrorKind::NotConnected.into());
         }
-        write_message(&mut *self.control.lock().unwrap(), message)
+        let frame = encode(message).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
+        self.write_frame(&frame)
+    }
+
+    fn write_frame(&self, frame: &[u8]) -> io::Result<()> {
+        let mut control = self.control.lock().unwrap();
+        control.write_all(frame).map_err(|error| {
+            // A frame may be cut in the middle: nothing may follow it.
+            let _ = control.shutdown(Shutdown::Both);
+            // The reader sees the end a moment later; a terminal asked for until then is to get another host.
+            self.shared.sessions().lost = true;
+            match error.kind() {
+                // What a socket's write limit answers.
+                io::ErrorKind::WouldBlock => io::ErrorKind::TimedOut.into(),
+                _ => error,
+            }
+        })
     }
 
     /// Starts a shell in the host and attaches its data connection, by `deadline`.
@@ -256,7 +277,7 @@ impl HostLink {
         if self.is_taken() {
             return Err(unanswered(io::ErrorKind::NotConnected.into()));
         }
-        self.control.lock().unwrap().write_all(&frame).map_err(unanswered)?;
+        self.write_frame(&frame).map_err(unanswered)?;
         let attached = self.attach_new(shell, id, deadline).and_then(|(data, pid)| {
             hosted.pid = pid;
             self.terminal(id, data).map_err(unanswered)
@@ -303,7 +324,7 @@ impl Drop for HostLink {
     fn drop(&mut self) {
         self.shared.closed.store(true, Ordering::SeqCst);
         // An error means the connection is closed already.
-        let _ = self.control.lock().unwrap().shutdown(std::net::Shutdown::Both);
+        let _ = self.control.lock().unwrap().shutdown(Shutdown::Both);
     }
 }
 

@@ -2,8 +2,7 @@
 //! first waits for a clean sibling in the same folder, written after the change, to have reloaded.
 
 use super::*;
-
-use std::sync::{Arc, LazyLock, Mutex, Once};
+use crate::warnings::warnings;
 
 use editor_component::test_support::{Hold, Step, UndoLimit, Watches};
 use gpui_kit::Entity;
@@ -39,34 +38,6 @@ impl Fixture {
     pub(crate) fn wait_for_strike(&self, name: &'static str, strike: bool, cx: &mut TestAppContext) {
         self.wait_until("the deleted mark", cx, |app, cx| app.struck(name, cx) == strike);
     }
-}
-
-static WARNINGS: LazyLock<Arc<Mutex<Vec<String>>>> = LazyLock::new(Default::default);
-
-struct Collect;
-
-impl log::Log for Collect {
-    fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.level() <= log::Level::Warn
-    }
-
-    fn log(&self, record: &log::Record) {
-        if self.enabled(record.metadata()) {
-            WARNINGS.lock().unwrap().push(record.args().to_string());
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-/// Every warning of this test binary from now on; a test filters by its own folder.
-fn warnings() -> Arc<Mutex<Vec<String>>> {
-    static SET: Once = Once::new();
-    SET.call_once(|| {
-        log::set_logger(&Collect).unwrap();
-        log::set_max_level(log::LevelFilter::Warn);
-    });
-    WARNINGS.clone()
 }
 
 fn numbered(count: usize) -> String {

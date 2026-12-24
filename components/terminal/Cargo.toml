@@ -19,6 +19,7 @@ theme.workspace = true
 workbench = { path = "../../crates/workbench" }
 gpui-kit.workspace = true
 futures = "0.3"
+log.workspace = true
 
 [features]
 # The component's read-only queries of its own views, for simple-ide's test targets.

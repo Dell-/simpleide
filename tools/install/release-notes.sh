@@ -43,7 +43,7 @@ awk 'FNR == NR { taken[$1]; next } /^## / { inside = $2 in taken; next } inside 
 - **Linux x86_64:** \`tar xzf simple-ide-$version-linux-x86_64.tar.gz\`, then \`./simple-ide <folder>\`. Needs glibc 2.39 or
   newer, Vulkan, X11 or Wayland, fontconfig, libxkbcommon.
 - **macOS, Apple silicon:** unpack with \`tar\` and start \`./simple-ide <folder>\`; if macOS refuses to open it, run
-  \`xattr -d com.apple.quarantine simple-ide\` first. Deleting to the trash does not work there yet.
+  \`xattr -d com.apple.quarantine simple-ide\` first.
 - **Windows x86_64:** unpack with \`tar -xzf\` in PowerShell and start \`simple-ide.exe <folder>\`; at the warning choose
   "More info", then "Run anyway". Terminals and deleting to the trash do not work there yet.
 

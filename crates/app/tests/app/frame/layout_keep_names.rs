@@ -97,3 +97,38 @@ fn a_restored_named_terminal_is_listed_with_both_names(cx: &mut TestAppContext) 
     let listed: Vec<String> = cx.update(|cx| ports.terminals.list(cx)).unwrap().into_iter().map(|t| t.label).collect();
     assert_eq!(listed, ["build (sh 1)"]);
 }
+
+// Breaks (bug): the tab does not follow the session in it, takes a shell's own title, loses the name the user gave, or
+// a session's name comes back after a restart as one the user gave.
+#[gpui_kit::test]
+fn a_tab_shows_the_name_of_the_session_in_it_and_the_layout_does_not_keep_it(cx: &mut TestAppContext) {
+    let (state, (_guard, folder)) = (tempfile::tempdir().unwrap(), dir());
+    std::fs::write(folder.join("t.sh"), "printf '\\033]0;%s\\007' \"$(cat $1)\"\necho told-$1\n").unwrap();
+    for (file, title) in [("a", "◐ release work"), ("b", "✳ review"), ("c", "me@host: ~/p"), ("d", "✳ last")] {
+        std::fs::write(folder.join(file), title).unwrap();
+    }
+    let first = open_in(cx, ALL, state.path(), &folder);
+    let shows = |name: &str, cx: &mut TestAppContext| {
+        first.wait_until(name, cx, |app, cx| app.tabs(cx) == [name]);
+    };
+    first.run("sh t.sh a", cx);
+    shows("release work", cx);
+    first.run("sh t.sh b", cx);
+    shows("review", cx);
+    first.name_tab("review", "build", cx);
+    first.run("sh t.sh d", cx);
+    first.wait_for_line("told-d", cx);
+    assert_eq!(first.tabs(cx), ["build"], "the user's name stays");
+    first.name_tab("build", "", cx);
+    shows("last", cx);
+    first.run("sh t.sh c", cx);
+    shows("sh 1", cx);
+    first.run("sh t.sh a", cx);
+    shows("release work", cx);
+    first.settle_layout(cx);
+    let text = kept_text(state.path());
+    assert!(text.ends_with("label 0 sh 1\n"), "{text:?}");
+
+    let second = open_in(cx, ALL, state.path(), &folder);
+    assert_eq!(second.tabs_by_panel(cx), [["sh 1"]]);
+}

@@ -96,7 +96,7 @@ impl WorkArea {
                 ));
                 for item in &panel.items {
                     let path = kind.is_hint().then(|| self.path_of(*item, cx));
-                    let label = (!kind.is_hint()).then(|| self.tabs.get(item).map(|tab| tab.item.tab(cx).label));
+                    let label = (!kind.is_hint()).then(|| self.tabs.get(item).map(|tab| tab.item.kept_label(cx)));
                     labels.push(label.flatten());
                     match path.flatten() {
                         Some(path) => out.push_str(&format!("tab {path}\n")),

@@ -20,6 +20,7 @@ pub mod protocol;
 mod replay;
 mod screen;
 mod session;
+mod title;
 mod values;
 
 pub use event::SessionEvent;
@@ -31,7 +32,8 @@ pub use input::{
 pub use link::{HostLink, LinkError, OPEN_LIMIT, StartFault};
 pub use names::TerminalNames;
 pub use opener::{Gone, Opener, Ticket};
-pub use os::default_shell;
+pub use os::{default_shell, shell_path};
 pub use screen::{BackgroundRun, Cursor, CursorShape, Frame, Palette, Rgb, Scroll, Span, Style, TextRun};
 pub use session::{ForegroundProbe, Session, SessionConfig, StartError, TextReader};
-pub use values::{Foreground, Running, Size};
+pub use title::session_name;
+pub use values::{Foreground, Running, ShellPath, Size};

@@ -4,6 +4,17 @@ What a user sees change, newest first.
 
 ## Unreleased
 
+## 0.5.76
+- The tab of a terminal now shows the name of the Claude Code session in it, unless you named the tab yourself. The name follows `/rename`; after Claude Code ends the tab is "bash 1" again.
+- On macOS Delete in the menu of the file tree, and Replace when pasting, move the old file or folder to the Trash.
+- On macOS the mark of the keyboard language now shows at the cursor of a terminal when you change the language, as in other programs, and accents and other text of several keys can be typed there.
+
+## 0.5.75
+- On Linux the terminals of a window now run in a second program, simple-ide-terminal-host; they work as before.
+- On Windows a notice at the start says that terminals do not work there yet, instead of a failed terminal in every folder.
+- When the terminal host of a window stops, each of its terminals keeps its tab, says so there, and Restart Terminal starts a new shell in it.
+- A terminal that does not start says why.
+
 ## 0.5.74
 - Add to Chat now writes to the Claude Code you look at: the terminal with the focus or on the screen first, then the one you used last. A terminal that was hidden comes to the front (Linux).
 

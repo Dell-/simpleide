@@ -91,6 +91,20 @@ fn the_host_pty_is_the_data_connection_and_reports_the_exit() {
     assert!(matches!(host_pty.next_child_event(), Some(ChildEvent::Exited(_))));
 }
 
+// Bug: a host that died over unread input breaks the event loop with an error, before the exit signal: a frozen
+// terminal nobody is told of.
+#[test]
+fn a_connection_that_broke_reads_as_ended_and_takes_what_is_written() {
+    let (data, peer) = UnixStream::pair().unwrap();
+    let (mut host_pty, _signal) = HostPty::new(data, Box::new(|_| {})).unwrap();
+    host_pty.writer().write_all(b"typed").unwrap();
+    drop(peer);
+    let mut buf = [0u8; 64];
+    assert_eq!(host_pty.reader().read(&mut buf).unwrap(), 0);
+    assert_eq!(host_pty.reader().read(&mut buf).unwrap(), 0);
+    assert_eq!(host_pty.writer().write(b"more").unwrap(), 4);
+}
+
 // Bug: a resize is lost between the event loop and the host (the closure is never called) or its columns and rows
 // are swapped (the host would resize the shell to 12x40).
 #[test]

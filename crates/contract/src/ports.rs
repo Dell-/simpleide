@@ -6,10 +6,11 @@ use std::collections::HashSet;
 use std::fmt;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::{App, Entity};
 
-use crate::{FolderGone, OpenFile, Point, PointId, PostNotice, WorkItem};
+use crate::{FolderGone, LaunchFacts, OpenFile, Point, PointId, PostNotice, WorkItem};
 
 /// The weekday of a civil time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +94,7 @@ pub struct Ports {
     /// The files that have a tab in this window, as their tabs spell them. Only the frame writes it, and notifies when
     /// the set differs: a part observes it.
     pub open_files: Entity<HashSet<PathBuf>>,
+    pub launch: Arc<dyn LaunchFacts>,
 }
 
 /// What the frame does for a `Placement`: one implementation per window and kind, made by the frame.

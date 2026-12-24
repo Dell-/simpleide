@@ -5,12 +5,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::{Listener, Stream};
+use crate::values::{HelperProblem, ShellPath};
 
 /// Why a folder is not one a host may listen in.
 pub(crate) enum RuntimeFault {
     Unfit(String),
     /// This system has no terminal host.
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
     Unsupported,
 }
 
@@ -19,14 +19,43 @@ const SOCKET_PATH_LIMIT: usize = 107;
 /// The longest name `host::run` gives a socket: the largest process id, and more hosts than a process starts.
 const LONGEST_SOCKET_NAME: &str = "terminal-host-4294967295-999";
 
+/// The host needs the peer's user (`peer`), which Linux alone names here.
+pub fn shell_path() -> ShellPath {
+    if cfg!(target_os = "linux") {
+        ShellPath::Host
+    } else if cfg!(unix) {
+        ShellPath::Direct
+    } else {
+        ShellPath::None
+    }
+}
+
+pub(crate) fn helper_problem(path: &Path) -> Option<HelperProblem> {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Some(HelperProblem::Missing);
+    };
+    if !meta.is_file() {
+        return Some(HelperProblem::NotAFile);
+    }
+    (!super::is_executable(path)).then_some(HelperProblem::NotExecutable)
+}
+
 pub(crate) fn socket_fits(folder: &Path) -> bool {
     folder.join(LONGEST_SOCKET_NAME).as_os_str().len() <= SOCKET_PATH_LIMIT
 }
 
 /// The host listens only in a folder of its own user that nobody else can enter; it creates and corrects
 /// nothing.
-#[cfg(target_os = "linux")]
 pub(crate) fn check_runtime(folder: &Path) -> Result<(), RuntimeFault> {
+    // Where no peer's user can be named, a host would refuse every client: it does not listen.
+    if shell_path() != ShellPath::Host {
+        return Err(RuntimeFault::Unsupported);
+    }
+    check_folder(folder)
+}
+
+#[cfg(unix)]
+fn check_folder(folder: &Path) -> Result<(), RuntimeFault> {
     use std::os::unix::fs::MetadataExt;
     let refused = |reason: &str| Err(RuntimeFault::Unfit(format!("{} {reason}", folder.display())));
     if !folder.is_absolute() {
@@ -55,9 +84,8 @@ pub(crate) fn check_runtime(folder: &Path) -> Result<(), RuntimeFault> {
     Ok(())
 }
 
-/// Where no peer's user can be named (`peer`), a host would refuse every client: it does not listen.
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn check_runtime(_: &Path) -> Result<(), RuntimeFault> {
+#[cfg(not(unix))]
+fn check_folder(_: &Path) -> Result<(), RuntimeFault> {
     Err(RuntimeFault::Unsupported)
 }
 

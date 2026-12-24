@@ -219,7 +219,7 @@ pub(crate) fn open_scripts_at(
     let home_root = tempfile::tempdir().unwrap();
     let setup = no_updates().apply(cx);
     cx.update(|cx| {
-        ::frame::test_support::init_with_probe(cx, None, components, &Choices::all_on());
+        ::frame::test_support::init_with_probe(cx, None, components, &Choices::all_on(), crate::frame::test_facts(&[]));
         terminal_component::test_support::use_shell(cx, "/bin/sh");
         terminal_component::test_support::use_env(cx, &temp_home_env(home_root.path()));
     });

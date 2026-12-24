@@ -10,6 +10,7 @@ use tungstenite::{Message, WebSocket};
 
 use super::*;
 use crate::frame::app_setup::window_only;
+use crate::frame::user_facts::UserFacts;
 
 const COMPONENTS: &[contract::Component] =
     &[claude_ide_component::COMPONENT, file_tree_component::COMPONENT, editor_component::COMPONENT];
@@ -17,19 +18,6 @@ const WITH_TERMINALS: &[contract::Component] =
     &[claude_ide_component::COMPONENT, file_tree_component::COMPONENT, terminal_component::COMPONENT];
 
 mod change;
-
-/// A launch whose user has this HOME.
-struct HomeFacts(PathBuf);
-
-impl contract::LaunchFacts for HomeFacts {
-    fn helper(&self, _: &str) -> PathBuf {
-        PathBuf::new()
-    }
-
-    fn var(&self, name: &str) -> Option<std::ffi::OsString> {
-        (name == ide_link::HOME_VARIABLE).then(|| self.0.clone().into())
-    }
-}
 
 fn window_of(home: &Path, folder: &Path, cx: &mut TestAppContext) -> Fixture {
     window_with(COMPONENTS, home, folder, cx)
@@ -42,7 +30,7 @@ fn window_with(
     cx: &mut TestAppContext,
 ) -> Fixture {
     cx.executor().allow_parking();
-    let launch = Launch::prepare(components, &Choices::all_on(), Rc::new(HomeFacts(home.to_path_buf()))).unwrap();
+    let launch = Launch::prepare(components, &Choices::all_on(), Arc::new(UserFacts::new(Some(home), None))).unwrap();
     cx.update(|cx| {
         ::frame::test_support::init_prepared(cx, None, &launch);
         terminal_component::test_support::use_shell(cx, "/bin/sh");

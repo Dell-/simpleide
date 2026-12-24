@@ -1,4 +1,4 @@
-//! What one terminal tab shows: the wait for its shell, the shell's view, or that it did not start.
+//! What one terminal tab shows: the wait for its shell, the shell's view, or why it has none.
 
 mod control;
 
@@ -16,27 +16,39 @@ use gpui_kit::*;
 use terminal::{Key, Modifiers, Ticket};
 
 use crate::held::{Held, Input};
+use crate::names::Names;
 use crate::start_failed::Failure;
 use crate::view::{
-    self, CopySelection, Ended, Files, PasteClipboard, Pressed, SendBackTab, SendTab, Started, TerminalView,
+    self, CopySelection, Ended, Files, PasteClipboard, Pressed, SendBackTab, SendTab, Started, TerminalView, Titled,
 };
 
 /// A shell that is there sooner than this shows no spinner.
 const SPINNER_AFTER: Duration = Duration::from_millis(200);
 const SPINNER_SIZE: f32 = 24.;
 
-pub(crate) type Label = Rc<RefCell<String>>;
+pub(crate) type Label = Rc<RefCell<Names>>;
 pub(crate) type Answer = Ticket<Result<Started, Failure>>;
+
+pub(crate) struct Asked {
+    pub(crate) answer: Answer,
+    /// How long the tab waits for it at most; none for a shell that needs no host.
+    pub(crate) limit: Option<Duration>,
+    pub(crate) files: Files,
+}
 
 pub(crate) enum TabEvent {
     Started(Entity<TerminalView>),
     Failed(Failure),
+    /// The session in it has another name now, or none.
+    Named,
     /// The shell ended by itself.
     Ended,
+    /// The shell went with its host or was taken over: the tab stays without it.
+    Left(Entity<TerminalView>),
 }
 
 pub struct TerminalTab {
-    /// The tab's label, which the item renames without a context.
+    /// The tab's names; the user's comes from the item, without a context.
     label: Label,
     /// One for the tab's whole life, so the focus stays when the content changes.
     focus: FocusHandle,
@@ -49,8 +61,15 @@ pub struct TerminalTab {
 
 enum State {
     Starting(Starting),
-    Shell { view: Entity<TerminalView>, _events: [Subscription; 2] },
-    NoShell,
+    Shell { view: Entity<TerminalView>, _events: [Subscription; 3] },
+    NoShell(Without),
+}
+
+#[derive(Clone, Copy)]
+enum Without {
+    NotStarted,
+    HostLost,
+    Taken,
 }
 
 struct Starting {
@@ -59,23 +78,26 @@ struct Starting {
     /// Dropping it drops the ticket, which cancels the request.
     _answer: Task<()>,
     _spinner: Task<()>,
+    /// The tab keeps the limit itself: a start that hangs outside the link's waits never answers.
+    _limit: Option<Task<()>>,
 }
 
 impl TerminalTab {
-    pub(crate) fn new(label: Label, answer: Answer, files: Files, cx: &mut Context<Self>) -> Self {
-        let state = Self::starting(answer, files, cx);
+    pub(crate) fn new(label: Label, asked: Asked, cx: &mut Context<Self>) -> Self {
+        let state = Self::starting(asked, cx);
         Self { label, focus: cx.focus_handle(), state, control: None, beside: cx.focus_handle() }
     }
 
     /// Ends what the tab has and waits for another shell, which is the user's; what was held is dropped.
-    pub(crate) fn restart(&mut self, answer: Answer, files: Files, cx: &mut Context<Self>) {
+    pub(crate) fn restart(&mut self, asked: Asked, cx: &mut Context<Self>) {
         self.close(cx);
         self.control = None;
-        self.state = Self::starting(answer, files, cx);
+        self.state = Self::starting(asked, cx);
+        cx.emit(TabEvent::Named);
         cx.notify();
     }
 
-    fn starting(answer: Answer, files: Files, cx: &mut Context<Self>) -> State {
+    fn starting(Asked { answer, limit, files }: Asked, cx: &mut Context<Self>) -> State {
         let _answer = cx.spawn(async move |this, cx| {
             let answer = answer.await;
             // The tab may be gone: the answer is dropped, which ends its shell.
@@ -90,24 +112,61 @@ impl TerminalTab {
                 }
             });
         });
-        State::Starting(Starting { held: Held::default(), spins: false, _answer, _spinner })
+        let _limit = limit.map(|limit| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(limit).await;
+                let _ = this.update(cx, |this, cx| this.failed(Failure::NotStarted, cx));
+            })
+        });
+        State::Starting(Starting { held: Held::default(), spins: false, _answer, _spinner, _limit })
     }
 
     fn answered(&mut self, answer: Result<Started, Failure>, files: Files, cx: &mut Context<Self>) {
-        let State::Starting(starting) = std::mem::replace(&mut self.state, State::NoShell) else { return };
-        match answer {
-            Ok(started) => {
-                let focus = self.focus.clone();
-                let view = cx.new(|cx| TerminalView::new(started, files, focus, starting.held, cx));
-                let _events = [
-                    cx.subscribe(&view, |_, _, _: &Ended, cx| cx.emit(TabEvent::Ended)),
-                    cx.subscribe(&view, |this, _, _: &Pressed, cx| this.take(cx)),
-                ];
-                cx.emit(TabEvent::Started(view.clone()));
-                self.state = State::Shell { view, _events };
-            }
-            Err(failure) => cx.emit(TabEvent::Failed(failure)),
+        let started = match answer {
+            Ok(started) => started,
+            Err(failure) => return self.failed(failure, cx),
+        };
+        let waiting = std::mem::replace(&mut self.state, State::NoShell(Without::NotStarted));
+        let State::Starting(starting) = waiting else { return };
+        let focus = self.focus.clone();
+        let view = cx.new(|cx| TerminalView::new(started, files, focus, starting.held, cx));
+        let _events = [
+            cx.subscribe(&view, |this, view, ended: &Ended, cx| match ended {
+                Ended::ByItself => cx.emit(TabEvent::Ended),
+                Ended::HostLost => this.left(view, Without::HostLost, cx),
+                Ended::Taken => this.left(view, Without::Taken, cx),
+            }),
+            cx.subscribe(&view, |this, _, _: &Pressed, cx| this.take(cx)),
+            cx.subscribe(&view, |this, _, Titled(title), cx| this.name_session(terminal::session_name(title), cx)),
+        ];
+        cx.emit(TabEvent::Started(view.clone()));
+        self.state = State::Shell { view, _events };
+        cx.notify();
+    }
+
+    /// Gives up the wait: the ticket goes with it, so a shell that still comes is ended.
+    fn failed(&mut self, failure: Failure, cx: &mut Context<Self>) {
+        if !self.is_starting() {
+            return;
         }
+        self.state = State::NoShell(Without::NotStarted);
+        cx.emit(TabEvent::Failed(failure));
+        cx.notify();
+    }
+
+    fn name_session(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        // Claude Code writes its title again and again while it works.
+        if self.label.borrow().session != name {
+            self.label.borrow_mut().session = name;
+            cx.emit(TabEvent::Named);
+            cx.notify();
+        }
+    }
+
+    fn left(&mut self, view: Entity<TerminalView>, why: Without, cx: &mut Context<Self>) {
+        self.name_session(None, cx);
+        self.state = State::NoShell(why);
+        cx.emit(TabEvent::Left(view));
         cx.notify();
     }
 
@@ -116,7 +175,8 @@ impl TerminalTab {
         if let State::Shell { view, .. } = &self.state {
             view.read(cx).end();
         }
-        self.state = State::NoShell;
+        self.state = State::NoShell(Without::NotStarted);
+        self.label.borrow_mut().session = None;
     }
 
     pub(crate) fn is_starting(&self) -> bool {
@@ -124,7 +184,7 @@ impl TerminalTab {
     }
 
     pub(crate) fn has_no_shell(&self) -> bool {
-        matches!(self.state, State::NoShell)
+        matches!(self.state, State::NoShell(_))
     }
 
     pub(crate) fn spins(&self) -> bool {
@@ -143,7 +203,7 @@ impl TerminalTab {
         match &mut self.state {
             State::Starting(starting) => starting.held.push(Input::Paste(text.into())),
             State::Shell { view, .. } => view.update(cx, |view, cx| view.paste_text(text, cx)),
-            State::NoShell => false,
+            State::NoShell(_) => false,
         }
     }
 
@@ -151,7 +211,7 @@ impl TerminalTab {
         match &mut self.state {
             State::Starting(starting) => starting.held.push(Input::Key(Key::Enter, Modifiers::default())),
             State::Shell { view, .. } => view.update(cx, |view, cx| view.press_enter(cx)),
-            State::NoShell => false,
+            State::NoShell(_) => false,
         }
     }
 
@@ -163,7 +223,7 @@ impl TerminalTab {
                 let reader = view.read(cx).reader();
                 Some(Box::new(move || reader.last_lines(lines)))
             }
-            State::NoShell => None,
+            State::NoShell(_) => None,
         }
     }
 
@@ -233,15 +293,29 @@ impl TerminalTab {
             .into_any_element()
     }
 
-    fn lines(&self) -> [String; 2] {
-        [
-            format!("{} did not start.", self.label.borrow()),
-            "Restart Terminal tries again and says why if it fails; Close Terminal closes this tab.".into(),
-        ]
+    fn lines(&self, why: Without) -> [String; 2] {
+        let names = self.label.borrow();
+        let label = names.shown();
+        let (first, second) = match why {
+            Without::NotStarted => (
+                format!("{label} did not start."),
+                "Restart Terminal tries again and says why if it fails; Close Terminal closes this tab.",
+            ),
+            Without::HostLost => (
+                format!("{label} ended because the terminal host stopped."),
+                "Its programs have ended. Restart Terminal starts a new shell in this tab; Close Terminal closes it.",
+            ),
+            Without::Taken => (
+                format!("{label} was taken over by another program."),
+                "Its programs keep running there. Restart Terminal starts a new shell in this tab; Close Terminal \
+                 closes it.",
+            ),
+        };
+        [first, second.into()]
     }
 
-    fn not_started(&self) -> AnyElement {
-        let [first, second] = self.lines();
+    fn without_shell(&self, why: Without) -> AnyElement {
+        let [first, second] = self.lines(why);
         let line = |id: &'static str, color: u32, text: String| {
             div().id(id).test_support().mx(px(20.)).text_color(rgb(color)).child(text)
         };
@@ -282,7 +356,10 @@ impl TerminalTab {
     }
 
     pub fn lines_shown(&self) -> Option<[String; 2]> {
-        self.has_no_shell().then(|| self.lines())
+        match self.state {
+            State::NoShell(why) => Some(self.lines(why)),
+            _ => None,
+        }
     }
 }
 
@@ -302,7 +379,7 @@ impl Render for TerminalTab {
         let shown = match &self.state {
             State::Starting(starting) => self.waiting(starting.spins, cx),
             State::Shell { view, .. } => view.clone().into_any_element(),
-            State::NoShell => self.not_started(),
+            State::NoShell(why) => self.without_shell(*why),
         };
         // The badge stands beside the terminal, not inside it: its clicks never pass the terminal's handlers.
         let badge = self.badge(window, cx);

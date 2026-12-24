@@ -184,6 +184,8 @@ pub fn wait_dead(pid: u32, within: Duration) -> bool {
 pub struct Control {
     stream: UnixStream,
     buf: Vec<u8>,
+    /// The last message sent and the last one read, for the panic of a wait that ends without one.
+    last: [Option<String>; 2],
     /// The host's number of this connection, from `HostHello`.
     pub connection: u64,
 }
@@ -191,7 +193,7 @@ pub struct Control {
 impl Control {
     pub fn raw(stream: UnixStream) -> Control {
         stream.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
-        Control { stream, buf: Vec::new(), connection: 0 }
+        Control { stream, buf: Vec::new(), last: [None, None], connection: 0 }
     }
 
     /// Connect and say `Hello`; the host's answer is checked.
@@ -212,6 +214,7 @@ impl Control {
     }
 
     pub fn send(&mut self, message: &Message) {
+        self.last[0] = Some(format!("{message:?}"));
         self.send_bytes(&encode(message).unwrap());
     }
 
@@ -231,6 +234,7 @@ impl Control {
             match decode(&self.buf) {
                 Ok((message, used)) => {
                     self.buf.drain(..used);
+                    self.last[1] = Some(format!("{message:?}"));
                     return Some(message);
                 }
                 Err(ProtocolError::Truncated) => {}
@@ -246,7 +250,13 @@ impl Control {
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted
                     ) =>
                 {
-                    assert!(started.elapsed() < LIMIT, "timed out waiting for a message");
+                    let [sent, read] = &self.last;
+                    let load = || std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+                    assert!(
+                        started.elapsed() < LIMIT,
+                        "timed out waiting for a message; last sent {sent:?}, last read {read:?}, load {}",
+                        load()
+                    );
                 }
                 Err(_) => return None,
             }

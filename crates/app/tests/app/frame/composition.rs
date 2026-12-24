@@ -4,9 +4,14 @@
 use super::*;
 
 use component_set::Choices;
-use contract::{Component, Fault, Point, PointId, Start, check_composition};
+use contract::points::{ItemKind, NewItem};
+use contract::{
+    Component, Fault, ItemEnded, LaunchFacts, Notice, Point, PointId, Ports, RuntimeFault, RuntimeProblem, Start,
+    WindowParts, WorkItem, check_composition,
+};
 use gpui_kit::component::IconName;
-use ::frame::registry::{Registry, RegistryError};
+use ::frame::registry::{Launch, Registry, RegistryError};
+use super::app_setup::window_only;
 
 /// A point of the tests' own: contributions are plain strings.
 struct Tag;
@@ -134,7 +139,6 @@ fn with_no_file_tree_an_open_folder_draws_the_terminal_not_the_no_folder_screen(
 #[test]
 fn launch_checks_wait_for_composition_and_catalogue_validation() {
     use std::cell::Cell;
-    use ::frame::registry::Launch;
 
     thread_local! {
         static CALLS: Cell<usize> = const { Cell::new(0) };
@@ -147,7 +151,7 @@ fn launch_checks_wait_for_composition_and_catalogue_validation() {
     };
     const BROKEN: Component = Component { replaces: Some("not-in-build"), ..B };
     let helpers = tempfile::tempdir().unwrap();
-    let facts = std::rc::Rc::new(Helpers(helpers.path().to_path_buf()));
+    let facts = Arc::new(Helpers(helpers.path().to_path_buf()));
     let choices = Choices::all_on();
 
     let catalogue_fault = Launch::prepare(&[CHECKED, BROKEN], &choices, facts.clone());
@@ -165,7 +169,6 @@ fn launch_checks_wait_for_composition_and_catalogue_validation() {
 #[test]
 fn launch_checks_find_an_ordinary_helper_beside_the_captured_executable() {
     use ::frame::registry::ExecutableLaunchFacts;
-    use contract::LaunchFacts;
 
     let installed = tempfile::tempdir().unwrap();
     let helper = installed.path().join("render-helper");
@@ -181,7 +184,6 @@ fn launch_checks_find_an_ordinary_helper_beside_the_captured_executable() {
 #[test]
 fn launch_checks_refuse_unavailable_and_relative_executable_bases() {
     use ::frame::registry::ExecutableLaunchFacts;
-    use contract::LaunchFacts;
 
     // Cargo runs the test from its package directory. The manifest is a real same-named decoy file.
     assert!(Path::new("Cargo.toml").is_file());
@@ -198,7 +200,6 @@ fn launch_checks_refuse_unavailable_and_relative_executable_bases() {
 #[test]
 fn launch_checks_refuse_paths_in_place_of_an_ordinary_helper_name() {
     use ::frame::registry::ExecutableLaunchFacts;
-    use contract::LaunchFacts;
 
     let installed = tempfile::tempdir().unwrap();
     let executable = installed.path().join("ide");
@@ -211,4 +212,114 @@ fn launch_checks_refuse_paths_in_place_of_an_ordinary_helper_name() {
         assert_eq!(facts.helper(name), PathBuf::new(), "{name:?}");
     }
     assert_eq!(ExecutableLaunchFacts::new(executable.ancestors().last()).helper("render-helper"), PathBuf::new());
+}
+
+// Break (bug): facts without variables fall back to the process's environment and make a folder of the tester's.
+#[test]
+fn launch_facts_without_variables_have_no_runtime_folder() {
+    use ::frame::registry::ExecutableLaunchFacts;
+
+    struct HelpersOnly;
+    impl LaunchFacts for HelpersOnly {
+        fn helper(&self, _: &str) -> PathBuf {
+            PathBuf::new()
+        }
+    }
+
+    let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let own: Vec<PathBuf> = [
+        var("XDG_RUNTIME_DIR").map(|dir| dir.join("simple-ide")),
+        var("XDG_STATE_HOME").map(|dir| dir.join("simple-ide/run")),
+        var("HOME").map(|dir| dir.join(".local/state/simple-ide/run")),
+    ].into_iter().flatten().collect();
+    let there = || own.iter().map(|folder| folder.symlink_metadata().is_ok()).collect::<Vec<_>>();
+    let before = there();
+    let executable = tempfile::tempdir().unwrap().path().join("ide");
+    for facts in [ExecutableLaunchFacts::new(None), ExecutableLaunchFacts::new(Some(&executable))] {
+        assert_eq!(facts.runtime(), Err(RuntimeProblem::NoPlace));
+    }
+    assert_eq!(HelpersOnly.runtime(), Err(RuntimeProblem::NoPlace));
+    assert_eq!(there(), before);
+}
+
+/// Injected facts whose runtime folder is `<root>/simple-ide`.
+fn runtime_under(root: &Path) -> ::frame::registry::ExecutableLaunchFacts {
+    let variables = [("XDG_RUNTIME_DIR", root.as_os_str()), ("HOME", root.as_os_str())];
+    ::frame::registry::ExecutableLaunchFacts::injected(Path::new(""), &variables)
+}
+
+// Break (bug): the folder comes from the process, is open to others, or is made once and not again after its removal.
+#[test]
+fn the_runtime_folder_is_made_private_and_again_after_its_removal() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("simple-ide");
+    let facts = runtime_under(root.path());
+    for _ in 0..2 {
+        assert_eq!(facts.runtime(), Ok(folder.clone()));
+        assert_eq!(std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
+        std::fs::remove_dir(&folder).unwrap();
+    }
+}
+
+// Break (bug): a folder that cannot be used is reported as usable or without its name, a link is followed, or the
+// system's error text carries the path.
+#[test]
+fn an_unusable_runtime_folder_is_named_with_its_fault() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let unusable = |root: &Path, fault| Err(RuntimeProblem::Unusable { folder: root.join("simple-ide"), fault });
+
+    let with_file = tempfile::tempdir().unwrap();
+    std::fs::write(with_file.path().join("simple-ide"), "").unwrap();
+    assert_eq!(runtime_under(with_file.path()).runtime(), unusable(with_file.path(), RuntimeFault::NotAFolder));
+
+    let with_link = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(tempfile::tempdir().unwrap().keep(), with_link.path().join("simple-ide")).unwrap();
+    assert_eq!(runtime_under(with_link.path()).runtime(), unusable(with_link.path(), RuntimeFault::NotAFolder));
+
+    let closed = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(closed.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    if std::fs::create_dir(closed.path().join("probe")).is_ok() {
+        eprintln!("SKIPPED the refused row: the user ignores file modes (root)");
+        return;
+    }
+    let refused = RuntimeFault::Refused(std::io::Error::from_raw_os_error(13).to_string());
+    assert_eq!(runtime_under(closed.path()).runtime(), unusable(closed.path(), refused));
+}
+
+thread_local! {
+    static KEPT: std::cell::RefCell<Vec<Arc<dyn LaunchFacts>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+const KEEPER: Component = part("tkeeper", |start| {
+    start.contribute::<ItemKind>(ItemKind { new_item: NewItem::Open(keep_launch), ..kind("tkeeper") });
+});
+
+fn keep_launch(
+    folder: &Path,
+    parts: &WindowParts,
+    ports: Ports,
+    ended: ItemEnded,
+    cx: &mut gpui_kit::App,
+) -> Result<Box<dyn WorkItem>, Notice> {
+    KEPT.with_borrow_mut(|kept| kept.push(ports.launch.clone()));
+    let NewItem::Open(open) = kind("tkeeper").new_item else { unreachable!("the test kind opens an item") };
+    open(folder, parts, ports, ended, cx)
+}
+
+// Break (bug): a window's ports carry other facts than the launch's own (a second capture, or empty ones).
+#[gpui_kit::test]
+fn a_component_that_keeps_the_ports_launch_has_the_launchs_own_facts(cx: &mut TestAppContext) {
+    let source: Arc<dyn LaunchFacts> = Arc::new(crate::frame::test_facts(&[]));
+    let launch = Launch::prepare(&[KEEPER], &Choices::all_on(), source.clone()).unwrap();
+    cx.executor().allow_parking();
+    cx.update(|cx| ::frame::test_support::init_prepared(cx, None, &launch));
+    let (_guard, folder) = dir();
+    let app = window_only(cx, Some(&folder));
+    app.click("kind-tkeeper", cx);
+    let kept = KEPT.with_borrow_mut(std::mem::take);
+    assert_eq!(kept.len(), 1, "the test kind opened one item");
+    assert!(Arc::ptr_eq(&kept[0], &source));
 }

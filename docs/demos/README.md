@@ -122,6 +122,13 @@ Double-click the tab, type a name and press Enter; an empty name brings the old 
 
 ![A terminal's tab is renamed with a double click](terminal-names.gif)
 
+### Claude Code's session names its tab
+*Since 0.5.76*
+
+A tab you did not name shows the name of the Claude Code session in it.
+
+![A session is renamed in Claude Code and the tab follows, until Claude Code ends](session-names.gif)
+
 ### File names in the terminal
 *Since 0.5.42, changed in 0.5.52, changed in 0.5.57, changed in 0.5.72*
 
@@ -179,3 +186,10 @@ The menu of a panel's tabs moves it to any side of the other panels.
 Its tab stays and a notice says why; once the shell is repaired, Try Again starts it in the same tab.
 
 ![A terminal's tab says its shell did not start; Try Again starts it in the same tab](terminal-try-again.gif)
+
+### The program that runs the terminals stops
+*Since 0.5.75*
+
+The tabs stay and say what happened; Restart Terminal starts a new shell in the same tab.
+
+![Two terminals; the program that runs them is stopped, both tabs stay, Restart Terminal starts a new shell](terminal-host-stopped.gif)

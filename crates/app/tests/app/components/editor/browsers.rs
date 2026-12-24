@@ -48,7 +48,7 @@ fn plant(home: &Path, id: &str, name: &str) -> PathBuf {
 
 fn window_at(home: &Path, folder: &Path, cx: &mut TestAppContext) -> Fixture {
     cx.executor().allow_parking();
-    let launch = Launch::prepare(TREE_AND_EDITOR, &Choices::all_on(), Rc::new(Planted(home.to_path_buf()))).unwrap();
+    let launch = Launch::prepare(TREE_AND_EDITOR, &Choices::all_on(), Arc::new(Planted(home.to_path_buf()))).unwrap();
     cx.update(|cx| ::frame::test_support::init_prepared(cx, None, &launch));
     window_only(cx, Some(folder))
 }

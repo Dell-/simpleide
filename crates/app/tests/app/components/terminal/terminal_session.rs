@@ -492,9 +492,9 @@ fn closing_the_window_ends_the_shell_and_its_program_within_two_seconds(cx: &mut
 
 #[cfg(target_os = "linux")]
 #[gpui_kit::test]
-fn closing_the_window_kills_a_program_that_ignores_the_hangup_within_two_seconds(cx: &mut TestAppContext) {
+fn closing_the_window_kills_a_program_that_ignores_the_hangup_two_seconds_after_the_close(cx: &mut TestAppContext) {
     let took = close_the_window_over("trap '' HUP\necho $$ > pid\nexec sleep 1000\n", cx);
-    assert!(took < Duration::from_secs(2), "took {took:?}");
+    assert!(took < Duration::from_secs(4), "took {took:?}");
 }
 
 #[gpui_kit::test]
@@ -692,4 +692,48 @@ fn the_shells_of_the_old_folder_are_still_ended_by_a_window_close_after_another_
         2,
         "the new folder's shell and the old one that may run until the kill"
     );
+}
+
+// Breaks (bug): the system is not told where the terminal's cursor is, so that macOS shows no mark of the keyboard language there;
+// text in composition reaches the shell before it is complete, or not at all, or a plain key comes twice.
+#[gpui_kit::test]
+fn the_system_knows_the_cursor_and_the_shell_gets_composed_text_once_it_is_complete(cx: &mut TestAppContext) {
+    use gpui_kit::EntityInputHandler as _;
+    let (_guard, folder) = dir();
+    let app = open(cx, Some(&folder));
+    app.wait_for_text("$", cx);
+    let view = cx.update(|cx| app.shell(cx)).unwrap();
+    let caret = |cx: &mut TestAppContext| {
+        app.frame(cx);
+        let bounds = cx.update_window(app.window.into(), |_, window, cx| {
+            view.update(cx, |view, cx| view.bounds_for_range(0..0, Default::default(), window, cx))
+        });
+        bounds.unwrap().expect("the cursor's place")
+    };
+    let before = caret(cx);
+    assert!(before.size.height > gpui_kit::px(0.));
+    app.keys("e c h o space x", cx);
+    app.wait_for_text("echo x", cx);
+    let after = caret(cx);
+    assert_eq!(after.origin.y, before.origin.y);
+    let moved = (after.origin.x - before.origin.x) / before.size.width;
+    assert!((moved - 6.).abs() < 0.01, "six cells: {moved}");
+
+    let compose = |text: &str, complete: bool, cx: &mut TestAppContext| {
+        cx.update_window(app.window.into(), |_, window, cx| {
+            view.update(cx, |view, cx| {
+                match complete {
+                    true => view.replace_text_in_range(None, text, window, cx),
+                    false => view.replace_and_mark_text_in_range(None, text, None, window, cx),
+                }
+                view.marked_text_range(window, cx)
+            })
+        })
+        .unwrap()
+    };
+    assert_eq!(compose("´", false, cx), Some(0..1));
+    app.frame(cx);
+    assert_eq!(compose("é", true, cx), None);
+    app.press_enter(cx);
+    app.wait_for_line("xé", cx);
 }

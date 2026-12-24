@@ -8,6 +8,7 @@ use contract::{ActionState, ItemEnded, Notice, Ports, PostNotice, TabLead, TabLo
 use gpui_kit::assets::IconName;
 use gpui_kit::{AnyView, App, AppContext as _, Entity, FocusHandle, Focusable as _, Subscription};
 
+use crate::names::Names;
 use crate::tab::{Label, TabEvent, TerminalTab};
 use crate::window_state::TerminalWindow;
 
@@ -15,14 +16,10 @@ use crate::window_state::TerminalWindow;
 pub(crate) const RESTART: &str = "restart";
 
 pub(crate) struct TerminalItem {
-    title: String,
-    /// What the user called the tab; `title` stays taken meanwhile.
-    given: Option<String>,
     tab: Entity<TerminalTab>,
     window: Rc<TerminalWindow>,
     /// Its row in the window's list.
     row: u64,
-    /// What the tab shows of `title` and `given` when its shell did not start.
     label: Label,
     _events: Subscription,
 }
@@ -38,12 +35,12 @@ impl TerminalItem {
         folder: &Path,
         cx: &mut App,
     ) -> Self {
-        let (answer, files) = window.ask(folder, ports.open_file.clone(), cx);
-        let label = Label::new(title.clone().into());
-        let tab = cx.new(|cx| TerminalTab::new(label.clone(), answer, files, cx));
+        let asked = window.ask(folder, ports.open_file.clone(), cx);
+        let label = Label::new(Names::new(title.clone()).into());
+        let tab = cx.new(|cx| TerminalTab::new(label.clone(), asked, cx));
         let row = window.enlist(&title, folder, &tab, &ended, by, ports.open_file);
-        let _events = watch(&tab, row, &window, ended, ports.notices, cx);
-        Self { title, given: None, label, tab, window, row, _events }
+        let _events = watch(&tab, row, &label, &window, ended, ports.notices, cx);
+        Self { label, tab, window, row, _events }
     }
 
     pub(crate) fn tab_entity(&self) -> Entity<TerminalTab> {
@@ -52,36 +49,34 @@ impl TerminalItem {
 }
 
 impl TerminalItem {
-    /// Tells the tab from another one of the same name: the given name, then the terminal's own, which no other has.
-    fn full_name(&self) -> String {
-        self.given.as_ref().map_or_else(|| self.title.clone(), |given| format!("{given} ({})", self.title))
-    }
-
     pub(crate) fn row(&self) -> u64 {
         self.row
     }
 }
 
-/// What the tab says about its shell: it is there, it did not start, or it ended by itself.
+/// What the tab says about its shell: it is there, it did not start, it ended by itself or it is gone.
 fn watch(
     tab: &Entity<TerminalTab>,
     row: u64,
+    label: &Label,
     window: &Rc<TerminalWindow>,
     ended: ItemEnded,
     notices: PostNotice,
     cx: &mut App,
 ) -> Subscription {
-    let window = window.clone();
+    let (window, label) = (window.clone(), label.clone());
     cx.subscribe(tab, move |_, event: &TabEvent, cx| match event {
         TabEvent::Started(view) => window.started(row, view, cx),
         TabEvent::Failed(failure) => window.failed_to_start(row, failure, &notices, cx),
+        TabEvent::Named => window.rename(row, &label.borrow().full()),
         TabEvent::Ended => ended.report(cx),
+        TabEvent::Left(view) => window.let_go(row, view),
     })
 }
 
 impl WorkItem for TerminalItem {
     fn title(&self) -> String {
-        self.given.as_ref().unwrap_or(&self.title).clone()
+        self.label.borrow().shown().into()
     }
 
     fn can_rename(&self) -> bool {
@@ -89,9 +84,13 @@ impl WorkItem for TerminalItem {
     }
 
     fn rename(&mut self, name: &str) {
-        self.given = (!name.is_empty()).then(|| name.to_string());
-        self.label.replace(self.title());
-        self.window.rename(self.row, &self.full_name());
+        let mut names = self.label.borrow_mut();
+        names.given = (!name.is_empty()).then(|| name.to_string());
+        self.window.rename(self.row, &names.full());
+    }
+
+    fn kept_label(&self, _: &App) -> String {
+        self.label.borrow().kept().into()
     }
 
     fn view(&self) -> AnyView {
@@ -118,7 +117,7 @@ impl WorkItem for TerminalItem {
             label: self.title(),
             description: None,
             mark: None,
-            tooltip: (self.full_name(), by.as_ref().map(|by| format!("{state}Opened by {by}"))),
+            tooltip: (self.label.borrow().full(), by.as_ref().map(|by| format!("{state}Opened by {by}"))),
             lead: by.map(|_| lead),
             icon_only: None,
         }
@@ -131,7 +130,8 @@ impl WorkItem for TerminalItem {
     /// Ends the shell and its programs at once and without a question.
     fn close(&mut self, cx: &mut App) {
         self.tab.update(cx, |tab, cx| tab.close(cx));
-        self.window.release_name(&self.title);
+        self.window.release_closed(cx);
+        self.window.release_name(&self.label.borrow().own);
         self.window.strike(self.row, cx);
     }
 

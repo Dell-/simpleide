@@ -5,6 +5,8 @@
 mod held;
 mod item;
 mod keys;
+mod launch_check;
+mod names;
 mod service;
 mod start_failed;
 mod tab;
@@ -33,11 +35,17 @@ pub mod test_support {
     use std::path::Path;
     use std::sync::Arc;
 
-    use contract::WindowParts;
+    use contract::{CannotRun, LaunchFacts, WindowParts};
     use gpui_kit::{App, Global};
+    use terminal::ShellPath;
 
     pub use crate::tab::TerminalTab;
     pub use crate::view::{CursorLook, TerminalView, cursor_look};
+
+    /// The launch's check with the answer of a system the test is not on.
+    pub fn launch_check(shell: ShellPath, facts: &dyn LaunchFacts) -> Result<(), CannotRun> {
+        crate::launch_check::check(shell, facts)
+    }
 
     /// Runs on the opener's thread before each start, with the folder asked for: a test holds a start there, or
     /// panics in it.
@@ -50,14 +58,19 @@ pub mod test_support {
         cx.set_global(BeforeStart(Arc::new(hook)));
     }
 
-    /// From now on this `App` is on a system that starts no shell.
-    pub fn no_shells(cx: &mut App) {
-        cx.set_global(NoShells);
+    pub(crate) struct ChosenShellPath(pub(crate) ShellPath);
+
+    impl Global for ChosenShellPath {}
+
+    /// The terminals asked for from now on in this `App` are started as on a system with this answer.
+    pub fn use_shell_path(cx: &mut App, shells: ShellPath) {
+        cx.set_global(ChosenShellPath(shells));
     }
 
-    pub(crate) struct NoShells;
-
-    impl Global for NoShells {}
+    /// Whether the window still asks if its closed shells are gone.
+    pub fn releasing(parts: &WindowParts) -> bool {
+        parts.get::<crate::TerminalWindow>().releasing()
+    }
 
     /// Whether a test holds the starts of this `App`, so that nobody may wait for its shells.
     pub fn holds_starts(cx: &App) -> bool {
@@ -100,7 +113,7 @@ pub const COMPONENT: Component = Component {
     // A stand-in: the descriptor's icon type is the component set of the kit (the strip's Terminal icon is a kind's).
     icon: IconName::FolderOpen,
     written_for: 6,
-    can_run: None,
+    can_run: Some(|facts| launch_check::check(terminal::shell_path(), facts)),
     keeps: Some(terminal::protocol::PROTOCOL),
     requires: &[],
     replaces: None,

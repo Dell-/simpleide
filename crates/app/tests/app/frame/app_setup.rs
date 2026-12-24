@@ -76,7 +76,7 @@ pub(crate) fn init_once(cx: &mut TestAppContext, components: &'static [Component
     cx.executor().allow_parking();
     let home = tempfile::tempdir().unwrap();
     cx.update(|cx| {
-        ::frame::test_support::init_with_probe(cx, None, components, choices);
+        ::frame::test_support::init_with_probe(cx, None, components, choices, crate::frame::test_facts(&[]));
         terminal_component::test_support::use_shell(cx, "/bin/sh");
         terminal_component::test_support::use_env(cx, &crate::temp_home::temp_home_env(home.path()));
     });
@@ -182,7 +182,7 @@ fn prepare_launch(cx: &mut TestAppContext, helpers: &Path) {
     let launch = Launch::prepare(
         &[SURVIVOR, DEPENDENT, OFF, CANNOT_START],
         &Choices::off(&["b-comp"]),
-        std::rc::Rc::new(Helpers(helpers.to_path_buf())),
+        Arc::new(Helpers(helpers.to_path_buf())),
     ).expect("valid test launch");
     cx.executor().allow_parking();
     cx.update(|cx| ::frame::test_support::init_prepared(cx, None, &launch));
@@ -323,7 +323,7 @@ fn prepared_launch_facts_reach_each_windows_start(cx: &mut TestAppContext) {
         (None, Some(root_b)),
     ] {
         {
-            let source = Rc::new(InjectedFacts { folder: folder.to_path_buf(), first: first.clone(), second: second.clone() });
+            let source = Arc::new(InjectedFacts { folder: folder.to_path_buf(), first: first.clone(), second: second.clone() });
             let launch = Launch::prepare(&[FACTS_READER], &Choices::all_on(), source.clone()).unwrap();
             drop(source);
             cx.update(|cx| ::frame::test_support::init_prepared(cx, None, &launch));

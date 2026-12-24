@@ -241,7 +241,9 @@ fn with_the_update_pill_shown_it_stays_the_first_stop_and_the_list_stops_follow(
     cx.executor().allow_parking();
     let home_root = tempfile::tempdir().unwrap();
     cx.update(|cx| {
-        ::frame::test_support::init_with_probe(cx, None, simple_ide::COMPONENTS, &Choices::all_on());
+        ::frame::test_support::init_with_probe(
+            cx, None, simple_ide::COMPONENTS, &Choices::all_on(), crate::frame::test_facts(&[]),
+        );
         terminal_component::test_support::use_shell(cx, "/bin/sh");
         terminal_component::test_support::use_env(cx, &temp_home_env(home_root.path()));
     });

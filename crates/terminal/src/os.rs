@@ -3,9 +3,10 @@
 use std::ffi::OsString;
 
 mod host;
+pub use host::shell_path;
 pub(crate) use host::{
-    RuntimeFault, check_runtime, file_identity, is_own_socket, on_stop_signals, path_bytes, path_from_bytes, peer,
-    peer_closed, socket_fits, stop_listening,
+    RuntimeFault, check_runtime, file_identity, helper_problem, is_own_socket, on_stop_signals, path_bytes,
+    path_from_bytes, peer, peer_closed, socket_fits, stop_listening,
 };
 
 /// The shell named by `SHELL`, else `/bin/sh`.

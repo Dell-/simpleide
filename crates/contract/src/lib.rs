@@ -10,7 +10,7 @@ mod ports;
 mod terminals;
 mod work_item;
 
-pub use launch::{CannotRun, LaunchCheck, LaunchFacts, Start};
+pub use launch::{CannotRun, LaunchCheck, LaunchFacts, RuntimeFault, RuntimeProblem, Start};
 pub use notice::{Notice, NoticeAction, NoticeKey, NoticeRun, PostNotice, Tone};
 pub use ports::{
     AddMode, CivilTime, Clock, Contributions, ItemKey, NoRoom, Placement, PlacementHost, Ports, Weekday,

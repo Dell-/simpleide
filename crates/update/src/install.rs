@@ -38,14 +38,6 @@ impl Install {
         self.dir.join("manifest.previous")
     }
 
-    pub fn helper(&self, name: &str) -> PathBuf {
-        self.dir.join(name)
-    }
-
-    pub fn previous_helper(&self, name: &str) -> PathBuf {
-        self.previous_of(name)
-    }
-
     /// Where the file of the previous build that is installed as `name` is kept.
     pub(crate) fn previous_of(&self, name: &str) -> PathBuf {
         self.dir.join(format!("{name}.previous"))

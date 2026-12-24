@@ -4,6 +4,8 @@ use contract::LaunchFacts;
 use gpui_kit::{Rgba, ScaledPixels, point};
 
 use std::ffi::OsStr;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::scratch_env::scratch;
 use crate::temp_home::temp_home_env;
@@ -101,7 +103,9 @@ pub(crate) fn open_updating(
     let home_root = tempfile::tempdir().unwrap();
     let setup = updates.apply(cx);
     cx.update(|cx| {
-        ::frame::test_support::init_with_probe(cx, probe, WITHOUT_EDITOR, &Choices::all_on());
+        ::frame::test_support::init_with_probe(
+            cx, probe, WITHOUT_EDITOR, &Choices::all_on(), crate::frame::test_facts(&[]),
+        );
         terminal_component::test_support::use_shell(cx, shell);
         terminal_component::test_support::use_env(cx, &temp_home_env(home_root.path()));
     });
@@ -169,14 +173,34 @@ pub(crate) fn open_set_up(
     open_launched(cx, window_size, components, choices, &variables, "/bin/sh", projects, folder_arg)
 }
 
+/// The terminals' host as this build made it.
+const HOST: &str = env!("CARGO_BIN_EXE_simple-ide-terminal-host");
+
+/// Launch facts ready for hosted terminals: the folder of the built host and `variables`. The runtime folder is the
+/// test's own, never the tester's, and short enough for a socket's path.
+pub(crate) fn test_facts(variables: &[(&str, &OsStr)]) -> ::frame::registry::ExecutableLaunchFacts {
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let root = ROOT.get_or_init(|| tempfile::Builder::new().tempdir_in("/tmp").expect("a temporary folder").keep());
+    let own = root.join(NEXT.fetch_add(1, Ordering::Relaxed).to_string());
+    let (runtime, state) = (own.join("run"), own.join("state"));
+    let mut all = vec![("XDG_RUNTIME_DIR", runtime.as_os_str())];
+    // A test that names a HOME keeps its state under it.
+    if !variables.iter().any(|(name, _)| *name == "HOME") {
+        all.push(("XDG_STATE_HOME", state.as_os_str()));
+    }
+    all.extend_from_slice(variables);
+    ::frame::registry::ExecutableLaunchFacts::injected(Path::new(HOST).parent().expect("the host's folder"), &all)
+}
+
 pub(crate) fn init_launched(
     cx: &mut gpui_kit::App,
     components: &[contract::Component],
     choices: &Choices,
     variables: &[(&str, &OsStr)],
 ) {
-    let facts = ::frame::registry::ExecutableLaunchFacts::injected(Path::new(""), variables);
-    let launch = ::frame::registry::Launch::prepare(components, choices, Rc::new(facts)).unwrap();
+    let facts = test_facts(variables);
+    let launch = ::frame::registry::Launch::prepare(components, choices, Arc::new(facts)).unwrap();
     ::frame::test_support::init_prepared(cx, None, &launch);
 }
 
@@ -564,12 +588,19 @@ pub(crate) fn opened(cx: &mut TestAppContext) -> (tempfile::TempDir, Fixture) {
     (guard, app)
 }
 
-/// Absolute helper directory supplied to test descriptor checks.
+/// Absolute helper directory supplied to test descriptor checks; the terminals' host is the built one.
 pub(crate) struct Helpers(pub(crate) std::path::PathBuf);
 
 impl LaunchFacts for Helpers {
     fn helper(&self, name: &str) -> PathBuf {
+        if Path::new(HOST).file_name() == Some(OsStr::new(name)) {
+            return HOST.into();
+        }
         ::frame::registry::ExecutableLaunchFacts::injected(&self.0, &[]).helper(name)
+    }
+
+    fn runtime(&self) -> Result<PathBuf, contract::RuntimeProblem> {
+        test_facts(&[("XDG_RUNTIME_DIR", self.0.join("run").as_os_str())]).runtime()
     }
 }
 

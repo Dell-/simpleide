@@ -17,6 +17,29 @@ fn screen(cols: usize, lines: usize) -> Screen {
     Screen::new(cols, lines, listener)
 }
 
+// Breaks (bug): the name a program gives its window, or its taking back, does not reach the tab.
+#[test]
+fn a_title_is_reported_and_an_empty_one_too() {
+    let (told, heard) = std::sync::mpsc::channel();
+    let on_event = move |event| {
+        let _ = told.send(event);
+    };
+    let listener = Listener { on_event: Arc::new(on_event), pty: Arc::default(), palette: palette() };
+    feed(&Screen::new(20, 3, listener), "\x1b]0;✳ work\x07\x1b]0;\x07");
+    let titles: Vec<_> = heard.try_iter().filter(|event| matches!(event, SessionEvent::Title(_))).collect();
+    assert_eq!(titles, [SessionEvent::Title("✳ work".into()), SessionEvent::Title(String::new())]);
+}
+
+// Breaks (bug): with the cursor hidden, as Claude Code has it, the system is not told where text goes.
+#[test]
+fn a_hidden_cursor_still_has_its_place() {
+    let screen = screen(20, 3);
+    feed(&screen, "\r\nab\x1b[?25l");
+    let frame = screen.frame();
+    assert!(frame.cursor.is_none());
+    assert_eq!(frame.caret, Some((1, 2)));
+}
+
 fn feed(screen: &Screen, bytes: &str) {
     Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::default()
         .advance(&mut *screen.term.lock(), bytes.as_bytes());
