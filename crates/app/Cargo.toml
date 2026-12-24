@@ -1,0 +1,84 @@
+[package]
+name = "simple-ide"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+# `cargo run -p simple-ide` names the program, not the terminals' helper.
+default-run = "simple-ide"
+
+[lib]
+name = "simple_ide"
+test = false
+doctest = false
+
+[[bin]]
+name = "simple-ide"
+path = "src/main.rs"
+test = false
+
+# The terminals' helper: the host process, with no window code.
+[[bin]]
+name = "simple-ide-terminal-host"
+path = "src/terminal_host.rs"
+required-features = ["terminal"]
+test = false
+
+[features]
+# The components of the product: one feature per component, all on by default.
+default = ["agent-tools", "claude-ide", "editor", "file-tree", "terminal", "updates"]
+agent-tools = ["dep:agent-tools-component"]
+claude-ide = ["dep:claude-ide-component"]
+editor = ["dep:editor-component"]
+file-tree = ["dep:file-tree-component"]
+terminal = ["dep:terminal", "dep:terminal-component"]
+updates = ["dep:updates-component"]
+
+[dependencies]
+agent_link = { path = "../agent_link" }
+component_set = { path = "../component_set" }
+contract.workspace = true
+frame = { path = "../frame" }
+workbench = { path = "../workbench" }
+update = { path = "../update" }
+agent-tools-component = { path = "../../components/agent-tools", optional = true }
+claude-ide-component = { path = "../../components/claude-ide", optional = true }
+editor-component = { path = "../../components/editor", optional = true }
+file-tree-component = { path = "../../components/file-tree", optional = true }
+terminal = { path = "../terminal", optional = true }
+terminal-component = { path = "../../components/terminal", optional = true }
+updates-component = { path = "../../components/updates", optional = true }
+
+[dev-dependencies]
+window_link = { path = "../window_link" }
+agent_sessions = { path = "../agent_sessions" }
+claude_code = { path = "../claude_code" }
+codex = { path = "../codex" }
+editor = { path = "../editor" }
+log.workspace = true
+frame = { path = "../frame", features = ["test-support"] }
+agent-tools-component = { path = "../../components/agent-tools" }
+claude-ide-component = { path = "../../components/claude-ide" }
+ide_link = { path = "../ide_link" }
+serde_json.workspace = true
+tungstenite.workspace = true
+editor-points = { path = "../../components/editor/points" }
+editor-component = { path = "../../components/editor", features = ["test-support"] }
+file-tree-component = { path = "../../components/file-tree", features = ["test-support"] }
+terminal-component = { path = "../../components/terminal", features = ["test-support"] }
+updates-component = { path = "../../components/updates", features = ["test-support"] }
+file-tree-points = { path = "../../components/file-tree/points" }
+sample-component = { path = "../../components/sample" }
+gpui-kit = { workspace = true, features = ["test-support"] }
+# `Window::rendered_scene`, the paths of a frame, for the tests of the find marks: the version the
+# kit pins, so that Cargo unifies the feature into its `gpui`. No test names `gpui::` for anything else.
+gpui = { version = "=0.3.0", features = ["bench-support"] }
+tempfile.workspace = true
+terminal = { path = "../terminal" }
+layout = { path = "../layout" }
+theme = { path = "../theme", features = ["test-support"] }
+
+[[test]]
+name = "app"
+path = "tests/app/main.rs"

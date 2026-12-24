@@ -1,0 +1,25 @@
+[package]
+name = "terminal-component"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "terminal_component"
+test = false
+doctest = false
+
+[dependencies]
+contract.workspace = true
+terminal = { path = "../../crates/terminal" }
+terminal-points = { path = "points" }
+theme.workspace = true
+workbench = { path = "../../crates/workbench" }
+gpui-kit.workspace = true
+futures = "0.3"
+
+[features]
+# The component's read-only queries of its own views, for simple-ide's test targets.
+test-support = []

@@ -1,0 +1,18 @@
+{
+  "numStartups": 3,
+  "installMethod": "native",
+  "installPath": "/home/anna/.local/bin/claude",
+  "userID": "invented-device-0001",
+  "oauthAccount": {
+    "accountUuid": "00000000-0000-4000-8000-000000000001",
+    "emailAddress": "user@example.invalid",
+    "organizationUuid": "00000000-0000-4000-8000-000000000002",
+    "organizationName": "Invented Org",
+    "displayName": "Invented User"
+  },
+  "projects": {
+    "/p": { "lastCost": 0 },
+    "/p/sub": { "lastCost": 0 },
+    "/q": { "lastCost": 0 }
+  }
+}

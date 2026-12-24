@@ -1,0 +1,155 @@
+//! The frame: the window, the work area, the registry of the started components; the only crate with the app's GPUI
+//! code besides the components' own views.
+#![allow(clippy::result_large_err, reason = "a `Notice` is the error of a rare failure path")]
+
+mod assets;
+mod kind_strip;
+mod kinds;
+mod notices_view;
+mod os;
+mod project_list;
+mod recent;
+pub mod registry;
+mod route;
+mod window;
+mod work_area;
+
+use component_set::Choices;
+use contract::points::AppSetup;
+use contract::Component;
+use gpui_kit::component::TitleBar;
+use gpui_kit::component::input::Delete;
+use gpui_kit::*;
+
+use registry::{ExecutableLaunchFacts, Launch};
+use window::{AppWindow, WindowSetup};
+
+/// What only the behaviour tests read: the window's queries, their row types and pure helpers. A normal build
+/// has none of it.
+#[cfg(feature = "test-support")]
+pub mod test_support {
+    pub use crate::assets::AppAssets;
+    pub use crate::kind_strip::{IconClick, arrow_target, badge_label, icon_click, reacts};
+    pub use crate::recent::{CheckFolder, ListRead, LocalTime, Origin, ProjectsSetup, civil_time};
+    pub use crate::window::{
+        AppWindow, DrawnLine, DrawnNotice, DrawnProject, OpenProjectButton, ShownNotice, ShownPopup, ShownProject,
+        StartInstance, WindowSetup,
+    };
+    pub use crate::route::route;
+    pub use crate::work_area::{
+        ClosingCheckLimit, DrawnAction, DrawnRect, DrawnSlot, DrawnStrip, DrawnTab, DrawnText, ListRow, PanelSummary,
+    };
+    pub use theme::keyboard_input;
+
+    /// The theme and key bindings; `probe` is the file the timing stamps go to.
+    pub fn init_with_probe(
+        cx: &mut gpui_kit::App,
+        probe: Option<std::path::PathBuf>,
+        components: &[contract::Component],
+        choices: &component_set::Choices,
+    ) {
+        contract::probe::install(probe, cx);
+        let facts = crate::registry::ExecutableLaunchFacts::new(None);
+        let launch = crate::registry::Launch::prepare(components, choices, std::rc::Rc::new(facts));
+        crate::init(cx, launch.ok());
+    }
+
+    /// Run process setup from the same launch used by the windows.
+    pub fn init_prepared(cx: &mut gpui_kit::App, probe: Option<std::path::PathBuf>, launch: &crate::registry::Launch) {
+        contract::probe::install(probe, cx);
+        crate::init(cx, Some(launch.clone()));
+    }
+
+    /// Where the window opens for a restart request.
+    pub fn start_bounds(request: Option<&update::RestartRequest>, cx: &gpui_kit::App) -> gpui_kit::WindowBounds {
+        crate::start_bounds(request, cx)
+    }
+}
+
+use std::rc::Rc;
+
+/// The theme and the key bindings.
+fn init(cx: &mut App, launch: Option<Launch>) {
+    theme::init(cx);
+    // The kit makes Shift+Delete a Cut outside macOS; here it deletes forward and leaves the clipboard alone.
+    cx.bind_keys([KeyBinding::new("shift-delete", Delete, Some("Input"))]);
+    let Some(launch) = launch else { return };
+    cx.set_global(launch);
+    let registry = cx.global::<Launch>().start();
+    for setup in registry.of::<AppSetup>() {
+        setup(cx);
+    }
+}
+
+/// Where the window opens: the usual size, or the size and maximised state `Restart` gave this process.
+fn start_bounds(request: Option<&update::RestartRequest>, cx: &App) -> WindowBounds {
+    let usual = (1280., 800.);
+    let (width, height) = request.and_then(|request| request.size).unwrap_or(usual);
+    let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+    match request {
+        Some(request) if request.maximized => WindowBounds::Maximized(bounds),
+        _ => WindowBounds::Windowed(bounds),
+    }
+}
+
+/// The only reader of the real environment for the per-user places. The list is read here, before the window
+/// opens, only when the window starts without a folder; a restart file means the app opens the folder.
+fn projects_setup(restarted: bool, read_list: bool) -> recent::ProjectsSetup {
+    let places = workbench::places::Places::from_env(&|name| std::env::var_os(name));
+    let list_read_in_run = places
+        .as_ref()
+        .filter(|_| read_list)
+        .map(|places| workbench::recent::load(&workbench::recent::list_file(places)));
+    let origin = if restarted { recent::Origin::ByApp } else { recent::Origin::ByUser };
+    recent::ProjectsSetup { places, origin, list_read_in_run, ..recent::ProjectsSetup::none() }
+}
+
+/// Opens the window with the `components` that `choices` leave on; `folder_arg` is the command-line path.
+pub fn run(
+    components: &'static [Component],
+    choices: Choices,
+    folder_arg: Option<std::ffi::OsString>, restart_file: Option<std::path::PathBuf>,
+) {
+    let launch_start = std::time::Instant::now();
+    // A file goes to the window that has its project open; a second window of the project would not help the user.
+    if let Some(arg) = &folder_arg
+        && std::path::Path::new(arg).is_file()
+        && let Ok(home) = workbench::places::Places::prepare_app_home(&|name| std::env::var_os(name))
+        && window::hand_over(&home, arg)
+    {
+        return;
+    }
+    // Read before GPUI starts; the file stays until the first frame is drawn. An unreadable file is no reason
+    // not to open a window.
+    let request = restart_file.as_deref().and_then(|file| {
+        update::RestartRequest::read(file).inspect_err(|error| log::warn!("{}: {error}", file.display())).ok()
+    });
+    let projects = projects_setup(restart_file.is_some(), folder_arg.is_none());
+    let own_exe = std::env::current_exe().ok();
+    let prepare_start = std::time::Instant::now();
+    let launch = Launch::prepare(components, &choices, Rc::new(ExecutableLaunchFacts::capture(own_exe.as_deref())))
+        .expect("the composition list passes its check");
+    let prepare_time = prepare_start.elapsed();
+    let own_exe = own_exe.unwrap_or_default();
+    let setup = WindowSetup { own_version: env!("CARGO_PKG_VERSION").to_string(), restart_file };
+    gpui_kit::application().with_assets(assets::AppAssets).run(move |cx| {
+        let probe = std::env::var_os("SIMPLE_IDE_PROBE").map(Into::into);
+        let gpui_start = contract::probe::install(probe, cx);
+        contract::probe::record("before_gpui_probe", gpui_start.duration_since(launch_start), cx);
+        contract::probe::record("launch_prepare", prepare_time, cx);
+        init(cx, Some(launch));
+        let options = WindowOptions {
+            window_bounds: Some(start_bounds(request.as_ref(), cx)),
+            // Matches StartupWMClass in the desktop entry (tools/install/linux.sh), so the dock groups the window.
+            app_id: Some("simple-ide".into()),
+            ..TitleBar::window_options()
+        };
+        gpui_kit::open_window(options, cx, move |window, cx| {
+            let own_exe = own_exe.clone();
+            let start_instance = Rc::new(move |folder: &std::path::Path| os::start_instance(&own_exe, folder));
+            cx.new(|cx| AppWindow::from_prepared_launch(folder_arg, start_instance, setup, projects, window, cx))
+        })
+        .detach();
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+    });
+}

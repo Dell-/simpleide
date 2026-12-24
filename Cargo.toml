@@ -1,0 +1,63 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/update",
+    "crates/agent_link",
+    "crates/agent_sessions",
+    "crates/claude_code",
+    "crates/codex",
+    "crates/component_set",
+    "crates/file_tree",
+    "crates/ide_link",
+    "crates/layout",
+    "crates/local_link",
+    "crates/editor",
+    "crates/window_link",
+    "crates/workbench",
+    "crates/terminal",
+    "crates/contract",
+    "crates/theme",
+    "crates/frame",
+    "crates/app",
+    "components/*",
+    "components/*/points",
+]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+publish = false
+license = "Apache-2.0"
+version = "0.5.74"
+
+[workspace.dependencies]
+gpui-kit = "1.0"
+tempfile = "3"
+log = "0.4"
+notify = "9"
+jiff = "1.1"
+serde_json = "1.0.157"
+rustix = "1"
+# Already compiled for the kit (gpui); the eight formats of the image view.
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "tiff", "webp"] }
+# The patch of the compare view. Without `std` its time limit is never reached. The kit brings 2.7, so both
+# are compiled until it moves.
+similar = { version = "3.3", default-features = false, features = ["std", "text"] }
+# The link with Claude Code's /ide: the WebSocket server and its token.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+getrandom = "0.4"
+# The shared crates of the frame side, for the components.
+contract = { path = "crates/contract" }
+theme = { path = "crates/theme" }
+file_tree = { path = "crates/file_tree" }
+
+# Our version of one crate of the kit; MC-31 checks that the build takes it.
+[patch.crates-io]
+gpui-base = { git = "https://github.com/Dell-/gpui-kit", rev = "9cadd88186198f9afb2c33a2f2f47b7da652b8fe" }
+
+# Debug info of dependencies off: a much smaller debug binary and a faster build.
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+debug = false

@@ -1,0 +1,329 @@
+# Release notes
+
+What a user sees change, newest first.
+
+## Unreleased
+
+## 0.5.74
+- Add to Chat now writes to the Claude Code you look at: the terminal with the focus or on the screen first, then the one you used last. A terminal that was hidden comes to the front (Linux).
+
+## 0.5.73
+- Updates from GitHub now come from github.com/Dell-/simpleide.
+
+## 0.5.72
+- Files save themselves a second after you stop typing, and when you close a tab or the window; there is nothing to switch on. When another program changed the file meanwhile, nothing is overwritten: Compare and Overwrite are offered.
+- Files of known types have a coloured icon in the tree.
+- An HTML file has a button for each browser installed in the system, the default one first: a click opens the file there (Linux).
+
+## 0.5.71
+- The project button is now at the left end of the window's top bar, where other apps have File.
+- Add to Chat has a robot icon in the menus.
+
+## 0.5.70
+- A crosshair button right of the project button shows the open file in the tree and puts the focus on it.
+- The menu of a text no longer begins with Go to Definition and Show Code Actions, which never worked here.
+
+## 0.5.69
+- The file tree opens with the folders you had expanded, at a start, after an update and when you change the project.
+
+## 0.5.68
+- Auto Save is gone from the menu of a text: Ctrl+S saves, and edits you did not save are kept and come back by themselves.
+
+## 0.5.67
+- Edits you did not save come back after the window closes, the app restarts or crashes; closing the window or the project no longer asks about them.
+- Right-click a text, Auto Save: edits save themselves a second after you stop typing. It is off until you switch it on.
+
+## 0.5.66
+- The badge on an agent's terminal is blue while you have it, and yellow with a frame around the terminal while the agent asks for it.
+
+## 0.5.65
+- A large file: a double click right after Ctrl+C no longer loses the copy or copies other text.
+- A large file: Ctrl+Shift+End takes the end the file had when you pressed it.
+- A large file: a drag no longer goes on scrolling after a key brings another tab in front.
+- A large file: a read error is said also while a jump into the file is still on its way.
+- A tab you hold or drop is drawn under a message, not over it.
+- A file that was deleted is left out without a message when its project is opened again.
+
+## 0.5.64
+- A picture stands in the middle of its panel.
+- The loading bar runs along the panel's top edge and no longer moves the text.
+- Ctrl+Home from far right in a long line brings the start of the text into view.
+- A save that was refused and then undone leaves no dot on the tab.
+- A refused save says when the disk is read-only or its folder is closed to you.
+- Colours are right for `~` paths in YAML, regular expressions after `return`, Python class names and nested TOML arrays.
+
+## 0.5.63
+- The lock on the tab of a read-only file stays whole when the tabs have little room.
+- A file that cannot be opened no longer leaves an empty Editor panel behind.
+- The file tree keeps up with a folder whose files change in quick succession.
+
+## 0.5.62
+- A terminal an agent opened is yours once you click into it: the agent types there again after you press Return to Agent.
+
+## 0.5.61
+- Find works in a large file: Ctrl+F marks the matches, counts them while the file is read and steps through all of it.
+
+## 0.5.60
+- A new terminal's tab appears at once; when its shell is slow to start, a spinner shows until it is there.
+- A terminal whose shell cannot start keeps its tab; a notice says why and offers Try Again.
+
+## 0.5.59
+- Edit in the tab of a change Claude Code asks about lets you change the proposed text before Accept.
+
+## 0.5.58
+- A change Claude Code asks about opens in a tab beside the file as it is now, with Accept and Reject.
+- Add to Chat in the menu of a text, a file or a folder puts the selected lines or the file into Claude Code's prompt.
+- Claude Code started in a terminal of the app is connected to its window at once, without `/ide`; `CLAUDE_CODE_AUTO_CONNECT_IDE=false` in your environment turns that off.
+
+## 0.5.57
+- Find in a file has a third toggle: regular expressions.
+- With match case off, find treats capital and small letters of every alphabet as the same.
+- A match stays within one line.
+- With regular expressions on, the replacement puts in the found groups: $1, $2.
+- Find no longer holds up the window in a long text.
+- The Editor no longer has a Save button; Ctrl+S saves.
+
+## 0.5.56
+- The Markdown preview is a page that is easy to read: clear headings, quotes, tables and lists, and code in the colours of its language.
+- Internal changes: a terminal that survives a restart will come back with its screen and history.
+
+## 0.5.55
+- Terminals come back under the names they had.
+- A launch in which a part cannot run no longer loses the folder's kept layout.
+
+## 0.5.54
+- A tab you drag now moves with the pointer, and the other tabs make room for it.
+
+## 0.5.53
+- Agents can open terminals you see as tabs with a robot, run commands in them and read the result. In your own terminals an agent reads, types or closes only after you allow it; before it types you see the exact text.
+- An agent started in a terminal of the app connects to that window at once, also when several windows have the folder open.
+
+## 0.5.52
+- The file tree shows folder icons and indent guides, names of open files in white, and a bar on the file the editor shows.
+
+## 0.5.51
+- You can name a terminal's tab: double-click it, or Rename… in its menu. An empty name brings the old one back.
+
+## 0.5.50
+- Internal changes only.
+- An image can be zoomed: turn the wheel over it or use the buttons under it, drag to move it, double-click for its own size and back.
+
+## 0.5.49
+- The app looks for its updates under a new name, so that later builds can bring a second program.
+
+## 0.5.48
+- The line between two panels, or beside the side bar, lets go of the pointer when you release the mouse button, also after a very quick press.
+
+## 0.5.47
+- You can select and copy text in a large file: with the mouse or Ctrl+A, up to 16 MB at a time; Shift with the arrow keys extends a selection.
+
+## 0.5.46
+- An update now carries a second small program.
+
+## 0.5.45
+- Agents (Claude Code, Codex and others) can see the open file and the selection, and show you files in the window, through MCP. Off until you switch it on with the robot button in the title bar, which also gives the command to connect an agent.
+- Claude Code no longer keeps a selection or an open file in its prompt after you close the file or hide the Editor.
+
+## 0.5.44
+- `true`, `false`, `null` and Python's `None` are blue in the editor, the blue of the keywords.
+
+## 0.5.43
+- A large file follows changes on disk: appended lines appear, a rewritten file is shown anew where you were, a deleted one is marked.
+- Going far into a very long line of a large file no longer holds up scrolling.
+
+## 0.5.42
+- On Windows the editor saves files that already exist, and keeps their access rights and attributes.
+- A click on the Editor's icon hides the panel again when the tab shows a Markdown preview, and Ctrl+S saves there too.
+- A click on a file name in the terminal, such as `src/main.rs:12`, opens the file in the editor at that line, in Claude Code too.
+- A file opened with Simple IDE from outside (`simple-ide <file>`, an agent, on Linux also the file manager) opens in the window that has its project; without one, a new window opens the project and the file. It used to give an empty window.
+
+## 0.5.41
+- The editor's notices and tab tooltips name a file by its path below the open folder, or with `~` below your home folder, instead of the whole path.
+- A file that does not open says why on the second line: a zero byte, UTF-16 without a byte-order mark, no permission, gone, not a regular file.
+- With nothing shown, the work area offers New Terminal again, and Enter opens one after the last terminal is closed.
+- The Editor's icon at the bottom is a file with code.
+- The three buttons of "Restart to update?" with unsaved files stay in one row.
+- A tab's tooltip no longer covers the question asked at that tab.
+- "Restart to update?" says that your files open again too.
+- Compare shows a grey band where one side has no line opposite the other, and the first words of the notices above a file are white.
+
+## 0.5.40
+- When a file changes on disk, the cursor, the selection and the text on the screen stay where you were reading, also when lines were added or removed above.
+
+## 0.5.39
+- Claude Code's `/ide` finds the window: the open file and the text selected in the editor go into the chat's context (of a selection over 64 KB, only the file). To see Claude's changes in the terminal while connected, set Diff tool to terminal in its `/config`.
+- Compare finds the changes in large files faster and no longer gives up on very different ones.
+
+## 0.5.38
+- A right-click in the terminal opens a menu with Copy and Paste. In a program that uses the mouse itself, hold Shift.
+- The file tree marks the files open in the editor with a bookmark.
+
+## 0.5.37
+- A large file (50 MB and more, over 2 million lines, or a very long line among many) now opens read-only and is read as you scroll: wheel, scroll bars, arrow and page keys, Ctrl+Home and Ctrl+End, with syntax colours. The end shows without waiting for the whole file.
+
+## 0.5.36
+- The temporary tab, which the next clicked file replaces, stands first and is marked by a box and a gap.
+
+## 0.5.35
+- A tab's menu closes tabs: this one, the others, those to its right or left, or all of them, with one question if something would be lost.
+
+## 0.5.34
+- Find highlights the current match and the other matches in their own colours.
+- The selection stays visible in an editor without the focus, and the active indent guide is brighter.
+- Undo of changes made by other programs keeps up to 64 MB of text a file; the oldest are forgotten first, and typing older than a forgotten change with them.
+
+## 0.5.33
+- When a save finds the file changed by another program, Compare shows the disk's version beside your edits, with Overwrite and Back to Editing. Unchanged lines far from a change are folded; a click opens them. A file with a line over 64 KB is not compared.
+
+## 0.5.32
+- Tabs in the terminal and in the editor can be dragged to another place in their strip.
+
+## 0.5.31
+- Tab in the editor inserts four spaces in every file (it was two); Shift+Tab takes up to four away, or a tab.
+- A tab character is drawn four columns wide, and the indent guides stand four columns apart (both were two).
+
+## 0.5.30
+- A change made while the tree is still reading a slow folder no longer stays missing until the next change there.
+
+## 0.5.29
+- Find in a file can match whole words only.
+- The editor highlights the indent guide of the block the cursor is in.
+- Shift+Insert pastes and Ctrl+Insert copies in the editor and in text fields.
+- The interface library is updated; small fixes to indenting, pasting and the Markdown preview come with it.
+
+## 0.5.28
+- Enter on a file in the tree shows the cursor in its text at once, not only after the next key or pointer move.
+
+## 0.5.27
+- The editor uses the window's own dark background, with a visible current line and new colours for line numbers. The selection and the cursor have new colours in every text field.
+- Large text files open much faster: a 10 MB file of many lines shows in under a second and no longer freezes the window for about 10 seconds.
+- A text file of 1 MB or more has its tab at once, with a loading bar until the text shows.
+- The editor's text is the same size as the terminal's, and its scroll bars look like the file tree's. The cursor no longer blinks, in every text field.
+- Find shows the first match as you type, and closing the bar leaves the current match selected, so typing goes where you look.
+- Long lines no longer wrap in the editor: scroll sideways to read them. A short file with a very long line (over 16 KB, such as minified JSON) still wraps, also when such a line is pasted in.
+
+## 0.5.26
+- A click on a file in the tree shows it in a preview tab (italic name) that the next click reuses; a double click, Enter or an edit keeps it.
+- Open files with the same name show the folder that tells them apart.
+- A file opened through a link or another spelling of its path goes to the tab it already has.
+- A file still being read when you open another project no longer shows up in the new one.
+
+## 0.5.25
+- An open image shows the new picture when its file changes, and its tab name is struck through when the file is deleted.
+- The Editor panel has a Save button; it is off when there is nothing to save and for files that cannot be saved.
+- A file made read-only while it is open is no longer written over; the save says why.
+- A save that fails now says what to do about it, and the message goes away once a later save of the file works.
+- Overwrite clicked while the file is still being saved is no longer lost.
+- A close or a restart that saves a file while it is already being saved now waits for that save instead of being refused.
+- A click on a file too large for the editor now says so instead of doing nothing.
+
+## 0.5.24
+- An open file that another program changes shows the new text by itself when you have not edited it; the cursor and the scroll stay, and Ctrl+Z brings the earlier text back. A tab with your edits keeps them, and the next save asks.
+- An open file that is deleted or moved away has its tab name struck through and says so; the mark goes when the file comes back.
+- Closing a tab whose file is gone asks before the text is lost.
+
+## 0.5.23
+- A click on an image in the tree opens it in a read-only tab, fitted to the panel, on a checkerboard where it is transparent; one that cannot be read gives a message.
+
+## 0.5.22
+- Saving a file that another program changed now shows a warning with an Overwrite button; nothing is replaced until you press it.
+- Saving a file that was deleted or moved away writes it again at its old place.
+- A click on a notice no longer reaches the panel beneath it.
+
+## 0.5.21
+- The pointer on a menu row no longer lights the file tree row beneath the menu.
+
+## 0.5.20
+- The right-click menus are ordered and split into groups by lines: create, open, copy, paths, rename and delete.
+- A file you cannot write, or one that is not valid UTF-8 or UTF-16, opens read-only with a lock and a line saying why.
+- Saving a file you did not change no longer rewrites it.
+
+## 0.5.19
+- Closing a tab or the window, opening another project here and restarting for an update now ask before unsaved text is lost.
+
+## 0.5.18
+- The app looks for a new version on GitHub at start and every hour, downloads it and offers the update.
+- Fixed: uneven letter spacing in the terminal on macOS.
+
+## 0.5.17
+- A click on a menu row no longer reaches the tree row beneath it.
+- Replace makes the copy first and only then moves the old file to the trash.
+- The divider beside the file tree no longer covers the tree's scroll bar.
+- Keeping the layout no longer blocks the window.
+- Files closed while the layout is being restored stay closed.
+
+## 0.5.16
+- Ctrl or Shift click selects several rows in the file tree; Copy and Delete act on all of them.
+
+## 0.5.15
+- Paste asks when a name is taken: Replace, Keep Both or Skip, and Replace All or Skip All for several files.
+
+## 0.5.14
+- Files copied in a file manager can be pasted into the tree.
+- An image from the clipboard is pasted as a file of the right type.
+
+## 0.5.13
+- Copy and Paste of files and folders in the file tree.
+
+## 0.5.12
+- Open files follow a rename made in the tree.
+- Open in Terminal opens a terminal in the chosen folder.
+
+## 0.5.11
+- Rename files and folders in the tree.
+
+## 0.5.10
+- Delete moves files and folders to the trash.
+
+## 0.5.9
+- Fixed: the files of a kept layout did not open again at launch.
+
+## 0.5.8
+- A right click below the tree's rows creates files and folders in the open folder itself.
+
+## 0.5.7
+- Copy a file's name, full path or relative path from the tree.
+- New File and New Folder; a name with `/` creates the folders on the way.
+
+## 0.5.6
+- The layout is kept between launches: open files, terminals, panels and the side bar's width. Shells start anew.
+- The number badges on the icons are yellow.
+
+## 0.5.5
+- The side bar can be resized by dragging its edge.
+
+## 0.5.4
+- A click on the Editor's icon hides it, so a terminal can fill the whole area.
+- A panel can be moved to any edge from its menu.
+
+## 0.5.3
+- The Markdown preview shows local images.
+
+## 0.5.2
+- Markdown files open as a preview, with a switch to the source.
+
+## 0.5.1
+- Syntax highlighting in the Editor.
+
+## 0.5.0
+- The Editor: open, edit and save text files.
+
+## 0.4.0
+- Recent projects on the start screen and an Open Project list in the window.
+- Closing a terminal that runs a program asks first.
+
+## 0.3.4
+- Internal changes only.
+
+## 0.3.3
+- The file tree's scroll bar has its own lane and no longer covers the names.
+
+## 0.3.2
+- Programs in the terminal can use the mouse.
+- Smoother drawing of programs such as Claude Code.
+
+## 0.3.1
+- Fixed: scrolling in the terminal.
+
+## 0.3.0
+- The app offers a new build, installs it and restarts.

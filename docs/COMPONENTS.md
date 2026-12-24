@@ -1,0 +1,312 @@
+Contract version: 6
+
+# Writing a component for simple-ide
+
+This guide holds only what the architecture rules and the checks already say, in the order an author works. It is
+read as plain Markdown; it is not a second source of truth: where a statement and the cited rule differ, the rule wins
+and the guide is stale (AR-15, MC-11).
+
+## 1. What a component is
+
+- The program is the frame plus components; a component is one crate behind one contract, and the frame names none of
+  them.
+- A component is included in a build by one line in the composition list `COMPONENTS` in `crates/app/src/lib.rs`.
+  Every included component runs: a switch for the user, with its settings file and Components window, is not built yet.
+- A component runs with the program's rights: there is no sandbox. Whoever builds it decides what to include.
+
+## 2. Where it lives
+
+- `components/<id>/`, package `<id>-component`, lib `<id>_component`. The id is lowercase ASCII
+  letters, digits and `-`, not empty, unique in the build.
+- Its logic and its words go into a GPUI-free crate of its own or a domain crate it owns; its views stay in the
+  component crate (AR-3). Logic is tested there, without GPUI.
+- A component that hosts points for others puts them in `components/<id>/points`, package `<id>-points`, which depends
+  on `contract` only (MC-9).
+- Every GPUI crate uses `gpui-kit` from `[workspace.dependencies]`; nobody depends on `gpui` directly (AR-2). Copy the
+  `[package]`, `[lib]` (`test = false`, `doctest = false`) and dependency lines of `components/sample/Cargo.toml`
+  (MC-10).
+
+## 3. The contract (version 6)
+
+The contract is the crate `crates/contract`; its version is `contract::VERSION`, raised by a change
+an existing component must react to.
+
+- **The descriptor**: a `pub const COMPONENT: contract::Component` that the crate publishes. Its fields: `id`; `name` (its name in words); `icon` (the kit's `IconName`);
+  `written_for` (write the number, `6` for this version, as the sample does; the conformance module fails on a
+  difference, and MC-11 refuses the constant `VERSION` in the sample); `keeps` (the
+  version of what the component keeps alive across an update, so that the manifest can name it: `None` unless it has
+  such a thing; Terminal names its host's protocol); `requires` and `replaces` (section 4); `contributes` (section 5); `start`.
+- **Launch check**: set `can_run` to `None` if there is no launch prerequisite. Otherwise provide a query using
+  `&dyn contract::LaunchFacts` before GPUI starts. It may inspect file metadata. It starts no process, opens no connection, reads no file
+  contents, writes nothing and uses no GPUI. Ask the launch facts for an ordinary helper filename. An empty path
+  means unavailable. Stop before lookup and do not use it as a base or try the working directory or search path.
+  Return `CannotRun { reason, fix }` to explain the failed prerequisite and how the user can fix it. Write
+  `reason` to complete “{name} cannot run: {reason}.” and `fix` as the instruction the user sees verbatim.
+  Conformance calls the check before `start` with the test frame's injected absolute helper directory. Supply any
+  helpers the query expects in that test directory. A failed check reports its reason and fix without calling
+  `start`.
+- **`start`**: `fn(&mut Start)`; it gives the component's contributions with `Start::contribute::<P>(value)` and does
+  nothing else at launch. Read injected launch facts through `Start::facts()`
+  for the app home and environment values. The registry calls it only when the component is on, so an
+  off component has no view, thread, watch or process.
+- **An item kind**: contribute `contract::points::ItemKind` (id, name, icon, least panel size, `home`, `new_item`,
+  `restore`, panel actions, `opens_with_folder`, `single_panel`). `new_item` is `NewItem::Open(open)`:
+  `open(folder, &WindowParts, Ports, ItemEnded, &mut App)` returns a `Box<dyn contract::WorkItem>`, or a `Notice` that
+  says why it could not start; `NewItem::Hint { with_side_view, without }` makes the icon only focus the side view and show that
+  phrase (the Editor). `WorkItem` is the only way the frame
+  hosts an item: `title`, `view`, `focus_handle` and the optional `can_rename`, `rename`, `close`, `act`, `busy_probe`, `tab`, `unsaved`,
+  `save`, `saves_itself`, `keep`, `is_kept`, `give_up`, `action_state`, `loading` (AR-8: an item never knows its panel or where it is placed). The
+  nine last ones have defaults (`tab` is the title with no mark, `unsaved` is `None`, `save` is `Done` at once, `saves_itself` is false, nothing is kept, the
+  action is enabled, `loading` is false; `tab` answers a `TabLook`, `unsaved` an `Unsaved`). Draw rule: a change the item makes to what `tab`, `unsaved` or `action_state`
+  answers reaches the screen by the frame's next draw; the item calls no frame method to announce it.
+  `loading` is true while the item still waits for what it is to show; a `Placement::close` then gives the file up, and a
+  hidden panel that was shown for it hides again. `keep` comes before the window closes, opens another folder or restarts; the
+  frame asks only about unsaved changes for which `is_kept` is then false. `give_up` comes when the user closes without saving.
+  A panel action with a `Confirm` asks its question only of an item whose `busy_probe` is `Some`; a kind whose action
+  must ask gives its items a probe.
+- `restore: Some(restore)` brings an item back with the folder's kept layout: the frame calls it once per kept tab of
+  the kind, instead of `new_item`, with `&RestoreItem { label, later_labels }` (the label the tab had, without control
+  characters and at most 256 long) before the arguments of `open`. Make the item under that label where it can have it;
+  a name it picks for itself instead is none of `later_labels`, the labels of the kept tabs brought back after it. An `Err` posts
+  its notice, the tab is left out and the kept file stays as it is. `None`: a kept tab gets `new_item`. The label of a
+  kind with `restore` is its item's name, not a state.
+- A close of a tab or the window, opening a project here and an update's restart ask `unsaved` first; a saving
+  answer goes on only once every `save` answered `Done`. A `save` that answers `Refused` posts its own notice.
+  An `Unsaved` with `can_save: false` is a text no save can keep: they offer to lose it or to stay.
+- **The window's ports**: the frame makes one `contract::Ports` per window and hands it to every maker (the `SideView`
+  maker, `ItemKind`'s `open`, `FileOpener::open`, `TitleBarElement`): `open_file` (a `FileRequest` goes where the
+  frame routes it and answers `Routed`), `notices` (`PostNotice`: `post` gives a `NoticeKey`, `dismiss(key)` closes
+  it), `folder_gone`, `contributions` (`Contributions`), `clock` (`Clock`) and `open_files` (an entity holding the paths of the files
+  that have a tab in this window, as their tabs spell them; only the frame writes it; a part observes it, as the File tree
+  does for its bookmarks). No component builds a `Ports`.
+- **An app-wide setup**: contribute `contract::points::AppSetup`, a `fn(&mut App)` that the frame's init runs once per
+  process, before the first window; it binds keys and actions in the component's own key contexts and nothing else; details in section 5.
+- **Messages**: a `contract::Notice` is plain values (title, detail, the paths in them, `tone`, `actions`); the frame
+  maps it to its own notice. `tone` picks the toast's icon; each of `actions` is a
+  button under the text, and a click closes the toast, then runs it (a button is never focused). A component reaches the frame only through the handles the frame gives it: `WindowParts`
+  (per-window values, one per type), `ItemEnded` (an item calls it when it ends itself), `Ports` (above) and
+  `WindowRestart` (`facts` answers a task off the UI thread with the folder, the rows `ImpactRow { label, running }`,
+  the unsaved items; `folder` reads the folder at once; `save_all`; `close_for_restart`).
+- **Look**: colours, the focus rule and the popup frame come from the crate `theme`; GPUI comes
+  from the `gpui-kit` re-export only (AR-2).
+- **Prepared launch facts**: `Start::facts()` reads the same owned snapshot used for the prerequisite queries.
+  `helper` keeps its launch-time directory, `var` looks up a captured OS string and `app_home` returns the prepared
+  absolute `<HOME>/.simple-ide` directory or the reason it is unavailable. A component uses
+  these facts without rereading the process environment.
+
+## 4. What it needs
+
+- `requires: &[&str]` names the ids without which the component cannot work; contributing to a point does not require
+  its host.
+- `replaces: Option<&str>` names the part it stands for. A part and its replacements are one group of which one runs,
+  switched like a radio (the switches are not built yet).
+- Every id in `requires` and `replaces` is in the build, and the two form no cycle.
+  A list that names an unknown id fails the build; the conformance test names the
+  component and the id.
+- A component never names another component's crate: the allowed edges between components are a points crate and an
+  id in `requires` (AR-16; MC-9).
+
+## 5. Adding to another part (a contribution)
+
+- Pick the point and its crate: the frame's points are in `contract::points`; another component's points are in its
+  points crate, which the contributor depends on, never on the host's component crate.
+- Declare each contribution in `contributes: &[Contributes { point: P::ID, what: "..." }]`, `what` being what it adds in
+  words ("Work area: Terminal panels"); give it in `start`. Declared and given must be the same
+  points.
+- The frame's points today: `ItemKind`, `SideView` (one place; its maker is `fn(&Path, &WindowParts, Ports, &mut App) ->
+  SideViewMade { view, focus }`), `SideHeaderElement` (one place; `fn(&WindowParts, &mut App) -> AnyView`, a 28 x 28 button in the
+  side bar's header, made right after the side view), `TitleBarElement`, `NoFolderPhrase`, `WindowClose`, `AppSetup`, `FileOpener`,
+  `RevealFile`. `FileOpener::open` is
+  `fn(FileRequest, &WindowParts, Ports, Placement, &mut App)`, so an opener posts its toasts through `ports.notices`
+  (the router calls it for every `OpenFile` request and the request answers `Routed::Editor`); the `Placement` puts the opener's
+  item into a panel of its kind: `add(item, AddMode { preview, focus })` (`NoRoom` changes nothing), `show`, `keep`, `close` (without a question; the focus moves only when the item's view holds it, back to where it was before), `exists`. A preview that holds unsaved text or is marked deleted is kept, not replaced; a `Placement` whose folder the window has left drops the item. `TitleBarElement` makes an element drawn at the title bar's right
+  end, in component-id order. Its contribution is
+  `fn(&WindowParts, &Ports, WindowRestart, &mut App) -> AnyView` (`crates/contract/src/lib.rs`, `TitleBarElement`;
+  a worked case: `components/updates/src/lib.rs`). Word its `what` as the existing ones do ("Title bar: ...").
+- `FolderOpened` is an `Rc<dyn Fn(&Path, &WindowParts, &Ports, &mut App)>`, called each time the window opens a folder, the
+  first and every later one; it does no I/O on the UI thread (a worked case: `components/claude-ide/src/lib.rs`).
+- `AppSetup` is `fn(&mut App)`, run once per process by the frame's init, in component-id order, before the first window, and
+  not for a component that is off. It may bind keys and actions in the component's own key contexts and nothing else
+  (no window, entity, I/O, thread or global written for later; AR-7). Put the bindings in the component's
+  module `keys` (`keys.rs`: MC-24 allows `bind_keys` and `KeyBinding::new` only there; a worked case:
+  `components/terminal/src/keys.rs`). Word its `what` as the others ("App-wide setup: ...").
+- `Ports.contributions` reads the window's contributions, `of::<P>()` in component-id order; a component
+  reads only the points it hosts, so `.of::<T>()` names a type of its own points crate (MC-27). `Ports.clock`
+  gives `now()` in Unix seconds and `civil(t)` as plain civil values in the user's zone; a component has no clock or
+  time-zone library of its own (MC-28's `jiff` part).
+- A contribution idles while its host is off or not in the build: it is kept and costs nothing. Contributions are in component-id order; a single-place point shows the first and the others idle.
+- `Ports.terminals` gives `list`, `by_use` (the terminals by how likely the user means them), `show`, `paste`, `enter`, `open`, `read`, `running` and `close` through the first window contribution to
+  `TerminalService`. An absent service returns `TerminalError::Unavailable`. Pass the exact listed target to
+  the others. `read` and `running` give a closure to call off the UI thread; `close` asks no question. To open with typed input or a checked absolute program, create a `dispatch_pair`,
+  keep the issuer, and pass its permit with a `TerminalOpening { folder, input, by }`. The returned target identifies the new shell; the receipt
+  tracks the attempt for that exact operation. A receipt can be read at once or waited on off the UI thread.
+  The Terminal component contributes the service. It refuses an opening with a program and leaves
+  `observation` empty. The frame itself does `show`, for an item whose `WorkItem::terminal` names the target.
+- The File tree's point, `file_tree_points::FolderMenu` (crate `components/file-tree/points`, package `file-tree-points`,
+  which depends on `contract` only; a points crate names `App` as `contract::App`): the entries of the menu
+  of a folder row. A contribution is a `FolderMenuPart` with three functions, each given the folder (the open folder
+  joined with the row's path; a link to a folder gives the link's own path), `&WindowParts` and `&Ports`:
+  `opened(.., &mut App)` is a command, called once each time the menu opens, and must not delay it;
+  `entries(.., &App) -> Vec<MenuEntry>` is a query read at every draw of the open menu, so it is cheap and does no
+  I/O; `used(.., MenuKey, .., &mut App)` is called deferred, after the menu closed, only for an enabled act. A
+  `MenuEntry` is `{ label, state: Enabled | Disabled(reason), content: Act(MenuKey) | Group(entries) }`; at most
+  `MAX_DEPTH` (3) levels, a deeper entry and a group with no entries are dropped with a warning. Component-id order,
+  then the contribution's own. The act gets nothing of the tree. A worked case: `components/sample/src/lib.rs`.
+  `file_tree_points::FileMenu` is the same on the row of a file: the same `FolderMenuPart`, given the file's path.
+- The Editor's point `editor_points::TextMenu`: an entry in the menu of a text (secondary click), below the Editor's own. A
+  contribution is a maker, called once per window, of a `TextMenuEntry { label, disabled, used }`: `disabled` answers the
+  reason why it cannot be used now, asked when the menu opens, without I/O; `used` gets a `TextPlace { path, lines }`, the
+  lines from 0 with both ends, none without a selection. A worked case: `components/claude-ide/src/lib.rs`.
+- The File tree's second point, `file_tree_points::FileIcon`: the icon of a file's row (and of a link to a file, by the
+  link's own name), in the box where a folder has its folder icon; the name does not move. A contribution is plain data, `{ names, extensions, icon }`: whole file
+  names matched exactly, extensions without the dot (may hold dots, matched after a dot without regard to case) and one
+  `contract::Lucide`. An exact name beats an extension, a longer extension a shorter one, then the lower component id. A
+  name that is only the dot and the extension does not match. It goes before the
+  tree's own icon of a known file type (`crates/file_tree/src/file_type.rs`). A component that integrates a language contributes it for that language's files. The program carries the kit's default
+  icons and the list in `crates/frame/src/assets.rs`: another icon compiles and draws nothing. Do not give a chevron,
+  `folder`, `folder-open`, `lock`, `link`, `link-2-off` or `bookmark`, which have a meaning in a tree row. A worked
+  case: `components/sample/src/lib.rs`.
+
+## 6. Offering a point of its own
+
+The File tree hosts the first point, `file_tree_points::FolderMenu` (section 5), and `file_tree_points::FileIcon` (section 5). The Terminal hosts `terminal_points::ShellVariables`: a maker, called once per window, of the variables each new shell gets; every program there reads them, so no secret goes in. The Editor hosts the second, `editor_points::ShownFile`: a maker, called once per window, of a listener that hears a `ShownState`: the file on screen with its selection, a hidden one by its path only, or nothing (contributors: `components/claude-ide`, `components/file-tree`, `components/agent-tools`). It hosts a third, `editor_points::Highlighter` (crate `components/editor/points`, package `editor-points`): `{ name, files: FileTypes { names, extensions }, make: fn() -> Box<dyn LineHighlight> }` colours one line at a
+time (`initial`, `line(text, state, spans) -> state`; the spans ascending, not overlapping, on character boundaries,
+their `class` one of the 16 of `editor_points::class`, an unknown one plain). For a file it names, it replaces the
+Editor's built-in language in the text tab, the large view and Compare; an exact name beats an extension, a longer
+extension a shorter one, then a contribution beats the built-in one, then the lower component id. `make` runs on the UI
+thread, on a large file's thread and, for Compare, on a background thread. A tab asks only for painted lines and a
+bounded number above them, the same line perhaps again; Compare asks for all lines of each changed block, each side by
+itself and from `initial`; a line over 10,000 bytes is never asked for. A span that breaks the rules above is left out. A component with a grammar brings it in its own crate (MC-19).
+A worked case: `components/sample/src/lib.rs`. The rules: a point is a type implementing `contract::Point` in the points crate (`const ID: PointId`, `type
+Contribution`); the host reads it with `Ports.contributions.of::<P>()` and only its own points (MC-27: the type in `.of::<T>()` comes from its own points crate); the host never depends on a contributor; changing a point updates
+its contributors in the same branch (AR-16).
+
+## 7. Keeping state across a restart and after a crash
+
+Of the window's points only `WindowClose` serves this; points to keep a window's state (`WindowState`), to offer what a
+crash left (`Leftovers`) and to say what a restart ends (`RestartImpact`) are not built yet. `WorkItem::busy_probe` tells the
+frame what closing an item would end, off the UI thread; an item that holds no program leaves it at `None`.
+
+## 8. Including it
+
+- In `crates/app/Cargo.toml`: an optional dependency on `<id>-component`, a feature `<id> = ["dep:<id>-component"]`,
+  the feature in `default` if the product ships it, and the same crate with `features = ["test-support"]` in
+  `[dev-dependencies]` only if it has such a feature (MC-9).
+- In `COMPONENTS` of `crates/app/src/lib.rs`: one entry `#[cfg(feature = "<id>")] <id>_component::COMPONENT`. A `const`
+  assertion over the list fails the build on a duplicate id or an unknown required id.
+- Every `*-component` dependency of `simple-ide` appears in `COMPONENTS` (MC-9).
+- `Cargo.lock` gains the new package and the dependency entry, or the `--locked` checks of MC-1 and MC-2 fail
+  (`tools/checks/architecture.sh`). `cargo check` writes it; commit it.
+- A component that only the tests build (the sample's way) is a dev-dependency of `simple-ide` (no `features`, no
+  optional line, no `COMPONENTS` entry): `crates/app/Cargo.toml` `[dev-dependencies]` as for `sample-component`, because
+  the conformance test names `<id>_component` through it. A product component goes
+  in `COMPONENTS` and its feature instead, and then the test `every_component_of_the_product_list_is_in_the_conformance_build`
+  (`conformance/tests.rs`) requires it in `BUILD` too.
+- The `test-support` feature (a component's read-only queries of its own views for `simple-ide`'s tests) is only for a
+  component whose views the tests must read (`components/terminal/Cargo.toml`); one without such queries omits it.
+- To bring a component into the conformance build, add it to `BUILD` in
+  `crates/app/tests/app/conformance/tests.rs`. The sample is in that build and never
+  in `COMPONENTS`. The subset test in the same file lists the build's components
+  by hand; a new component touches each of these places so that every subset with it on and off is started
+  (AR-17): `IDS` (its id), the length of `STARTS` and one more `AtomicUsize`, a
+  `counted_<id>` fn, an entry in `COUNTED`, the set count `0..128` (2 to the power of the component count, seven now), the part
+  range `(0..7)` and `for part in 0..7`, and one assert of what the component shows when it is on and absent when it is
+  off (for an item kind, `kind-<id>`).
+
+## 9. Its tests
+
+- Logic tests live in the GPUI-free crate; write the failing test first.
+- Behaviour tests are a module of `simple-ide`'s test target: `crates/app/tests/app/components/<id>.rs`, listed in
+  `crates/app/tests/app/components.rs` (AR-10).
+- To test a contribution through the window, open it with `open_chosen(cx, &'static [Component], &Choices, Some(&folder))`
+  and `dir()` from `crates/app/tests/app/frame/support.rs`, as `components/updates` tests do (AR-10). An element the
+  test looks for needs an `.id(..)` and `.test_support()` (`components/updates/src/view/pill.rs`); `shows(id, cx)` reads
+  it. An item kind's strip icon has the id `kind-<id>`, and those ids are the frame's: the frame has
+  its own `kind-badge` (`crates/frame/src/kind_strip.rs`), so an item kind with the id `badge` is found even when the
+  component is off. Pick an id that makes no frame element id (`kind-` plus a suffix the frame uses) and check the
+  subset test's absent case (`conformance/tests.rs`).
+- A GPUI crate other than `simple-ide` has no test target and no `tests/` folder (AR-10; MC-10).
+- Run them with `cargo test --locked -p simple-ide <filter>`; the checks are `tools/checks/architecture.sh`.
+
+## 10. The checks it must pass
+
+- **MC-9** (`tools/checks/architecture.sh`): the independence of crates. A failure names the crate and the
+  forbidden dependency; remove the edge or use a points crate (section 4).
+- **MC-10**: no GPUI test target outside `simple-ide`. Move the test into `tests/app/components/<id>.rs`.
+- **MC-11**: the versions. It fails when `crates/contract/src` changed against `tools/checks/versions`, when the
+  `Contract version:` line of this guide differs from `contract::VERSION`, or when the sample's `written_for` differs. Each
+  message names `tools/checks/record-versions.sh`; run it to re-record (AR-15).
+  When the declared contract version changes, see a component or a guide that still declares the previous one fail, and
+  the current one pass.
+- **The conformance module** (`crates/app/tests/app/conformance.rs`): the id, `written_for`, `requires`, `replaces`,
+  and `contributes` against what `start` gives; its message names the component.
+- **The subset test** starts the program with every subset of the build's components, so no component may assume
+  another is on (AR-17).
+
+## 11. What it may not do
+
+- Name another component's crate, the frame or `simple-ide`; the frame's source names no component id (AR-16; MC-9).
+- Assume another part is on: everything works with any set, none included (AR-17).
+- Run anything when off: it is never started. Block the UI thread or run
+  at idle.
+- Keep mutable state shared between threads (AR-7), or put `cfg(unix)` or `cfg(windows)` outside a module named `os`
+  (AR-5).
+- Add a dependency whose licence is not on the allowed list (AR-11).
+- Change `crates/contract` without changing this guide and the sample in the same branch (AR-15).
+
+## 12. The sample, step by step
+
+`components/sample` is the worked example, built exactly as above:
+
+1. `Cargo.toml` as in section 2.
+2. `COMPONENT` with `written_for: 6`, `can_run: None`, no `requires`, no `replaces`, one `Contributes` for `ItemKind` (section 3).
+3. `start` gives one `ItemKind` (id `sample`, `home`, `NewItem::Open`) whose `open` takes `Ports` and returns a `WorkItem` with a plain view (section 3).
+4. A second contribution is one more `Contributes` and one more `start.contribute::<P>(..)` (section 5).
+5. It is in the conformance `BUILD` and a dev-dependency of `simple-ide`, not in `COMPONENTS` (section 8).
+
+Its second contribution is one `file_tree_points::FolderMenu` entry (section 5): a `Contributes` row for `FolderMenu::ID`, one `FolderMenuPart` given in `start`, and the dependency `file-tree-points` in its `Cargo.toml`. It also gives one `editor_points::Highlighter` (section 6) and one `file_tree_points::FileIcon` for the extension `sample` (section 5).
+
+## 13. Change notes per contract version
+
+- **Version 1**: the first version; nothing to change. Every later version adds a note here saying what an author of
+  the version before changes (AR-15).
+- **Version 2**: `ItemKind` has `home`, `new_item` (`NewItem::Open(open)` replaces `open`) and `restore`; every maker
+  (`open`, the `SideView` maker, `FileOpener::open`) takes `Ports`, and the `SideView` maker returns `SideViewMade`;
+  `TitleBarElement` takes `&Ports` and a `WindowRestart` where it took `PostNotice`; `Notice` has `tone` and `actions`;
+  `PanelAction` has `icon`; the synchronous busy check of `WorkItem` and its old busy value are gone (use `busy_probe`); `WindowRestart::facts`
+  answers a task; write `written_for: 2`.
+- **Version 2, added**: `contract` re-exports `App` (`contract::App`), so a points crate such as `file_tree_points::FolderMenu`'s names it with no kit dependency; nothing to change.
+- **Version 2, added**: specify `can_run: None` when the component has no launch prerequisite. A component with a
+  prerequisite uses `LaunchFacts` and `CannotRun` (section 3).
+- **Version 3**: write `written_for: 3`. Use `single_panel: false` for existing multi-panel kinds and
+  `pinned: false` for ordinary placement. Keep legacy tabs with `lead: None` and `icon_only: None`.
+  Use the prepared `Start::facts()` for launch facts and `Ports.terminals` for window-scoped terminal service.
+- **Version 3, added**: the point `FolderOpened` (section 5); nothing to change.
+- **Version 3, added**: `Ports.open_files`; only the frame builds a `Ports`, so nothing to change.
+- **Version 3, added**: `RestartFacts.files_open`; nothing to change.
+- **Version 3, added**: `WorkItem::can_rename` and `rename`, with defaults; nothing to change.
+- **Version 4**: write `written_for: 4`. The descriptor has `keeps`; write `keeps: None`. A contributor to
+  `TerminalService` gives `kind`, `read`, `running` and `close` too, its `open` takes a `TerminalOpening`, the window's
+  `Ports` and a `Placement`, and `TerminalFacts` has `opened_by`. A caller of `Ports.terminals.open` gives a `TerminalOpening`.
+- **Version 4, added**: the point `FileIcon` (section 5) and `contract::Lucide`; nothing to change.
+- **Version 4, changed**: `RestartFacts.files_open` is gone. `RestoreFn` takes `&RestoreItem { label, later_labels }`
+  where it took a `&str`; only a kind with `restore: Some` changes.
+- **Version 4, added**: `TabMark::Question` for an item that asks the user something: the frame counts its tab as no open
+  file and does not bring it back with the layout; nothing to change.
+- **Version 5**: write `written_for: 5`. `Unsaved` has `can_save`; an item whose `save` keeps the text writes `true`. With `false` the closing
+  paths offer to lose the text or to stay, and `save` is not called.
+- **Version 5, changed**: the frame asks a panel action's `confirm` only of an item whose `busy_probe` is `Some`; a
+  kind whose action must ask gives its items a probe.
+- **Version 6**: write `written_for: 6`. `TerminalError` has `Busy`: the user has taken a terminal that a program opened.
+  `paste`, `enter` and `close` of `Ports.terminals` answer it; ask again within a second for as long as you wait, which
+  shows the user that you do. `GivenBack` answers the first input after the user gave it back, which is not typed; a
+  `paste` of no text only asks. `TerminalFacts` has `user_has_it`, and `TabLead` has `Waiting`, an icon in the warning colour.
+- **Version 6, added**: `WorkItem::loading`, with a default; nothing to change. An opener that adds an item before it has
+  read the file may answer true until it has: closed through its `Placement` then, it hides again a panel shown for it.
+- **Version 6, added**: `WorkItem::keep`, `is_kept` and `give_up`, with defaults; nothing to change. An item whose unsaved
+  changes come back in the next window keeps them in `keep` and answers `is_kept`: the window then closes without a question.
+- **Version 6, added**: `WorkItem::saves_itself`, with a default; nothing to change. An item that answers true is saved at the close of
+  its tab without a question; only a refused `save` leaves one.
+- **Version 6, added**: `WorkItem::terminal`, with a default, and `Ports.terminals.by_use`; nothing to change. An item that shows a
+  terminal of the service names its target.
+- **Version 6, added**: the point `SideHeaderElement` (section 5); nothing to change.

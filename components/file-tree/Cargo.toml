@@ -1,0 +1,27 @@
+[package]
+name = "file-tree-component"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "file_tree_component"
+test = false
+doctest = false
+
+[dependencies]
+contract.workspace = true
+editor = { path = "../../crates/editor" }
+editor-points = { path = "../editor/points" }
+file-tree-points = { path = "points" }
+file_tree.workspace = true
+theme.workspace = true
+gpui-kit.workspace = true
+log.workspace = true
+workbench = { path = "../../crates/workbench" }
+
+[features]
+# The component's read-only queries of its own views, for simple-ide's test targets.
+test-support = ["theme/test-support"]

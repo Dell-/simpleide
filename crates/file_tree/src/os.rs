@@ -1,0 +1,35 @@
+//! What differs by operating system for the tree's file operations: the trash and a copied link.
+
+use std::path::Path;
+
+/// Moves `path` to the desktop's trash; the error is the text to show.
+#[cfg(target_os = "linux")]
+pub fn to_trash(path: &Path) -> Result<(), String> {
+    let output = std::process::Command::new("gio")
+        .arg("trash")
+        .arg("--")
+        .arg(path)
+        .output()
+        .map_err(|error| format!("gio: {error}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn to_trash(_path: &Path) -> Result<(), String> {
+    Err(String::from("Moving to the trash is not available on this system yet."))
+}
+
+pub(crate) fn copy_link(source: &Path, target: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(std::fs::read_link(source)?, target)
+    }
+    #[cfg(not(unix))]
+    {
+        Err(std::io::Error::other("copying a link is not available on this system yet"))
+    }
+}

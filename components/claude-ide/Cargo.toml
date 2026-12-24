@@ -1,0 +1,23 @@
+[package]
+name = "claude-ide-component"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "claude_ide_component"
+test = false
+doctest = false
+
+[dependencies]
+contract.workspace = true
+editor-points = { path = "../editor/points" }
+file-tree-points = { path = "../file-tree/points" }
+ide_link = { path = "../../crates/ide_link" }
+futures = "0.3"
+gpui-kit.workspace = true
+log.workspace = true
+terminal-points = { path = "../terminal/points" }
+

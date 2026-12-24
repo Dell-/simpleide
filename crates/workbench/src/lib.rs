@@ -1,0 +1,25 @@
+//! The window's rules without GPUI: the open folder, what an open request does, user messages.
+
+pub mod close_text;
+pub mod command_line;
+pub mod kind_text;
+mod folder;
+mod keyvalue;
+mod notices;
+mod os;
+pub mod places;
+pub mod private_file;
+pub mod project_list;
+pub mod project_notices;
+pub mod project_text;
+pub mod recent;
+pub mod record;
+pub mod side;
+pub mod window_layout;
+
+pub use command_line::CommandLine;
+pub use folder::{Folder, FolderError, FolderErrorKind, OpenDecision, check_folder, resolve_cli_argument};
+pub use os::set_mode;
+pub use notices::{
+    Notice, Notices, RecentChoice, TitleBarText, display_path, folder_dialog_reason, no_folder_sentence, path_in,
+};

@@ -1,0 +1,2 @@
+{"type":"user","uuid":"d1","sessionId":"44444444-4444-4444-8444-444444444444","timestamp":"2026-12-04T11:00:00.000Z","cwd":"/p/sub","version":"2.1.341","message":{"role":"user","content":"Check the sub module"}}
+{"type":"assistant","uuid":"d2","sessionId":"44444444-4444-4444-8444-444444444444","timestamp":"2026-12-04T11:05:00.000Z","cwd":"/p/sub","version":"2.1.341","message":{"role":"assistant","content":"Checked"}}

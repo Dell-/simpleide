@@ -1,0 +1,27 @@
+[package]
+name = "editor-component"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "editor_component"
+test = false
+doctest = false
+
+[dependencies]
+contract.workspace = true
+editor = { path = "../../crates/editor" }
+editor-points = { path = "points" }
+file_tree.workspace = true
+gpui-kit.workspace = true
+image.workspace = true
+log.workspace = true
+theme.workspace = true
+workbench = { path = "../../crates/workbench" }
+
+[features]
+# The component's read-only queries of its own views, for simple-ide's test targets.
+test-support = ["theme/test-support"]

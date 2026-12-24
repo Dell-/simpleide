@@ -1,0 +1,240 @@
+//! What the window makes of its ports: the restart port, the notice port, the clock and the
+//! file router, each posting into this window only.
+
+use std::cell::Cell;
+use std::ops::Range;
+use std::path::Path;
+use std::rc::{Rc, Weak};
+
+use contract::points::{BusyProbe, ImpactRow};
+use contract::points::{FileOpener, RevealFile, TerminalService};
+use contract::{
+    Clock, DispatchPermit, FileRequest, NoticeKey, OpenedTerminal, Placement, PostNotice, RestartFacts, Routed, Saved,
+    TerminalError, TerminalFacts, TerminalOpening, TerminalReader, TerminalRoutes, TerminalTarget, TerminalsHost, WindowParts,
+};
+use gpui_kit::*;
+use workbench::path_in;
+
+use super::placement::KindPlacement;
+use super::{AppWindow, frame_notice};
+use crate::notices_view::{NoticeMarks, toasts};
+use crate::recent::{ProjectsSetup, contract_civil};
+use crate::registry::Registry;
+use crate::route::route;
+
+impl AppWindow {
+    /// What a restart asks of the window: the folder the new window opens, what closing the items would end
+    /// and the items whose unsaved changes the new window would not have.
+    pub(super) fn restart_facts(&self, cx: &mut App) -> Task<RestartFacts> {
+        let folder = self.usable_folder();
+        let (check, keep) = self.work.update(cx, |work, cx| {
+            let items = work.closing_items();
+            (work.check_closing(items.clone(), cx), work.keep(&items, cx))
+        });
+        let work = self.work.clone();
+        cx.spawn(async move |cx| {
+            keep.await;
+            let unsaved = work.read_with(cx, |work, cx| {
+                work.unsaved_among(&work.not_kept(work.closing_items(), cx), cx)
+            });
+            let rows = check.await.into_iter().map(|row| ImpactRow { label: row.label, running: row.running }).collect();
+            RestartFacts { folder, rows, unsaved }
+        })
+    }
+
+    /// Saves every item `restart_facts` names, hidden panels too.
+    pub(super) fn save_all(&mut self, cx: &mut App) -> Task<Saved> {
+        self.work.update(cx, |work, cx| {
+            let items = work.not_kept(work.closing_items(), cx);
+            work.save(items, cx)
+        })
+    }
+
+    /// The window's notice port: posts into this window only.
+    pub(super) fn notice_port_of(this: WeakEntity<Self>) -> PostNotice {
+        let poster = this.clone();
+        let next = Rc::new(Cell::new(0_u64));
+        PostNotice::new(
+            move |notice, cx| {
+                // Deferred: a maker may post while the window's own update runs (a re-entrant update would panic).
+                let key = NoticeKey(next.replace(next.get() + 1));
+                let poster = poster.clone();
+                cx.defer(move |cx| {
+                    let _ = poster.update(cx, |this, cx| this.post_notice(key, notice, cx));
+                });
+                key
+            },
+            move |key, cx| {
+                cx.defer({
+                    let this = this.clone();
+                    move |cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            let ids: Vec<u64> = this.marks.iter().filter(|mark| mark.key == key).map(|mark| mark.id).collect();
+                            for id in ids {
+                                this.notices.dismiss(id);
+                            }
+                            this.forget_unshown_marks();
+                            cx.notify();
+                        });
+                    }
+                });
+            },
+        )
+    }
+
+    pub(super) fn toast_stack(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.notices.shown().is_empty() {
+            return None;
+        }
+        let this = cx.weak_entity();
+        let dismiss = Rc::new(move |id, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| this.dismiss_notice(id, cx));
+        });
+        let stack = toasts(self.notices.shown(), &self.marks, dismiss, self.folder.path().is_some(), window);
+        // A carried tab is a deferred draw: only another one, made later, lies over it.
+        if self.work.read(cx).carries_tab(cx.background_executor().now()) {
+            return Some(deferred(stack).into_any_element());
+        }
+        Some(stack.into_any_element())
+    }
+
+    /// Shows a part's notice; its tone and buttons are kept beside the model, which has neither.
+    fn post_notice(&mut self, key: NoticeKey, mut notice: contract::Notice, cx: &mut Context<Self>) {
+        let (folder, home) = (self.folder.path(), self.home.as_deref());
+        shorten(&mut notice.title, &mut notice.path, folder, home);
+        shorten(&mut notice.detail, &mut notice.detail_path, folder, home);
+        let (tone, actions) = (notice.tone, notice.actions.clone());
+        let id = self.notices.push(frame_notice(notice));
+        self.marks.push(NoticeMarks { key, id, tone, actions });
+        self.forget_unshown_marks();
+        cx.notify();
+    }
+
+    fn forget_unshown_marks(&mut self) {
+        let shown = self.notices.shown();
+        self.marks.retain(|mark| shown.iter().any(|n| n.id == mark.id));
+    }
+
+    /// The window's clock: the one the window's time words use.
+    pub(super) fn clock_of(projects: &ProjectsSetup) -> Clock {
+        let (now, time) = (projects.clock.clone(), projects.time.clone());
+        Clock::new(
+            move || i64::try_from(now()).unwrap_or(i64::MAX),
+            move |unix_seconds| contract_civil(time.civil(u64::try_from(unix_seconds).unwrap_or(0))),
+        )
+    }
+
+    /// The first TerminalService contribution owns this window's routes.
+    pub(super) fn terminal_port_of(this: WeakEntity<Self>, registry: &Registry, parts: &Rc<WindowParts>) -> contract::Terminals {
+        let Some(routes) = registry.of::<TerminalService>().first().copied() else {
+            return contract::Terminals::default();
+        };
+        contract::Terminals::new(Rc::new(WindowTerminals { routes, window: this, parts: Rc::downgrade(parts) }))
+    }
+
+    /// The window's file router: the first `FileOpener` takes the request (it posts its own toasts through the
+    /// window's ports); else the pure table says where it goes.
+    pub(super) fn open_file_of(this: WeakEntity<Self>) -> contract::OpenFile {
+        let window = this.clone();
+        Rc::new(move |request, cx| {
+            let Ok((folder, reveal, opener, parts, ports)) = this.read_with(cx, |this, _| {
+                let opener = this.registry.of::<FileOpener>().first().and_then(|opener| {
+                    let kind = this.kinds.by_key(opener.kind)?.id;
+                    let host = KindPlacement { window: window.clone(), kind, work: this.work.entity_id() };
+                    Some((opener.open, Placement::new(Rc::new(host))))
+                });
+                let reveal = this.registry.of::<RevealFile>().first().copied();
+                (this.usable_folder(), reveal, opener, this.parts.clone(), this.ports.clone())
+            }) else {
+                return Routed::Nowhere;
+            };
+            // `join` leaves an absolute path as it is.
+            let path = folder.as_deref().map_or_else(|| request.path.clone(), |folder| folder.join(&request.path));
+            let request = FileRequest { path, ..request };
+            if let Some((open, placement)) = opener {
+                open(request, &parts, ports, placement, cx);
+                return Routed::Editor;
+            }
+            let routed = route(folder.as_deref(), &request.path, reveal.is_some());
+            if let (Routed::Tree, Some(reveal)) = (routed, reveal) {
+                reveal(&request.path, &parts, cx);
+            }
+            routed
+        })
+    }
+}
+
+/// A part gives a notice its paths whole; the window names them by the folder it has open.
+fn shorten(line: &mut String, path: &mut Option<Range<usize>>, folder: Option<&Path>, home: Option<&Path>) {
+    let Some(range) = path.clone() else { return };
+    let shown = path_in(Path::new(&line[range.clone()]), folder, home);
+    *path = Some(range.start..range.start + shown.len());
+    line.replace_range(range, &shown);
+}
+
+struct WindowTerminals {
+    routes: TerminalRoutes,
+    window: WeakEntity<AppWindow>,
+    // A retained port must not keep the window's terminal targets alive.
+    parts: Weak<WindowParts>,
+}
+
+impl WindowTerminals {
+    fn parts(&self) -> Result<Rc<WindowParts>, TerminalError> {
+        self.parts.upgrade().ok_or(TerminalError::Gone)
+    }
+}
+
+impl TerminalsHost for WindowTerminals {
+    fn list(&self, cx: &App) -> Result<Vec<TerminalFacts>, TerminalError> {
+        (self.routes.list)(self.parts()?.as_ref(), cx)
+    }
+
+    fn by_use(&self, cx: &App) -> Result<Vec<TerminalTarget>, TerminalError> {
+        self.window.read_with(cx, |window, cx| window.work.read(cx).terminals_by_use()).map_err(|_| TerminalError::Gone)
+    }
+
+    fn show(&self, target: &TerminalTarget, cx: &mut App) -> Result<(), TerminalError> {
+        let shown = self.window.update(cx, |window, cx| window.work.update(cx, |work, cx| work.show_terminal(target, cx)));
+        if shown.unwrap_or(false) {
+            return Ok(());
+        }
+        (self.routes.show)(target, self.parts()?.as_ref(), cx)
+    }
+
+    fn paste(&self, target: &TerminalTarget, text: &str, cx: &mut App) -> Result<(), TerminalError> {
+        (self.routes.paste)(target, text, self.parts()?.as_ref(), cx)
+    }
+
+    fn enter(&self, target: &TerminalTarget, cx: &mut App) -> Result<(), TerminalError> {
+        (self.routes.enter)(target, self.parts()?.as_ref(), cx)
+    }
+
+    fn open(
+        &self,
+        opening: TerminalOpening,
+        permit: DispatchPermit,
+        cx: &mut App,
+    ) -> Result<OpenedTerminal, TerminalError> {
+        let parts = self.parts()?;
+        let made = self.window.read_with(cx, |window, _| {
+            let kind = window.kinds.by_key(self.routes.kind)?.id;
+            let host = KindPlacement { window: self.window.clone(), kind, work: window.work.entity_id() };
+            Some((window.ports.clone(), Placement::new(Rc::new(host))))
+        });
+        let (ports, placement) = made.ok().flatten().ok_or(TerminalError::Unavailable)?;
+        (self.routes.open)(opening, permit, &parts, ports, placement, cx)
+    }
+
+    fn read(&self, target: &TerminalTarget, lines: usize, cx: &App) -> Result<TerminalReader, TerminalError> {
+        (self.routes.read)(target, lines, self.parts()?.as_ref(), cx)
+    }
+
+    fn running(&self, target: &TerminalTarget, cx: &App) -> Result<BusyProbe, TerminalError> {
+        (self.routes.running)(target, self.parts()?.as_ref(), cx)
+    }
+
+    fn close(&self, target: &TerminalTarget, cx: &mut App) -> Result<(), TerminalError> {
+        (self.routes.close)(target, self.parts()?.as_ref(), cx)
+    }
+}

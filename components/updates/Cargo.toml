@@ -1,0 +1,25 @@
+[package]
+name = "updates-component"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "updates_component"
+test = false
+doctest = false
+
+[dependencies]
+contract.workspace = true
+update = { path = "../../crates/update" }
+workbench = { path = "../../crates/workbench" }
+file_tree.workspace = true
+theme.workspace = true
+gpui-kit.workspace = true
+log.workspace = true
+
+[features]
+# The component's read-only queries of its own views, for simple-ide's test targets.
+test-support = []

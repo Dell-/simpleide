@@ -1,0 +1,28 @@
+[package]
+name = "frame"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[features]
+# What only the behaviour tests read (the window's queries, their row types); enabled only by simple-ide's
+# `[dev-dependencies]` (MC-9).
+test-support = ["theme/test-support"]
+
+[dependencies]
+component_set = { path = "../component_set" }
+contract.workspace = true
+layout = { path = "../layout" }
+window_link = { path = "../window_link" }
+workbench = { path = "../workbench" }
+theme.workspace = true
+update = { path = "../update" }
+gpui-kit.workspace = true
+log.workspace = true
+jiff.workspace = true

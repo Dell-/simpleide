@@ -1,0 +1,122 @@
+[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir0[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir1[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir2[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir3[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir4[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir5[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir6[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir7[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir8[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir9[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir10[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir11[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir12[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir13[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir14[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir15[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir16[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir17[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir18[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir19[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir20[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir21[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir22[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir23[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir24[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir25[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir26[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir27[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir28[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir29[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir30[0m
+[?7h[?12h[?25l[?25hecho '[?1049h and ESC ]0;title' is text without ESC
+[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir31[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir32[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir33[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir34[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir35[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir36[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir37[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir38[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir39[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir40[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir41[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir42[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir43[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir44[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir45[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir46[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir47[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir48[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir49[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir50[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir51[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir52[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir53[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir54[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir55[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir56[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir57[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir58[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ [?1h=ls -l
+[?1l>[?2004l[1;34mdrwxr-xr-x 2 user user 4096 dir59[0m
+[?7h[?12h[?25l[?25h[?2004huser@host:~/src$ 

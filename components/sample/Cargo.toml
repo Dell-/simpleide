@@ -1,0 +1,18 @@
+[package]
+name = "sample-component"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "sample_component"
+test = false
+doctest = false
+
+[dependencies]
+contract.workspace = true
+editor-points = { path = "../editor/points" }
+file-tree-points = { path = "../file-tree/points" }
+gpui-kit.workspace = true

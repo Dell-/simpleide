@@ -1,0 +1,161 @@
+name: Release
+run-name: Release ${{ github.ref_name }}
+
+# A pushed tag v<version> builds the archives for Linux, macOS and Windows and publishes them as the release. Started by
+# hand on a tag it does the same; on a branch it only builds, and the archives stay with the run.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Releases go one after another, whatever their tags: two at once could leave the older one as the latest.
+concurrency:
+  group: ${{ github.ref_type == 'tag' && 'release' || github.ref }}
+  queue: max
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - id: version
+        name: Read the version and write the notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::no version in Cargo.toml"; exit 1; }
+          previous=
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" == "v$version" ]] || { echo "::error::$GITHUB_REF_NAME is not on version $version"; exit 1; }
+            tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | .tag_name')
+            previous=$(sed -n 's/^v\([0-9.]*\)$/\1/p' <<<"$tags" | sort -V | tail -n 1)
+          fi
+          mkdir texts
+          tools/install/release-notes.sh "$version" "$previous" texts
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: texts
+          path: texts/
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    name: ${{ matrix.platform }}
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Ubuntu we build on sets the glibc the binary needs (24.04: 2.39).
+          - { platform: linux-x86_64, runner: ubuntu-24.04 }
+          - { platform: macos-aarch64, runner: macos-15 }
+          - { platform: windows-x86_64, runner: windows-2025 }
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PLATFORM: ${{ matrix.platform }}
+      ARCHIVE: simple-ide-${{ needs.version.outputs.version }}-${{ matrix.platform }}.tar.gz
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: texts
+          path: texts
+      - name: Install system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libwayland-dev \
+            libfontconfig-dev libfreetype-dev libvulkan-dev
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      - name: Build
+        run: cargo build --release --locked -p simple-ide
+      - name: Check that the program starts and reports the version
+        run: |
+          reported=$(target/release/simple-ide --version)
+          echo "$reported"
+          [[ "$reported" == "simple-ide $VERSION" ]]
+      - name: Test the save, which only Windows can show
+        if: runner.os == 'Windows'
+        run: |
+          cargo test --release --locked -p editor --test save_windows
+          cargo test --release --locked -p editor --lib save::windows_tests
+      - name: Pack
+        run: |
+          mkdir dist
+          files=(simple-ide)
+          if [[ "$RUNNER_OS" == Windows ]]; then files=(simple-ide.exe); fi
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            # The installer checks the helpers and writes the manifest that an installed app reads for its update.
+            XDG_DATA_HOME=$RUNNER_TEMP/data tools/install/linux.sh --publish --no-build --notes texts/notes
+            manifests=("$RUNNER_TEMP/data/simple-ide/updates/simple-ide-$VERSION"*.manifest)
+            [[ ${#manifests[@]} == 1 && -f ${manifests[0]} ]]
+            cp "${manifests[0]}" "dist/simple-ide-$PLATFORM.2.manifest"
+            source tools/install/read-helpers.sh
+            read_helpers
+            files+=("${helpers[@]}")
+          fi
+          cp LICENSE NOTICE target/release/
+          tar -czf "dist/$ARCHIVE" -C target/release "${files[@]}" LICENSE NOTICE
+          cd dist
+          # macOS has only shasum, Windows only sha256sum.
+          if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
+          "${sum[@]}" "$ARCHIVE" >"$ARCHIVE.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: built
+      - name: Publish the release
+        run: |
+          mkdir files
+          mv built/*-*/* files/
+          cd files
+          archives=(*.tar.gz)
+          [[ ${#archives[@]} == 3 && -f simple-ide-linux-x86_64.2.manifest ]]
+          sha256sum -c ./*.sha256
+          # Again, for a run repeated later: an older version must never become the latest.
+          releases=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | "\(.draft) \(.tag_name)"')
+          if grep -qxF "true $TAG" <<<"$releases"; then echo "::error::delete the draft of $TAG first"; exit 1; fi
+          highest=$( (sed -n 's/^false v\([0-9.]*\)$/\1/p' <<<"$releases"; echo "${TAG#v}") | sort -V | tail -n 1)
+          [[ "$highest" == "${TAG#v}" ]] || { echo "::error::$highest is released already"; exit 1; }
+          # One command: gh keeps the release a draft until every file is there, and refuses a tag that has a release.
+          gh release create "$TAG" ./* --verify-tag --title "Simple IDE ${TAG#v}" --notes-file ../built/texts/notes.md --latest

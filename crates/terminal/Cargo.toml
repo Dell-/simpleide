@@ -1,0 +1,19 @@
+[package]
+name = "terminal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+alacritty_terminal = "0.26"
+polling = "3.12"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["event", "fs", "net", "process", "termios"] }
+# SIGTERM and SIGHUP of the host; already compiled for alacritty_terminal.
+signal-hook = "0.4"
+
+[dev-dependencies]
+tempfile.workspace = true

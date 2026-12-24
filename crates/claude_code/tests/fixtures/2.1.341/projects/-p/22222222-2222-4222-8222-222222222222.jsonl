@@ -1,0 +1,2 @@
+{"type":"user","uuid":"b1","sessionId":"22222222-2222-4222-8222-222222222222","timestamp":"2026-12-02T09:00:00.000Z","cwd":"/p","version":"2.1.341","message":{"role":"user","content":"Add a retry to the upload step"}}
+{"type":"assistant","uuid":"b2","sessionId":"22222222-2222-4222-8222-222222222222","timestamp":"2026-12-02T09:10:00.000Z","cwd":"/p","version":"2.1.341","message":{"role":"assistant","content":"Added"}}

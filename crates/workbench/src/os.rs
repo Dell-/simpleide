@@ -1,0 +1,345 @@
+//! The operating-system arm of the per-user places (AR-5: `cfg` only here). Private to the crate.
+
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+use crate::places::RuntimeDirError;
+
+/// The per-user state folder (`<state home>/simple-ide`) from an injected environment; `None` where there is
+/// no home. Linux: an absolute `XDG_STATE_HOME`, else `$HOME/.local/state`.
+#[cfg(target_os = "linux")]
+pub(crate) fn state_dir(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let state_home = absolute_var(env, "XDG_STATE_HOME")
+        .or_else(|| absolute_var(env, "HOME").map(|home| home.join(".local/state")))?;
+    Some(state_home.join("simple-ide"))
+}
+
+/// Other systems have no arm yet: no home, so the app runs without a saved list.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn state_dir(_env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    None
+}
+
+/// Create `dir` and the parents that are missing; every folder it creates gets mode 0700 (unix). A folder that
+/// already exists keeps its content and mode.
+pub(crate) fn ensure_private_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
+/// Sets the mode of the file or folder at `path`, whatever the umask made it; systems without modes keep theirs.
+#[cfg(unix)]
+pub fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
+    fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+pub fn set_mode(_path: &Path, _mode: u32) -> io::Result<()> {
+    Ok(())
+}
+
+/// The per-user config folder (`<config home>/simple-ide`); `None` without `XDG_CONFIG_HOME` or `HOME`.
+#[cfg(target_os = "linux")]
+pub(crate) fn config_dir(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let config_home = absolute_var(env, "XDG_CONFIG_HOME").or_else(|| absolute_var(env, "HOME").map(|h| h.join(".config")))?;
+    Some(config_home.join("simple-ide"))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn config_dir(_env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    None
+}
+
+/// The runtime folder (`<runtime dir>/simple-ide`), else `<state>/run`.
+#[cfg(target_os = "linux")]
+pub(crate) fn runtime_dir(env: &dyn Fn(&str) -> Option<OsString>, state: &Path) -> PathBuf {
+    match absolute_var(env, "XDG_RUNTIME_DIR") {
+        Some(dir) => dir.join("simple-ide"),
+        None => state.join("run"),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn runtime_dir(_env: &dyn Fn(&str) -> Option<OsString>, state: &Path) -> PathBuf {
+    state.join("run")
+}
+
+/// A relative variable would put files in the working folder, so only absolute ones count.
+pub(crate) fn absolute_var(env: &dyn Fn(&str) -> Option<OsString>, name: &str) -> Option<PathBuf> {
+    env(name).map(PathBuf::from).filter(|path| path.is_absolute())
+}
+
+/// The runtime folder ready for use as the current user: made 0700 when missing, set to 0700 when it is the user's.
+#[cfg(target_os = "linux")]
+pub(crate) fn prepare_runtime_dir(dir: &Path) -> Result<(), RuntimeDirError> {
+    // std has no `getuid`; the owner of `/proc/self` is the user of the process.
+    let uid = fs::metadata("/proc/self").map(|meta| meta.uid()).map_err(|source| io_error("/proc/self".into(), source))?;
+    prepare_runtime_dir_as(dir, uid)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn prepare_runtime_dir(_dir: &Path) -> Result<(), RuntimeDirError> {
+    Err(RuntimeDirError::NotBuilt)
+}
+
+/// `prepare_runtime_dir` for the user `uid` (a test gives another one).
+#[cfg(target_os = "linux")]
+fn prepare_runtime_dir_as(dir: &Path, uid: u32) -> Result<(), RuntimeDirError> {
+    // `symlink_metadata`: a link to somebody's folder is not a folder of the user.
+    let meta = match fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return ensure_private_dir(dir).map_err(|source| io_error(dir.to_path_buf(), source));
+        }
+        Err(source) => return Err(io_error(dir.to_path_buf(), source)),
+    };
+    if !meta.is_dir() {
+        return Err(RuntimeDirError::NotAFolder(dir.to_path_buf()));
+    }
+    if meta.uid() != uid {
+        return Err(RuntimeDirError::NotOwned(dir.to_path_buf()));
+    }
+    if meta.mode() & 0o777 == 0o700 {
+        return Ok(());
+    }
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|source| io_error(dir.to_path_buf(), source))
+}
+
+#[cfg(target_os = "linux")]
+fn io_error(path: PathBuf, source: io::Error) -> RuntimeDirError {
+    RuntimeDirError::Io { path, source }
+}
+
+/// Whether a recorded process is still the same one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sameness {
+    Alive,
+    Gone,
+    CannotTell,
+}
+
+/// The process `pid` is the one that started at `start` (Linux: field 22 of `/proc/<pid>/stat`).
+#[cfg(target_os = "linux")]
+pub(crate) fn same_process(pid: u32, start: u64) -> Sameness {
+    match fs::read(format!("/proc/{pid}/stat")) {
+        Ok(stat) => match parse_start_time(&String::from_utf8_lossy(&stat)) {
+            Some(found) if found == start => Sameness::Alive,
+            Some(_) => Sameness::Gone,
+            None => Sameness::CannotTell,
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Sameness::Gone,
+        Err(_) => Sameness::CannotTell,
+    }
+}
+
+/// Other systems are not built yet: they cannot tell, never "gone".
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn same_process(_pid: u32, _start: u64) -> Sameness {
+    Sameness::CannotTell
+}
+
+/// The start time of `pid`, as `same_process` compares it; `None` when it cannot be read.
+#[cfg(target_os = "linux")]
+pub(crate) fn process_start(pid: u32) -> Option<u64> {
+    parse_start_time(&String::from_utf8_lossy(&fs::read(format!("/proc/{pid}/stat")).ok()?))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn process_start(_pid: u32) -> Option<u64> {
+    None
+}
+
+/// Field 22 of a `/proc/<pid>/stat` text; the command name (field 2) may hold spaces and `)`, so the fields are
+/// counted after the last `)`.
+#[cfg(target_os = "linux")]
+fn parse_start_time(stat: &str) -> Option<u64> {
+    let after_command = &stat[stat.rfind(')')? + 1..];
+    // The first field after the command is field 3.
+    after_command.split_ascii_whitespace().nth(19)?.parse().ok()
+}
+
+/// The bytes of a path as the system stores them (the list file escapes what is not UTF-8).
+pub(crate) fn path_to_bytes(path: &Path) -> Vec<u8> {
+    #[cfg(unix)]
+    return std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()).to_vec();
+    #[cfg(not(unix))]
+    return path.to_string_lossy().into_owned().into_bytes();
+}
+
+/// The inverse of `path_to_bytes`.
+pub(crate) fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
+    #[cfg(unix)]
+    return PathBuf::from(<OsString as std::os::unix::ffi::OsStringExt>::from_vec(bytes));
+    #[cfg(not(unix))]
+    return PathBuf::from(String::from_utf8_lossy(&bytes).into_owned());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Break (bug): a command called "a b) c" shifts the fields and every window looks gone.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn start_time_is_read_after_the_last_paren() {
+        let stat = "4242 (a b) c) S 1 4242 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1000000 50 18446744073709551615 0 0 0";
+        assert_eq!(parse_start_time(stat), Some(987654));
+        assert_eq!(parse_start_time("4242 (x) S 1"), None);
+        assert_eq!(parse_start_time(""), None);
+    }
+
+    // Break (bug): a live window's record is called a leftover, or the reused pid is called alive.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn same_process_tells_alive_gone_and_a_reused_pid() {
+        let me = std::process::id();
+        let start = process_start(me).expect("own start time");
+        assert_eq!(same_process(me, start), Sameness::Alive);
+        assert_eq!(same_process(me, start + 1), Sameness::Gone);
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let child_pid = child.id();
+        let child_start = process_start(child_pid);
+        child.wait().unwrap();
+        assert_eq!(same_process(child_pid, child_start.unwrap_or(1)), Sameness::Gone);
+    }
+
+    // Other systems; not run on Linux. Break (bug): "gone" where nothing can be told.
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn other_systems_cannot_tell() {
+        assert_eq!(same_process(std::process::id(), 1), Sameness::CannotTell);
+        assert_eq!(process_start(std::process::id()), None);
+    }
+
+    // Break (bug): created folders keep the umask default 0755, so the list of the user's folders is
+    // readable by others; or an existing folder is chmod-ed / emptied.
+    #[cfg(unix)]
+    #[test]
+    fn ensure_private_dir_is_0700_for_new_folders_and_leaves_existing_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let scratch = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(scratch.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let deep = scratch.path().join("a/b/c");
+        ensure_private_dir(&deep).expect("created");
+        for p in [scratch.path().join("a"), scratch.path().join("a/b"), deep.clone()] {
+            assert_eq!(mode(&p), 0o700, "{p:?}");
+        }
+        assert_eq!(mode(scratch.path()), 0o755, "an existing parent is not changed");
+
+        std::fs::write(deep.join("keep.txt"), b"mine").unwrap();
+        std::fs::set_permissions(&deep, std::fs::Permissions::from_mode(0o750)).unwrap();
+        ensure_private_dir(&deep).expect("existing is fine");
+        assert_eq!(std::fs::read(deep.join("keep.txt")).unwrap(), b"mine");
+        assert_eq!(mode(&deep), 0o750, "an existing folder keeps its mode");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn mode_of(p: &Path) -> u32 {
+        std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(p).unwrap().permissions()) & 0o777
+    }
+
+    #[cfg(target_os = "linux")]
+    fn my_uid() -> u32 {
+        std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap())
+    }
+
+    // Break (bug): sockets in a world-readable folder; or the variable's own parent is changed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_missing_runtime_dir_is_made_0700_and_the_parent_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(scratch.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let var_dir = scratch.path().join("simple-ide");
+        prepare_runtime_dir_as(&var_dir, my_uid()).expect("made");
+        assert_eq!(mode_of(&var_dir), 0o700);
+        assert_eq!(mode_of(scratch.path()), 0o755);
+        let fallback = scratch.path().join("state/simple-ide/run");
+        prepare_runtime_dir_as(&fallback, my_uid()).expect("made");
+        for p in [scratch.path().join("state"), scratch.path().join("state/simple-ide"), fallback] {
+            assert_eq!(mode_of(&p), 0o700, "{p:?}");
+        }
+    }
+
+    // Break (bug): a folder made by an older run stays open to others, or a good one is touched.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_own_folder_is_set_to_0700_and_a_0700_one_is_untouched() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path().join("run");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        prepare_runtime_dir_as(&dir, my_uid()).expect("ready");
+        assert_eq!(mode_of(&dir), 0o700);
+        let before = std::fs::metadata(&dir).unwrap().modified().unwrap();
+        prepare_runtime_dir_as(&dir, my_uid()).expect("ready");
+        assert_eq!(std::fs::metadata(&dir).unwrap().modified().unwrap(), before);
+        assert_eq!(mode_of(&dir), 0o700);
+    }
+
+    // Break (bug): another user's folder is adopted, or a file makes the call panic.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_foreign_folder_and_a_file_are_errors_naming_the_path_and_change_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path().join("run");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let err = prepare_runtime_dir_as(&dir, my_uid() + 1).expect_err("foreign");
+        assert!(matches!(err, RuntimeDirError::NotOwned(_)), "{err:?}");
+        assert!(err.to_string().contains(dir.to_str().unwrap()), "{err}");
+        assert_eq!(mode_of(&dir), 0o755);
+
+        let file = scratch.path().join("file");
+        std::fs::write(&file, b"x").unwrap();
+        let err = prepare_runtime_dir_as(&file, my_uid()).expect_err("file");
+        assert!(matches!(err, RuntimeDirError::NotAFolder(_)), "{err:?}");
+        assert!(err.to_string().contains(file.to_str().unwrap()), "{err}");
+        assert_eq!(std::fs::read(&file).unwrap(), b"x");
+    }
+
+    // Break (bug): the second window of a start fails because the first made the folder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn two_threads_on_one_new_path_both_succeed() {
+        let scratch = tempfile::tempdir().unwrap();
+        for round in 0..100 {
+            let dir = scratch.path().join(format!("r{round}/run"));
+            std::thread::scope(|s| {
+                let a = s.spawn(|| prepare_runtime_dir_as(&dir, my_uid()));
+                let b = s.spawn(|| prepare_runtime_dir_as(&dir, my_uid()));
+                a.join().unwrap().expect("first");
+                b.join().unwrap().expect("second");
+            });
+        }
+    }
+
+    // Break (bug): the public call reads another uid than the user's, so it fails for the real folder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn prepare_runtime_dir_works_for_the_current_user() {
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path().join("run");
+        prepare_runtime_dir(&dir).expect("ready");
+        assert_eq!(mode_of(&dir), 0o700);
+    }
+
+    // Break (bug): a path that is not UTF-8 changes on its way through the list file.
+    #[cfg(unix)]
+    #[test]
+    fn path_bytes_round_trip_any_unix_path() {
+        let bytes = b"/home/ann/\xff\xfe odd".to_vec();
+        let path = path_from_bytes(bytes.clone());
+        assert_eq!(path_to_bytes(&path), bytes);
+    }
+}
