@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod release_page;
 mod restart_ask;
 mod restart_start;
 mod restart_unsaved;

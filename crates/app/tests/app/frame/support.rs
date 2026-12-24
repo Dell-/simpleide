@@ -53,6 +53,7 @@ pub(crate) fn open_sized(
 /// `UpdateSetup` are made from it, so a test never states its version twice.
 pub(crate) struct UpdateSetup {
     pub(crate) install: Option<update::Install>,
+    pub(crate) latest: Option<updates_component::LatestRelease>,
     pub(crate) own_version: update::Version,
     pub(crate) own_exe: PathBuf,
     pub(crate) restart_file: Option<PathBuf>,
@@ -65,6 +66,7 @@ impl UpdateSetup {
         let window = WindowSetup { own_version: self.own_version.to_string(), restart_file: self.restart_file };
         let updates = updates_component::UpdateSetup {
             install: self.install,
+            latest: self.latest,
             own_version: self.own_version,
             own_exe: self.own_exe,
             step_limit: self.step_limit,
@@ -78,6 +80,7 @@ impl UpdateSetup {
 pub(crate) fn no_updates() -> UpdateSetup {
     UpdateSetup {
         install: None,
+        latest: None,
         own_version: update::Version::parse(env!("CARGO_PKG_VERSION")).unwrap(),
         own_exe: PathBuf::new(),
         restart_file: None,

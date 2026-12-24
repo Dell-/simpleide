@@ -57,7 +57,7 @@ pub fn install_build(install: &Install, build: &Build, deadline: Instant) -> Res
         check_file(&source(executable.name), executable.size).map_err(InstallError::Check)?;
     }
 
-    let staged = |name: &str| install.dir().join(format!(".{name}.new-{}", process::id()));
+    let staged = |name: &str| install.state().join(os::program_file(&format!(".{name}.new-{}", process::id())));
     let done = executables
         .iter()
         .try_for_each(|executable| stage(&source(executable.name), &staged(executable.name), executable, deadline))
@@ -157,11 +157,11 @@ impl Keep {
         let Some(installed) = installed else { return Ok(Keep::default()) };
         let mut names = Vec::new();
         for executable in installed.executables() {
-            if is_the_named(&install.dir().join(executable.name), &executable, deadline)? {
+            if is_the_named(&install.file_of(executable.name), &executable, deadline)? {
                 names.push(executable.name.to_string());
             }
         }
-        let entries = fs::read_dir(install.dir()).into_iter().flatten().flatten();
+        let entries = fs::read_dir(install.state()).into_iter().flatten().flatten();
         let stale = entries
             .filter(|entry| {
                 let file_name = entry.file_name();
@@ -187,7 +187,7 @@ fn swap(
     let keep = Keep::of(install, deadline)?;
     let executables = manifest.executables();
     let mut changed = vec![install.manifest(), install.previous_manifest()];
-    changed.extend(executables.iter().map(|executable| install.dir().join(executable.name)));
+    changed.extend(executables.iter().map(|executable| install.file_of(executable.name)));
     changed.extend(keep.names.iter().map(|name| install.previous_of(name)));
     changed.extend(keep.stale.iter().cloned());
     let undo = Undo::save(changed).map_err(|(path, error)| write_error(&path, error))?;
@@ -210,18 +210,18 @@ fn replace(
         link(install.manifest(), install.previous_manifest())?;
     }
     for name in &keep.names {
-        link(install.dir().join(name), install.previous_of(name))?;
+        link(install.file_of(name), install.previous_of(name))?;
     }
     for path in &keep.stale {
         fs::remove_file(path).map_err(|error| write_error(path, error))?;
     }
     for executable in manifest.executables() {
-        let target = install.dir().join(executable.name);
-        os::replace_program(&staged(executable.name), &target).map_err(|error| write_error(&target, error))?;
+        let target = install.file_of(executable.name);
+        os::replace(&staged(executable.name), &target).map_err(|error| write_error(&target, error))?;
     }
 
     let installed = Manifest { binary: "simple-ide".into(), ..manifest.clone() };
-    let temporary = install.dir().join(format!(".manifest.new-{}", process::id()));
+    let temporary = install.state().join(format!(".manifest.new-{}", process::id()));
     let written = fs::write(&temporary, installed.write()).and_then(|()| fs::rename(&temporary, install.manifest()));
     written.map_err(|error| {
         let _ = fs::remove_file(&temporary);

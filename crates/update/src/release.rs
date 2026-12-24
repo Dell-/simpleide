@@ -9,7 +9,7 @@ use crate::scan::{check_file, updates_manifest_name};
 use crate::{Install, Manifest, POLL, Version, os, scan};
 
 /// The repository on GitHub: its releases can be read without an account.
-const REPOSITORY: &str = "Dell-/simpleide";
+pub(crate) const REPOSITORY: &str = "Dell-/simpleide";
 /// A partly downloaded release a killed instance left behind is removed after this time.
 const STALE: Duration = Duration::from_secs(60 * 60);
 
@@ -65,16 +65,16 @@ fn fetch(
     }
     let updates = install.updates();
     let executables = manifest.executables();
-    let mut unpack = Command::new("tar");
+    let mut unpack = Command::new(os::tar());
     unpack.arg("-xzf").arg(work.join(&archive)).arg("-C").arg(work);
     // After `--` a name of the manifest is never an option of `tar`.
-    unpack.arg("--").arg("simple-ide").args(manifest.helpers.iter().map(|helper| &helper.name));
+    unpack.arg("--").args(executables.iter().map(|executable| os::program_file(executable.name)));
     if !finishes(unpack, Duration::from_secs(120)) {
         return None;
     }
     let mut placed = Vec::new();
     for executable in &executables {
-        let file = work.join(executable.name);
+        let file = work.join(os::program_file(executable.name));
         check_file(&file, executable.size).ok()?;
         os::make_executable(&file).ok()?;
         placed.push((file, updates.join(published_name(executable.name, &version))));

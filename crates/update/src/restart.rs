@@ -101,7 +101,7 @@ fn put_back(install: &Install, own: &Version) -> PutBack {
     let restored = executables
         .iter()
         .try_for_each(|executable| {
-            os::link_over(&install.previous_of(executable.name), &install.dir().join(executable.name))
+            os::link_over(&install.previous_of(executable.name), &install.file_of(executable.name))
         })
         .and_then(|()| os::link_over(&install.previous_manifest(), &install.manifest()));
     match restored {

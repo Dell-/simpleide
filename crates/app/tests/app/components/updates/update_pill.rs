@@ -70,6 +70,7 @@ pub(crate) fn install_version(install: &Install, version: &str) {
 pub(crate) fn setup(install: &Install, own_exe: PathBuf) -> UpdateSetup {
     UpdateSetup {
         install: Some(install.clone()),
+        latest: None,
         own_version: v(OWN),
         own_exe,
         restart_file: None,

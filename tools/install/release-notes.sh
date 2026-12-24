@@ -47,8 +47,8 @@ awk 'FNR == NR { taken[$1]; next } /^## / { inside = $2 in taken; next } inside 
 - **Windows x86_64:** unpack with \`tar -xzf\` in PowerShell and start \`simple-ide.exe <folder>\`; at the warning choose
   "More info", then "Run anyway". Terminals and deleting to the trash do not work there yet.
 
-The builds for macOS and Windows start and report their version; nobody has used their window yet. They are not signed and
-do not update themselves.
+The builds for macOS and Windows start and report their version; nobody has used their window yet. They are not signed.
+From this archive on they update themselves in the folder you unpack them into, so give them a folder of their own.
 MD
 } >"$out/notes.md"
 rm "$out/versions" "$out/demos"

@@ -20,6 +20,10 @@ impl UpdateView {
             Some(Offer::Install(build)) => self.install_build(build, window, cx),
             Some(Offer::Restart(new)) if self.offers_save() => self.save_and_restart(new, window, cx),
             Some(Offer::Restart(new)) => self.restart(new, window, cx),
+            Some(Offer::Page(release)) => {
+                cx.open_url(&release.page());
+                self.drop_popover(cx);
+            }
             None => {}
         }
     }

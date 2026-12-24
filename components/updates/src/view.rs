@@ -16,10 +16,13 @@ use gpui_kit::component::h_flex;
 use gpui_kit::*;
 use contract::{PostNotice, WindowRestart};
 use update::text::{self, Message};
-use update::{Install, Scan, ScanProblem, UpdateState, Updates, Version};
+use update::{Install, Release, Scan, ScanProblem, UpdateState, Updates, Version};
 use workbench::display_path;
 
-use crate::{UpdateSetup, notice_of};
+use crate::{LatestRelease, UpdateSetup, notice_of};
+
+/// How often a window that installs nothing asks for a new release.
+const ASK_AGAIN: Duration = Duration::from_secs(60 * 60);
 
 /// A step of the popover that runs: the pill and the buttons show it and the popover cannot be closed.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,9 +66,11 @@ pub struct UpdateView {
 
 impl UpdateView {
     pub fn new(setup: UpdateSetup, restart: WindowRestart, post: PostNotice, cx: &mut Context<Self>) -> Self {
-        let UpdateSetup { install, own_version, own_exe, step_limit } = setup;
+        let UpdateSetup { install, latest, own_version, own_exe, step_limit } = setup;
         if let Some(install) = install.clone() {
             Self::start(install, own_exe, cx);
+        } else if let Some(latest) = latest {
+            Self::ask_for_releases(latest, cx);
         }
         Self {
             install,
@@ -114,6 +119,34 @@ impl UpdateView {
             }
         })
         .detach();
+    }
+
+    /// At once, then hourly while the window is there; the download runs on a thread of its own.
+    fn ask_for_releases(latest: LatestRelease, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let (done, answer) = unbounded();
+                let ask = latest.clone();
+                std::thread::spawn(move || {
+                    let _ = done.try_send(ask());
+                });
+                let found = answer.recv().await.ok().flatten();
+                if this.update(cx, |this, cx| found.map(|release| this.released(release, cx))).is_err() {
+                    return;
+                }
+                cx.background_executor().timer(ASK_AGAIN).await;
+            }
+        })
+        .detach();
+    }
+
+    fn released(&mut self, release: Release, cx: &mut Context<Self>) {
+        let own = self.own_version;
+        if self.updates.get_or_insert_with(|| Updates::new(own)).released(release) {
+            // What the popover offers is stale.
+            self.close_popover(cx);
+            cx.notify();
+        }
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -168,6 +201,7 @@ impl UpdateView {
             UpdateState::Current => None,
             UpdateState::Waiting(build) => Some(format!("Update to {}", build.version)),
             UpdateState::RestartWaiting(_) => Some("Restart to Update".into()),
+            UpdateState::Released(release) => Some(format!("Update to {}", release.version)),
         }
     }
 
@@ -187,8 +221,8 @@ impl UpdateView {
     }
 }
 
-/// For a dev copy: `None`. Otherwise `D/updates` exists, the first scan is done and the watch runs on `D` and
-/// `D/updates` (non-recursive).
+/// For a dev copy: `None`. Otherwise `updates` exists, the first scan is done and the watch runs on the install's
+/// `state` folder and `updates` in it (non-recursive).
 fn watch(install: &Install, own_exe: &std::path::Path, changes: Sender<()>) -> Option<(Scan, Option<FolderWatch>)> {
     if !install.is_running_copy(own_exe) {
         return None;
@@ -197,7 +231,7 @@ fn watch(install: &Install, own_exe: &std::path::Path, changes: Sender<()>) -> O
         log::warn!("cannot create {}: {error}", install.updates().display());
     }
     let scan = update::scan(install);
-    let watch = FolderWatch::start(install.dir(), move |_| {
+    let watch = FolderWatch::start(install.state(), move |_| {
         let _ = changes.try_send(());
     })
     .inspect_err(|error| log::warn!("{error}"))

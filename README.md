@@ -25,7 +25,8 @@ Short clips of every feature: what is pressed and what happens.
   A tab an agent opened is yours once you click into it; after Return to Agent it types there again without asking, also where
   you logged in with `ssh` or `sudo`: use a tab of your own for that, or start the terminal again.
 - **Projects**: recent folders on the start screen, and a layout that comes back at the next launch.
-- **Updates**: the installed app looks for a new release on GitHub, downloads it and offers it. No connection, no message.
+- **Updates**: the installed app looks for a new release on GitHub, downloads it and offers it. On macOS and
+  Windows the unpacked program updates itself in its folder. No connection, no message.
 
 What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 Questions, bugs and proposals: open an issue. Code: [how to contribute](CONTRIBUTING.md).
@@ -35,7 +36,7 @@ Questions, bugs and proposals: open an issue. Code: [how to contribute](CONTRIBU
 | System | State |
 |---|---|
 | Linux x86_64 | Released, with an installer and updates |
-| macOS (Apple silicon) | Released as an archive, not signed; no installer and no updates yet |
+| macOS (Apple silicon) | Released as an archive, not signed; updates itself in the folder it was unpacked into |
 | Windows x86_64 | Released as an archive, not signed, but not ready for use: the window was never tested, and terminals and deleting to the trash do not work yet |
 
 Linux needs a Vulkan driver, a Wayland or X11 session, fontconfig with a monospace font, libxkbcommon (and

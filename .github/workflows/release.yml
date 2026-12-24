@@ -101,6 +101,9 @@ jobs:
         run: |
           cargo test --release --locked -p editor --test save_windows
           cargo test --release --locked -p editor --lib save::windows_tests
+      - name: Test the update of a running program where it lies
+        if: runner.os != 'Linux'
+        run: cargo test --release --locked -p update --test in_place
       - name: Pack
         run: |
           mkdir dist
@@ -115,6 +118,8 @@ jobs:
             source tools/install/read-helpers.sh
             read_helpers
             files+=("${helpers[@]}")
+          else
+            tools/install/release-manifest.sh "target/release/${files[0]}" "$VERSION" texts/notes >"dist/simple-ide-$PLATFORM.2.manifest"
           fi
           cp LICENSE NOTICE target/release/
           tar -czf "dist/$ARCHIVE" -C target/release "${files[@]}" LICENSE NOTICE
@@ -150,7 +155,8 @@ jobs:
           mv built/*-*/* files/
           cd files
           archives=(*.tar.gz)
-          [[ ${#archives[@]} == 3 && -f simple-ide-linux-x86_64.2.manifest ]]
+          manifests=(*.2.manifest)
+          [[ ${#archives[@]} == 3 && ${#manifests[@]} == 3 && -f simple-ide-linux-x86_64.2.manifest ]]
           sha256sum -c ./*.sha256
           # Again, for a run repeated later: an older version must never become the latest.
           releases=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | "\(.draft) \(.tag_name)"')

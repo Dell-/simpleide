@@ -2,7 +2,7 @@ use crate::{Version, version_line};
 
 const MAX_HELPERS: usize = 8;
 const MAX_HELPER_NAME: usize = 64;
-const PROGRAM: &str = "simple-ide";
+pub(crate) const PROGRAM: &str = "simple-ide";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
@@ -39,6 +39,12 @@ pub fn helper_version_line(name: &str, version: &Version) -> String {
 /// The name in `updates/` of the file a build installs as `name`.
 pub(crate) fn published_name(name: &str, version: &Version) -> String {
     format!("{name}-{version}")
+}
+
+/// The version of the build that a file in `updates/` belongs to: its program, a helper or a manifest of either name.
+pub(crate) fn published_version(file_name: &str) -> Option<Version> {
+    let (_, version) = file_name.strip_suffix(".manifest").unwrap_or(file_name).rsplit_once('-')?;
+    Version::parse(version).or_else(|| Version::parse(version.strip_suffix(".2")?))
 }
 
 /// A file a build installs, the program or a helper, with what tells it from another build's.

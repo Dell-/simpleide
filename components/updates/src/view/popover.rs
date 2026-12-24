@@ -12,7 +12,7 @@ use gpui_kit::*;
 use contract::{RestartFacts, Saved, points};
 use update::text;
 use workbench::close_text::{self, RestartLine as Line, RestartRows as Rows, Row, Running};
-use update::{Build, UpdateState, Version};
+use update::{Build, Release, UpdateState, Version};
 
 use super::{Step, UpdateView};
 
@@ -26,11 +26,12 @@ const NOTES_HEIGHT: f32 = 8. * 19.;
 /// How often the terminals are asked again while the popover is open (never while it is closed).
 const REFRESH: Duration = Duration::from_secs(1);
 
-/// What the popover offers: the build to install or the installed version to restart into.
+/// What the popover offers: the build to install, the installed version to restart into or the release to download.
 #[derive(Clone)]
 pub(super) enum Offer {
     Install(Build),
     Restart(Version),
+    Page(Release),
 }
 
 pub(super) struct Popover {
@@ -67,8 +68,9 @@ impl UpdateView {
             UpdateState::Current => return,
             UpdateState::Waiting(build) => Offer::Install(build.clone()),
             UpdateState::RestartWaiting(version) => Offer::Restart(*version),
+            UpdateState::Released(release) => Offer::Page(release.clone()),
         };
-        if matches!(offer, Offer::Install(_)) {
+        if !matches!(offer, Offer::Restart(_)) {
             self.show_popover(offer, None, window, cx);
             return;
         }
@@ -92,8 +94,8 @@ impl UpdateView {
         let restart = matches!(offer, Offer::Restart(_));
         let restore = window.focused(cx);
         let (primary, cancel) = (cx.focus_handle(), cx.focus_handle());
-        // Install Update ends nothing, so Enter right after the click installs; Restart ends programs and is never
-        // the default.
+        // Install Update and Open Release Page end nothing, so Enter right after the click does them; Restart ends
+        // programs and is never the default.
         window.focus(if restart { &cancel } else { &primary }, cx);
         let deactivated = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
@@ -237,12 +239,12 @@ impl UpdateView {
         let popover = self.popover.as_ref()?;
         let mut lines = vec![self.title(&popover.offer), self.facts(&popover.offer)];
         match &popover.offer {
-            Offer::Install(build) => {
-                if !build.notes.is_empty() {
+            Offer::Install(Build { version, notes, .. }) | Offer::Page(Release { version, notes, .. }) => {
+                if !notes.is_empty() {
                     lines.push("What changed".into());
-                    lines.extend(build.notes.iter().cloned());
+                    lines.extend(notes.iter().cloned());
                 }
-                lines.push(text::install_keeps_running(&build.version.to_string()));
+                lines.push(what_follows(&popover.offer, version));
             }
             Offer::Restart(_) => {
                 lines.extend(popover.unsaved.iter().map(|names| unsaved_row_line(names).text));
@@ -291,7 +293,9 @@ impl UpdateView {
 
     fn title(&self, offer: &Offer) -> String {
         match offer {
-            Offer::Install(build) => text::install_title(&build.version.to_string()),
+            Offer::Install(Build { version, .. }) | Offer::Page(Release { version, .. }) => {
+                text::install_title(&version.to_string())
+            }
             Offer::Restart(_) => text::restart_title(),
         }
     }
@@ -299,8 +303,8 @@ impl UpdateView {
     fn facts(&self, offer: &Offer) -> String {
         let current = self.own_version.to_string();
         match offer {
-            Offer::Install(build) => {
-                text::install_facts(&current, build.published.as_deref(), build.commit.as_deref())
+            Offer::Install(Build { published, commit, .. }) | Offer::Page(Release { published, commit, .. }) => {
+                text::install_facts(&current, published.as_deref(), commit.as_deref())
             }
             Offer::Restart(new) => text::restart_facts(&new.to_string(), &current),
         }
@@ -311,6 +315,7 @@ impl UpdateView {
             (Step::Installing, _) => "Installing…".into(),
             (Step::Restarting, _) => "Restarting…".into(),
             (Step::Idle, Offer::Install(_)) => "Install Update".into(),
+            (Step::Idle, Offer::Page(_)) => "Open Release Page".into(),
             (Step::Idle, Offer::Restart(_)) if self.offers_save() => close_text::SAVE_AND_RESTART.into(),
             (Step::Idle, Offer::Restart(_)) => "Restart".into(),
         }
@@ -352,15 +357,19 @@ impl UpdateView {
             .justify_end()
             .gap(px(8.))
             .child(
-                Button::new(if matches!(offer, Offer::Install(_)) { "update-install" } else { "update-restart" })
-                    .primary()
-                    .label(self.primary_label(offer))
-                    .track_focus(&popover.primary)
-                    .disabled(!enabled || !popover.can_save)
-                    .when(!popover.can_save, |button| button.tooltip(close_text::CANNOT_SAVE))
-                    .h(px(28.))
-                    .min_w(px(72.))
-                    .on_click(act),
+                Button::new(match offer {
+                    Offer::Install(_) => "update-install",
+                    Offer::Restart(_) => "update-restart",
+                    Offer::Page(_) => "update-page",
+                })
+                .primary()
+                .label(self.primary_label(offer))
+                .track_focus(&popover.primary)
+                .disabled(!enabled || !popover.can_save)
+                .when(!popover.can_save, |button| button.tooltip(close_text::CANNOT_SAVE))
+                .h(px(28.))
+                .min_w(px(72.))
+                .on_click(act),
             )
             .children(discard)
             .child(
@@ -410,7 +419,9 @@ impl UpdateView {
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(self.title(offer)))
                     .child(div().text_color(rgb(theme::FG_MUTED)).child(self.facts(offer)))
                     .children(match offer {
-                        Offer::Install(build) => notes(build, &text::install_keeps_running(&build.version.to_string())),
+                        Offer::Install(Build { version, notes, .. }) | Offer::Page(Release { version, notes, .. }) => {
+                            notes_rows(notes, what_follows(offer, version))
+                        }
                         Offer::Restart(_) => {
                             let unsaved = popover.unsaved.as_ref().map(|names| unsaved_row(names, window));
                             let terminals = popover.rows.as_ref().map(|rows| terminal_rows(rows, window));
@@ -481,19 +492,25 @@ fn running(running: &points::Running) -> Running {
     }
 }
 
-/// "What changed", the notes as a list that scrolls past 8 lines, and the line that says nothing ends.
-fn notes(build: &Build, keeps_running: &str) -> Vec<AnyElement> {
+/// The line under the notes: what the primary button leaves to the user.
+fn what_follows(offer: &Offer, new: &Version) -> String {
+    let new = new.to_string();
+    if matches!(offer, Offer::Page(_)) { text::install_by_hand(&new) } else { text::install_keeps_running(&new) }
+}
+
+/// "What changed", the notes as a list that scrolls past 8 lines, and the line on what follows.
+fn notes_rows(notes: &[String], follows: String) -> Vec<AnyElement> {
     let mut parts = Vec::new();
-    if !build.notes.is_empty() {
+    if !notes.is_empty() {
         let list = v_flex().id("update-notes").w_full().max_h(px(NOTES_HEIGHT)).overflow_y_scroll().children(
-            build.notes.iter().map(|note| {
+            notes.iter().map(|note| {
                 h_flex().gap(px(8.)).items_start().child("•").child(div().flex_1().min_w_0().child(note.clone()))
             }),
         );
         parts.push(div().text_color(rgb(theme::FG_MUTED)).child("What changed").into_any_element());
         parts.push(list.into_any_element());
     }
-    parts.push(div().text_color(rgb(theme::FG_MUTED)).child(keeps_running.to_string()).into_any_element());
+    parts.push(div().text_color(rgb(theme::FG_MUTED)).child(follows).into_any_element());
     parts
 }
 

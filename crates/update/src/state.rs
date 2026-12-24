@@ -1,10 +1,12 @@
-use crate::{Build, Scan, ScanProblem, Version};
+use crate::{Build, Release, Scan, ScanProblem, Version};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateState {
     Current,
     Waiting(Build),
     RestartWaiting(Version),
+    /// A newer release that the user has to install by hand.
+    Released(Release),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +37,14 @@ impl Updates {
         let state_changed = state != self.state;
         self.state = state;
         Change { state_changed, newly_unreadable }
+    }
+
+    /// What `latest_release` found, where this copy installs nothing. Returns whether the state changed.
+    pub fn released(&mut self, release: Release) -> bool {
+        let state = if release.version > self.own { UpdateState::Released(release) } else { UpdateState::Current };
+        let changed = state != self.state;
+        self.state = state;
+        changed
     }
 
     pub fn state(&self) -> &UpdateState {

@@ -57,13 +57,21 @@ pub fn cannot_install_write(new: &str, kind: ErrorKind, dir: &str, current: &str
             "permission denied".to_string(),
             format!("Check that you can write to {dir}, then use Update to {new} again."),
         ),
-        ErrorKind::StorageFull => (
-            "no space left on device".to_string(),
-            format!("Free some disk space, then use Update to {new} again."),
-        ),
+        ErrorKind::StorageFull => {
+            ("no space left on device".to_string(), format!("Free some disk space, then use Update to {new} again."))
+        }
         kind => (kind.to_string().to_lowercase(), format!("Use Update to {new} again.")),
     };
     message(format!("Cannot install {new}: {reason}."), format!("{kept} {fix}"))
+}
+
+/// How a user gets a whole install again.
+fn install_again() -> &'static str {
+    if crate::os::has_installer() {
+        "run tools/install/linux.sh from the simple-ide repository"
+    } else {
+        "download simple-ide again and put the new program in the place of the old one"
+    }
 }
 
 /// The install failed and a file it had replaced could not be put back.
@@ -72,7 +80,8 @@ pub fn cannot_install_mixed(new: &str, current: &str) -> Message {
         format!("Cannot install {new}: the old files could not be put back."),
         format!(
             "The installed simple-ide may now hold files of two builds; this window keeps running {current}. \
-             Before you close it, run tools/install/linux.sh from the simple-ide repository."
+             Before you close it, {}.",
+            install_again()
         ),
     )
 }
@@ -119,7 +128,8 @@ pub fn cannot_put_back(current: &str, new: &str, reason: &str) -> Message {
         ),
         format!(
             "This window keeps running {current} with its terminals, but a new window may not start. \
-             Before you close it, run tools/install/linux.sh from the simple-ide repository."
+             Before you close it, {}.",
+            install_again()
         ),
     )
 }
@@ -156,6 +166,14 @@ const SHORT_COMMIT: usize = 7;
 /// "Your terminals keep running. {new} starts after Restart to Update or the next time you open simple-ide."
 pub fn install_keeps_running(new: &str) -> String {
     format!("Your terminals keep running. {new} starts after Restart to Update or the next time you open simple-ide.")
+}
+
+/// What the user does where the app does not install updates.
+pub fn install_by_hand(new: &str) -> String {
+    format!(
+        "simple-ide cannot replace itself in the folder it runs from. Download {new} from its page, close simple-ide and \
+         put the new program in the place of the old one."
+    )
 }
 
 /// "{new} is installed; this window still runs {current}."

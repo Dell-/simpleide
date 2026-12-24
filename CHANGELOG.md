@@ -4,6 +4,12 @@ What a user sees change, newest first.
 
 ## Unreleased
 
+## 0.5.78
+- On macOS and Windows the app now updates itself as on Linux: it downloads the new version, installs it at a click of Update and restarts into it. It does so in the folder you unpacked it into and keeps its files there in `.simple-ide`.
+
+## 0.5.77
+- On macOS and Windows the update button now shows when a new version is out: it says what changed and opens the page to download it from. The app does not install it by itself there yet.
+
 ## 0.5.76
 - The tab of a terminal now shows the name of the Claude Code session in it, unless you named the tab yourself. The name follows `/rename`; after Claude Code ends the tab is "bash 1" again.
 - On macOS Delete in the menu of the file tree, and Replace when pasting, move the old file or folder to the Trash.

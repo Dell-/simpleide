@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 #[cfg(not(feature = "test-support"))]
 use std::sync::Once;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use contract::points::TitleBarElement;
@@ -16,29 +16,43 @@ use contract::{Component, Contributes, Notice, Point, Ports, Start, Tone, Window
 use gpui_kit::component::IconName;
 use gpui_kit::{AnyView, App, AppContext as _, Entity};
 use update::text::Message;
-use update::{Install, Version};
+use update::{Install, Release, Version};
 
 use view::UpdateView;
+
+/// Asks for the newest release; it may take minutes.
+pub type LatestRelease = Arc<dyn Fn() -> Option<Release> + Send + Sync>;
 
 /// What Updates owns of the process: the install, its own version and program, the time a step gets (10 s).
 /// Production builds it inside the component when the element is made; a test chooses it with `test_support::use_setup`.
 #[derive(Clone)]
 pub struct UpdateSetup {
     pub install: Option<Install>,
+    /// Where this copy installs nothing: how a window learns of a new release. `None`: it does not ask.
+    pub latest: Option<LatestRelease>,
     pub own_version: Version,
     pub own_exe: PathBuf,
     pub step_limit: Duration,
 }
 
 impl UpdateSetup {
-    /// The process's own: the per-user install, this build's version and the running program, taken once because after an
-    /// update the system names the running file differently.
+    /// The process's own: the install it is updated in, this build's version and the running program, taken once because
+    /// after an update the system names the running file differently.
     fn of_process() -> Self {
-        static OWN_EXE: OnceLock<PathBuf> = OnceLock::new();
+        static OWN: OnceLock<(PathBuf, Option<Install>)> = OnceLock::new();
+        // Without an install script to tell them apart, a debug build is a developer's: it neither installs nor asks.
+        let developers = !update::has_installer() && cfg!(debug_assertions);
+        let (own_exe, install) = OWN.get_or_init(|| {
+            let own_exe = std::env::current_exe().unwrap_or_default();
+            let install = if developers { None } else { Install::for_program(&own_exe) };
+            (own_exe, install)
+        });
         Self {
-            install: Install::for_user(),
+            install: install.clone(),
+            latest: (!update::has_installer() && !developers && install.is_none())
+                .then(|| Arc::new(|| update::latest_release(update::download_from_github)) as LatestRelease),
             own_version: Version::parse(env!("CARGO_PKG_VERSION")).expect("the workspace version is major.minor.patch"),
-            own_exe: OWN_EXE.get_or_init(|| std::env::current_exe().unwrap_or_default()).clone(),
+            own_exe: own_exe.clone(),
             step_limit: update::STEP_LIMIT,
         }
     }
@@ -51,9 +65,12 @@ fn check_releases(setup: &UpdateSetup) {
     let Some(install) = setup.install.clone().filter(|install| install.is_running_copy(&setup.own_exe)) else { return };
     let own_version = setup.own_version;
     STARTED.call_once(|| {
-        let check = move || loop {
-            update::fetch_release(&install, own_version, update::download_from_github);
-            std::thread::sleep(Duration::from_secs(60 * 60));
+        let check = move || {
+            install.adopt(own_version, std::time::Instant::now() + update::STEP_LIMIT);
+            loop {
+                update::fetch_release(&install, own_version, update::download_from_github);
+                std::thread::sleep(Duration::from_secs(60 * 60));
+            }
         };
         let _ = std::thread::Builder::new().name("releases".into()).spawn(check);
     });

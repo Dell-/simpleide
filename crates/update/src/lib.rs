@@ -6,6 +6,7 @@ mod install_build;
 mod manifest;
 mod os;
 mod release;
+mod release_page;
 mod restart;
 mod restart_file;
 mod scan;
@@ -23,8 +24,9 @@ pub(crate) const POLL: std::time::Duration = std::time::Duration::from_millis(50
 pub use install::Install;
 pub use install_build::{InstallError, install_build};
 pub use manifest::{Helper, Manifest, ManifestError, helper_version_line, is_helper_name};
-pub use os::start_detached;
+pub use os::{has_installer, start_detached};
 pub use release::{download_from_github, fetch_release, release_manifest_name};
+pub use release_page::{Release, latest_release};
 pub use restart::{PutBack, RestartCause, RestartError, restart};
 pub use restart_file::RestartRequest;
 pub use scan::{Build, Scan, ScanProblem, Stamp, scan, updates_manifest_name};
