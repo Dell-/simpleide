@@ -4,6 +4,9 @@ What a user sees change, newest first.
 
 ## Unreleased
 
+## 0.5.84
+- The app has its icon on all three systems: on macOS in Finder and the Dock, on Windows on the program and in the taskbar, on Linux also where the program was not installed, on X11. A `Simple IDE.app` you put into Applications by hand gets it when you replace it with the new one; its own update changes only the program inside.
+
 ## 0.5.83
 - macOS: the app can be installed and updated with Homebrew: `brew install dell-/tap/simple-ide`. The update button then names the command: `brew upgrade dell-/tap/simple-ide`.
 

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<!--
+  The app's icon: the picture of tools/install/linux.sh on a round plate, with the empty edge that macOS icons have.
+  make.py makes the files for macOS, Windows and X11 of it.
+  Glyph: Lucide "square-terminal" (https://lucide.dev), ISC licence.
+  Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as part of Feather (MIT);
+  all other copyright (c) for Lucide are held by Lucide Contributors 2022.
+  Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby
+  granted, provided that the above copyright notice and this permission notice appear in all copies.
+  THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES.
+-->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#1F1F1F"/>
+  <g transform="translate(176 176) scale(28)" fill="none" stroke="#0078D4" stroke-width="2"
+    stroke-linecap="round" stroke-linejoin="round">
+    <path d="m7 11 2-2-2-2"/>
+    <path d="M11 13h4"/>
+    <rect width="18" height="18" x="3" y="3" rx="2" ry="2"/>
+  </g>
+</svg>

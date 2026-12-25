@@ -50,6 +50,9 @@ terminal = { path = "../terminal", optional = true }
 terminal-component = { path = "../../components/terminal", optional = true }
 updates-component = { path = "../../components/updates", optional = true }
 
+[build-dependencies]
+embed-resource = "3.0"
+
 [dev-dependencies]
 window_link = { path = "../window_link" }
 agent_sessions = { path = "../agent_sessions" }

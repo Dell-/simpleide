@@ -104,6 +104,11 @@ jobs:
           subsystem=$(od -An -tu2 -j$((header + 92)) -N2 target/release/simple-ide.exe)
           echo "subsystem $((subsystem))"
           ((subsystem == 2))
+      - name: Check that the Windows program holds its icon
+        if: runner.os == 'Windows'
+        run: |
+          python -c "import sys; icon, program = (open(p, 'rb').read() for p in sys.argv[1:]); sys.exit(icon[-4000:] not in program)" \
+            crates/frame/icon/windows.ico target/release/simple-ide.exe
       - name: Test the save, which only Windows can show
         if: runner.os == 'Windows'
         run: |

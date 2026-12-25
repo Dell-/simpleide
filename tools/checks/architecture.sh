@@ -31,7 +31,7 @@ allowed_deps() {
     terminal) echo "alacritty_terminal polling rustix signal-hook" ;;
     contract | theme) echo "gpui-kit" ;;
     # The frame: no component, no domain crate but the ones its window shows; `simple-ide` holds the composition.
-    frame) echo "component_set contract gpui-kit jiff layout log theme update window_link workbench" ;;
+    frame) echo "component_set contract gpui-kit image jiff layout log theme update window_link workbench" ;;
     simple-ide) echo "agent_link component_set contract frame terminal update workbench" ;;
     # A component crate: the contract, the shared look, the kit, log and the domain crates; no other component, never
     # the frame.
@@ -219,8 +219,8 @@ mc27() {
 
 # MC-28, tests excluded as MC-6, comment lines skipped. The `jiff` part: no component names `jiff`;
 # the frame owns the one conversion. The `image` part: `image::` only in the decoder and in the Editor's image
-# item, which needs the crate's frame type for the GPU. The `similar` part: `similar::` only in the compare
-# module.
+# item, which needs the crate's frame type for the GPU, and where the frame gives an X11 window the app's own icon. The
+# `similar` part: `similar::` only in the compare module.
 mc28() {
   local hit
   while IFS= read -r hit; do
@@ -233,6 +233,7 @@ mc28() {
     case "${hit%%:*}" in
       */tests/* | *_tests.rs | */tests.rs) continue ;;
       crates/editor/src/picture.rs | crates/editor/src/picture/* | components/*/src/image_item.rs) continue ;;
+      crates/frame/src/os.rs) continue ;;
     esac
     fail 28 "$hit: names image:: outside the decoder and the image item"
   done < <(grep -rnE '(^|[^A-Za-z0-9_:])(::)?image::' crates/*/src components/*/src --include=*.rs | grep -vE '^[^:]+:[0-9]+:\s*//')

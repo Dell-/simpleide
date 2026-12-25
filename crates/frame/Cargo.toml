@@ -26,3 +26,6 @@ update = { path = "../update" }
 gpui-kit.workspace = true
 log.workspace = true
 jiff.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+image.workspace = true

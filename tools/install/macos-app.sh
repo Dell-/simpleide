@@ -16,6 +16,10 @@ app="$work/Simple IDE.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 for file; do cp "$built/$file" "$app/Contents/MacOS/"; done
 cp LICENSE NOTICE "$app/Contents/Resources/"
+# The drawing goes along: it holds the licence of the icon's glyph.
+icon=crates/frame/icon
+cp "$icon/icon.svg" "$icon/macos.icns" "$app/Contents/Resources/"
+iconutil -c iconset -o "$work/read.iconset" "$icon/macos.icns"
 # The usage texts: Apple requires them of an app that uses these, and macOS counts a terminal's programs as the app.
 cat >"$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -23,6 +27,7 @@ cat >"$app/Contents/Info.plist" <<'PLIST'
 <plist version="1.0">
 <dict>
   <key>CFBundleExecutable</key><string>simple-ide</string>
+  <key>CFBundleIconFile</key><string>macos</string>
   <key>CFBundleIdentifier</key><string>io.github.dell-.simpleide</string>
   <key>CFBundleName</key><string>Simple IDE</string>
   <key>CFBundlePackageType</key><string>APPL</string>

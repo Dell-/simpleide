@@ -51,7 +51,7 @@ awk 'FNR == NR { taken[$1]; next } /^## / { inside = $2 in taken; next } inside 
   "More info", then "Run anyway". Terminals and deleting to the trash do not work there yet.
   It has no console: when it cannot start, and for \`--version\` typed in a console, it shows nothing.
 
-The builds for macOS and Windows are not signed, and nobody has used their window yet. \`Simple IDE.app\` has no icon of its own.
+The builds for macOS and Windows are not signed, and nobody has used their window yet.
 The program from an archive updates itself in its folder, so give it a folder of its own; for \`Simple IDE.app\` this is not
 tried yet.
 MD

@@ -151,6 +151,7 @@ pub fn run(
             window_bounds: Some(start_bounds(request.as_ref(), cx)),
             // Matches StartupWMClass in the desktop entry (tools/install/linux.sh), so the dock groups the window.
             app_id: Some("simple-ide".into()),
+            icon: os::window_icon(),
             ..TitleBar::window_options()
         };
         gpui_kit::open_window(options, cx, move |window, cx| {
