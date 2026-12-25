@@ -11,6 +11,7 @@ mod service;
 mod start_failed;
 mod tab;
 mod view;
+mod window_host;
 mod window_state;
 
 use std::path::Path;

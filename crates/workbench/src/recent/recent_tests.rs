@@ -437,3 +437,21 @@ fn an_unknown_key_between_project_and_opened_stays_there() {
     assert_eq!(at("opened = 200"), at("project = /p/b") + 1, "the new time replaces the old value in place: {text}");
     assert_eq!(at("note = x"), at("opened = 200") + 1, "{text}");
 }
+
+// Breaks (bug): the list of an older build is lost at the update, or put back over the newer one.
+#[test]
+fn the_list_of_an_older_build_is_taken_over_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (new, old) = (Places::at(&dir.path().join("new")), Places::at(&dir.path().join("old")));
+    adopt(&new, &old).unwrap();
+    assert!(!list_file(&new).exists());
+
+    let later = || Instant::now() + Duration::from_secs(5);
+    update(&old, Op::Opened("/work/a".into(), 1), later()).unwrap();
+    adopt(&new, &old).unwrap();
+    assert_eq!(load(&list_file(&new)).0, load(&list_file(&old)).0);
+
+    update(&new, Op::Removed("/work/a".into()), later()).unwrap();
+    adopt(&new, &old).unwrap();
+    assert!(load(&list_file(&new)).0.entries().is_empty());
+}

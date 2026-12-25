@@ -1,6 +1,6 @@
 //! What one terminal tab shows: the wait for its shell, the shell's view, or why it has none.
 
-mod control;
+pub(crate) mod control;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -21,6 +21,7 @@ use crate::start_failed::Failure;
 use crate::view::{
     self, CopySelection, Ended, Files, PasteClipboard, Pressed, SendBackTab, SendTab, Started, TerminalView, Titled,
 };
+use crate::window_host::HostStarts;
 
 /// A shell that is there sooner than this shows no spinner.
 const SPINNER_AFTER: Duration = Duration::from_millis(200);
@@ -31,8 +32,8 @@ pub(crate) type Answer = Ticket<Result<Started, Failure>>;
 
 pub(crate) struct Asked {
     pub(crate) answer: Answer,
-    /// How long the tab waits for it at most; none for a shell that needs no host.
-    pub(crate) limit: Option<Duration>,
+    /// What bounds the tab's wait; none for a shell that needs no host.
+    pub(crate) limit: Option<HostStarts>,
     pub(crate) files: Files,
 }
 
@@ -41,6 +42,8 @@ pub(crate) enum TabEvent {
     Failed(Failure),
     /// The session in it has another name now, or none.
     Named,
+    /// The user made an agent's terminal their own.
+    Kept,
     /// The shell ended by itself.
     Ended,
     /// The shell went with its host or was taken over: the tab stays without it.
@@ -53,7 +56,7 @@ pub struct TerminalTab {
     /// One for the tab's whole life, so the focus stays when the content changes.
     focus: FocusHandle,
     state: State,
-    /// None for a terminal of the user.
+    /// None for a terminal the user has for themselves.
     control: Option<control::Control>,
     /// Has the focus after the user gave the terminal back to the agent: keys go nowhere.
     beside: FocusHandle,
@@ -78,7 +81,8 @@ struct Starting {
     /// Dropping it drops the ticket, which cancels the request.
     _answer: Task<()>,
     _spinner: Task<()>,
-    /// The tab keeps the limit itself: a start that hangs outside the link's waits never answers.
+    /// The tab keeps the limit itself: a start that hangs outside the link's waits never answers. It does not run while
+    /// the window's host is being started.
     _limit: Option<Task<()>>,
 }
 
@@ -112,9 +116,9 @@ impl TerminalTab {
                 }
             });
         });
-        let _limit = limit.map(|limit| {
+        let _limit = limit.map(|starts| {
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(limit).await;
+                starts.limit_passed(cx.background_executor()).await;
                 let _ = this.update(cx, |this, cx| this.failed(Failure::NotStarted, cx));
             })
         });

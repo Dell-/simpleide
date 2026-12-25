@@ -18,6 +18,13 @@ The folders you had expanded are expanded again at a start, after an update and 
 
 ![Folders are expanded, the program is closed and started again, the same folders are expanded](tree-folders.gif)
 
+### A project remembers its tabs and folders
+*Since 0.5.80*
+
+The program lists the projects you opened. The tabs, the panels and the expanded folders are kept in the project, in its folder `.side`.
+
+![A file is opened, the program is closed and started with no folder, the project is chosen from the list and opens as it was](project-state.gif)
+
 ### Show the open file in the tree
 *Since 0.5.70, changed in 0.5.71, changed in 0.5.72*
 
@@ -158,6 +165,13 @@ A change Claude Code asks about opens beside the file as it is now. You accept i
 
 ![Claude Code proposes an edit, the tab shows both versions, the user edits the proposed text and accepts it](claude-changes.gif)
 
+### Open a folder with an agent
+*Since 0.5.82*
+
+Open with Agent in the menu of the file tree starts Claude Code, Codex or another agent in a terminal of that folder. It lists the installed ones.
+
+![The menu of a folder lists two installed agents; the chosen one starts in a new terminal of the folder](open-with-agent.gif)
+
 ### Agents see what you see
 *Since 0.5.45, changed in 0.5.52, changed in 0.5.57, changed in 0.5.72*
 
@@ -166,12 +180,13 @@ An AI agent connected through MCP reads what you selected and shows you files in
 ![The agent tools are switched on; an agent in the terminal names the selected function and opens the file that calls it](agent-files.gif)
 
 ### Agents have terminals of their own
-*Since 0.5.53, changed in 0.5.66, changed in 0.5.72*
+*Since 0.5.53, changed in 0.5.66, changed in 0.5.72, changed in 0.5.82*
 
 An agent runs its commands in tabs you can watch. In your own terminal it types only after you allow the exact text. A tab of
-its own is yours once you click into it, until you return it.
+its own is yours once you click into it, until you return it. Keep as Mine makes it yours for good; Give to Agent in a tab's menu lets
+agents work in a terminal of yours.
 
-![An agent runs a check in a tab marked with a robot, then asks to type a command in the user's terminal and is allowed; the user takes the agent's tab and returns it](agent-terminals.gif)
+![An agent runs a check in a tab marked with a robot, then asks to type a command in the user's terminal and is allowed; the user takes the agent's tab, returns it, then keeps it, and gives their own terminal to the agent](agent-terminals.gif)
 
 ### Move a panel
 *Since 0.5.4, changed in 0.5.52, changed in 0.5.57, changed in 0.5.72*

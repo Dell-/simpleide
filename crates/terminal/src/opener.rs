@@ -14,10 +14,13 @@ pub type Gone = Box<dyn Fn() -> bool + Send>;
 const ASK_AGAIN: Duration = Duration::from_millis(10);
 const IDLE_ASK_AGAIN: Duration = Duration::from_millis(100);
 
+type Start<R, A> = dyn Fn(R, &dyn Fn() -> bool) -> A + Send + Sync;
+type Queued<A> = Box<dyn FnOnce(&dyn Fn() -> bool) -> A + Send>;
+
 /// Starts requests one after another, in the order asked, on a thread that is not GPUI's pool: a start that stalls
 /// must not take that pool from file reads.
 pub struct Opener<R, A> {
-    start: Arc<dyn Fn(R) -> A + Send + Sync>,
+    start: Arc<Start<R, A>>,
     shared: Arc<Shared<A>>,
 }
 
@@ -37,7 +40,7 @@ struct Shared<A> {
 }
 
 struct State<A> {
-    queue: VecDeque<(u64, Box<dyn FnOnce() -> A + Send>)>,
+    queue: VecDeque<(u64, Queued<A>)>,
     /// A request is here while its ticket waits for it; an answer for a number that is not here is ended.
     waiting: HashMap<u64, Waiting<A>>,
     ending: Vec<Gone>,
@@ -53,9 +56,10 @@ struct Waiting<A> {
 }
 
 impl<R: Send + 'static, A: Send + 'static> Opener<R, A> {
-    /// `start` must not panic: the thread would end with every later ticket waiting.
+    /// `start` must not panic: the thread would end with every later ticket waiting. Its second argument says whether
+    /// the opener is still open: a start that waits without a limit asks it and gives up.
     pub fn new(
-        start: impl Fn(R) -> A + Send + Sync + 'static,
+        start: impl Fn(R, &dyn Fn() -> bool) -> A + Send + Sync + 'static,
         end: impl Fn(A) -> Gone + Send + Sync + 'static,
     ) -> Opener<R, A> {
         let state = State {
@@ -77,7 +81,7 @@ impl<R: Send + 'static, A: Send + 'static> Opener<R, A> {
         let number = state.asked;
         if !state.closed {
             let start = self.start.clone();
-            state.queue.push_back((number, Box::new(move || start(request))));
+            state.queue.push_back((number, Box::new(move |open| start(request, open))));
             state.waiting.insert(number, Waiting { answer: None, waker: None });
             if !state.threaded {
                 state.threaded = true;
@@ -137,7 +141,7 @@ impl<A> Shared<A> {
             };
             state.starting = true;
             drop(state);
-            let answer = start();
+            let answer = start(&|| !self.lock().closed);
             self.hand_back(number, answer);
             state = self.lock();
         }

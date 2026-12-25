@@ -51,6 +51,10 @@ impl WorkArea {
         found.into_iter().map(|(_, _, target)| target).collect()
     }
 
+    pub(crate) fn terminal_of(&self, item: ItemId) -> Option<TerminalTarget> {
+        self.tabs.get(&item)?.item.terminal()
+    }
+
     /// Brings the terminal's tab to the screen and leaves the focus; false when no tab has it.
     pub(crate) fn show_terminal(&mut self, target: &TerminalTarget, cx: &mut Context<Self>) -> bool {
         let has_it = |tab: &super::Tab| tab.item.terminal().as_ref() == Some(target);

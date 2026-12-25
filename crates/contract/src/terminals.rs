@@ -26,10 +26,10 @@ pub struct TerminalFacts {
     pub folder: PathBuf,
     pub shell_pid: Option<u32>,
     pub observation: Option<TerminalObservation>,
-    /// The program that asked for it, such as an agent, as it calls itself; none for a terminal the user opened, or
-    /// started again.
+    /// The program that asked for it, such as an agent, as it calls itself, or the user when they gave the
+    /// terminal to the agents; none for the user's own, also one they kept or started again.
     pub opened_by: Option<String>,
-    /// The user has taken it from the program that opened it.
+    /// The user has taken it from the agents for now.
     pub user_has_it: bool,
 }
 

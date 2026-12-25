@@ -5,6 +5,7 @@ use std::path::Path;
 use crate::notices::display_path;
 use crate::project_text::list_reason;
 use crate::recent::RecentError;
+use crate::side::SideError;
 use crate::{FolderError, Notice};
 
 /// `file` is the list file, `kept` the kept copy's file name.
@@ -29,6 +30,34 @@ pub fn cannot_save_list(file: &Path, error: &RecentError, home: Option<&Path>) -
     Notice {
         id: 0,
         title: format!("{prefix}{path}: {}.", list_reason(error)),
+        detail: format!("{before_folder}{folder}."),
+        path: Some(prefix.len()..prefix.len() + path.len()),
+        detail_path: Some(before_folder.len()..before_folder.len() + folder.len()),
+    }
+}
+
+/// A file of the project's `.side` that cannot be read.
+pub fn cannot_read_settings(file: &Path, reason: &str, home: Option<&Path>) -> Notice {
+    let path = display_path(file, home);
+    let prefix = "Cannot read the project settings ";
+    Notice {
+        id: 0,
+        title: format!("{prefix}{path}: {reason}."),
+        detail: "The project opens with the default layout. The file is left as it is until you change the layout.".into(),
+        path: Some(prefix.len()..prefix.len() + path.len()),
+        detail_path: None,
+    }
+}
+
+/// `project` is the open folder.
+pub fn cannot_save_layout(project: &Path, error: &SideError, home: Option<&Path>) -> Notice {
+    let path = display_path(error.path(), home);
+    let folder = display_path(project, home);
+    let prefix = "Cannot save the layout in ";
+    let before_folder = "The project works as usual, but its layout is not kept. Check that you can write to ";
+    Notice {
+        id: 0,
+        title: format!("{prefix}{path}: {}.", error.reason()),
         detail: format!("{before_folder}{folder}."),
         path: Some(prefix.len()..prefix.len() + path.len()),
         detail_path: Some(before_folder.len()..before_folder.len() + folder.len()),

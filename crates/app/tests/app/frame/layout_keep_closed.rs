@@ -3,7 +3,6 @@
 
 use super::layout_keep::{ALL, two_files};
 use super::*;
-use crate::scratch_env::scratch;
 use contract::Opening;
 
 // Breaks (bug): `restore_layout` takes the restored terminal's id from the ids it made at once, not from the
@@ -12,9 +11,8 @@ use contract::Opening;
 // because the kept file `b.txt` is gone.
 #[gpui_kit::test]
 fn a_restored_terminal_closed_during_the_wait_for_the_files_does_not_come_back_or_crash(cx: &mut TestAppContext) {
-    scratch();
     let (_guard, folder) = two_files();
-    let first = open_list(cx, ALL, Some(&folder));
+    let first = open_keeping(cx, ALL, Some(&folder));
     first.wait_for_files("listing", cx, |a, cx| a.tree_names(cx).len() == 2);
     first.open_file(folder.join("a.txt").to_str().unwrap(), Opening::Keep, cx);
     first.open_file(folder.join("b.txt").to_str().unwrap(), Opening::Keep, cx);
@@ -22,7 +20,7 @@ fn a_restored_terminal_closed_during_the_wait_for_the_files_does_not_come_back_o
     first.frame(cx);
     std::fs::remove_file(folder.join("b.txt")).unwrap();
 
-    let second = open_list(cx, ALL, Some(&folder));
+    let second = open_keeping(cx, ALL, Some(&folder));
     assert!(second.all_tabs(cx).contains(&"sh 1".to_string()), "the restored terminal is there at once");
     second.close_tab("sh 1", cx);
     second.pass_time(7, cx);

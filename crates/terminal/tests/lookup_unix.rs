@@ -302,3 +302,27 @@ fn lookup_a_session_and_the_look_up_start_the_same_shell_with_the_same_variables
     assert_eq!(start.shell, "/bin/sh");
     assert_eq!(start.env, expected);
 }
+
+// Breaks (bug): a program that is not installed is offered, one outside `PATH` is not, or its path is split by the shell.
+#[test]
+fn a_command_is_the_name_on_the_path_else_the_path_in_a_usual_folder() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (home, bin) = (scratch.path().join("the home"), scratch.path().join("bin"));
+    let (local, node) = (home.join(".local/bin"), home.join(".nvm/versions/node/v22.0.0/bin"));
+    for folder in [&bin, &local, &node, &bin.join("side-folder")] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    let programs = [(bin.join("side-one"), 0o755), (local.join("side-one"), 0o755), (node.join("side-two"), 0o755), (bin.join("side-text"), 0o644)];
+    for (program, mode) in &programs {
+        fs::write(program, "").unwrap();
+        fs::set_permissions(program, fs::Permissions::from_mode(*mode)).unwrap();
+    }
+    let var = |name: &str| match name {
+        "PATH" => Some(bin.clone().into_os_string()),
+        "HOME" => Some(home.clone().into_os_string()),
+        _ => None,
+    };
+    let found = terminal::lookup::commands(&["side-one", "side-two", "side-text", "side-folder", "side-none"], var);
+    let two = format!("'{}'", node.join("side-two").display());
+    assert_eq!(found, [Some("side-one".to_string()), Some(two), None, None, None]);
+}

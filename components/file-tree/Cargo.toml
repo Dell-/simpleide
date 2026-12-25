@@ -17,6 +17,7 @@ editor = { path = "../../crates/editor" }
 editor-points = { path = "../editor/points" }
 file-tree-points = { path = "points" }
 file_tree.workspace = true
+terminal = { path = "../../crates/terminal" }
 theme.workspace = true
 gpui-kit.workspace = true
 log.workspace = true

@@ -78,6 +78,7 @@ fn a_secondary_click_on_a_tab_opens_the_menu_at_the_pointer_and_does_not_select_
             ("Close to the Left", false, false),
             ("Close All", true, false),
             ("Rename…", true, false),
+            ("Give to Agent", true, false),
             ("Split Right", true, false),
             ("Split Down", true, false),
             ("Move Left", false, false),
@@ -87,8 +88,8 @@ fn a_secondary_click_on_a_tab_opens_the_menu_at_the_pointer_and_does_not_select_
         ],
         "nothing highlighted; the move rows are off with one panel"
     );
-    assert!(rows[6..8].iter().all(|r| r.1.is_empty()), "an enabled split row has no reason: {rows:?}");
-    assert!(rows[8..].iter().all(|r| !r.1.is_empty()), "a disabled move row says why: {rows:?}");
+    assert!(rows[6..9].iter().all(|r| r.1.is_empty()), "an enabled split row has no reason: {rows:?}");
+    assert!(rows[9..].iter().all(|r| !r.1.is_empty()), "a disabled move row says why: {rows:?}");
     assert_eq!(app.active_tab(cx).as_deref(), Some("sh 2"), "the tab under the pointer is not activated");
     let tab = app.rect(app.numbered("tab", "sh 1", cx), cx);
     let menu = app.rect("split-menu", cx);
@@ -461,4 +462,17 @@ fn a_terminal_tab_is_named_by_the_user(cx: &mut TestAppContext) {
     app.keys("backspace", cx);
     app.press_enter(cx);
     assert_eq!(app.tabs(cx), ["sh 1", "sh 2"]);
+}
+
+// Breaks (bug): a row's icon is not in the program, so the row has an empty place.
+#[test]
+fn the_menus_icons_are_in_the_program() {
+    use gpui_kit::AssetSource as _;
+    use gpui_kit::assets::IconName as Lucide;
+    let tab = [Lucide::Bot, Lucide::UserRound, Lucide::Columns2, Lucide::Rows2];
+    let moves = [Lucide::PanelLeft, Lucide::PanelRight, Lucide::PanelTop, Lucide::PanelBottom];
+    let tree = [Lucide::FilePlus, Lucide::FolderPlus, Lucide::Terminal];
+    for icon in tab.into_iter().chain(moves).chain(tree) {
+        assert!(::frame::test_support::AppAssets.load(&icon.path()).unwrap().is_some(), "{}", icon.path());
+    }
 }

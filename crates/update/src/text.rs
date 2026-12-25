@@ -176,6 +176,15 @@ pub fn install_by_hand(new: &str) -> String {
     )
 }
 
+/// What the user does where Homebrew installed the app. With the full name Homebrew looks for a new version when its
+/// last look is older than a few minutes, not a day.
+pub fn install_by_homebrew(new: &str) -> String {
+    format!(
+        "Homebrew installed this copy and updates it. Run brew upgrade dell-/tap/simple-ide in a terminal, then close \
+         simple-ide and start it again to run {new}. If Homebrew finds nothing new yet, try again later."
+    )
+}
+
 /// "{new} is installed; this window still runs {current}."
 pub fn restart_facts(new: &str, current: &str) -> String {
     format!("{new} is installed; this window still runs {current}.")

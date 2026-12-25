@@ -181,3 +181,55 @@ fn only_a_program_under_its_own_name_outside_cargos_folder_is_updated() {
     fs::remove_file(dir.path().join(".cargo-lock")).unwrap();
     assert!(Install::beside(&own).is_some());
 }
+
+/// Bug: the app replaces files that Homebrew installed, and the next `brew upgrade` meets files it does not know.
+#[test]
+fn a_program_that_homebrew_installed_is_left_to_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let keg = dir.path().join("Cellar/simple-ide/0.9.0/Simple IDE.app/Contents/MacOS");
+    let elsewhere = dir.path().join("Cellar/another/simple-ide");
+    for folder in [&keg, &elsewhere] {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join(format!("simple-ide{EXE_SUFFIX}")), "").unwrap();
+    }
+    let own = keg.join(format!("simple-ide{EXE_SUFFIX}"));
+    assert!(update::is_homebrew(&own));
+    assert!(Install::beside(&own).is_none());
+    assert!(!keg.join(".simple-ide").exists());
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("simple-ide");
+        std::os::unix::fs::symlink(&own, &link).unwrap();
+        assert!(update::is_homebrew(&link), "started by Homebrew's link");
+    }
+    assert!(!update::is_homebrew(&elsewhere.join(format!("simple-ide{EXE_SUFFIX}"))));
+}
+
+/// Bug: an agent's connection and an open window name the folder of a version that `brew upgrade` has removed.
+#[cfg(unix)]
+#[test]
+fn a_path_through_homebrew_outlives_the_version_it_was_taken_from() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().canonicalize().unwrap();
+    let rest = "Simple IDE.app/Contents/MacOS/simple-ide";
+    let install = |version: &str| {
+        let keg = prefix.join("Cellar/simple-ide").join(version);
+        fs::create_dir_all(keg.join(rest).parent().unwrap()).unwrap();
+        fs::write(keg.join(rest), version).unwrap();
+        let _ = fs::remove_file(prefix.join("opt/simple-ide"));
+        symlink(&keg, prefix.join("opt/simple-ide")).unwrap();
+        keg
+    };
+    fs::create_dir(prefix.join("opt")).unwrap();
+    let old = install("0.9.0");
+    let lasting = update::lasting_path(&old.join(rest));
+    assert_eq!(lasting, prefix.join("opt/simple-ide").join(rest));
+    install("0.9.1");
+    fs::remove_dir_all(old).unwrap();
+    assert_eq!(fs::read_to_string(&lasting).unwrap(), "0.9.1");
+
+    let elsewhere = prefix.join("simple-ide");
+    fs::write(&elsewhere, "").unwrap();
+    assert_eq!(update::lasting_path(&elsewhere), elsewhere);
+}

@@ -1,4 +1,4 @@
-//! A terminal that its host does not start says so within 2 s, once for one reason.
+//! A terminal that its host does not start says so, once for one reason.
 
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -9,7 +9,7 @@ use ::terminal::host::HELPER_NAME;
 use ::terminal::protocol::{Message, NotStartedReason, PROTOCOL, decode, encode};
 
 use super::hosted::User;
-use super::starting::{Gate, advance};
+use super::starting::{Gate, advance, close_takes};
 use super::*;
 use crate::frame::app_setup::window_only;
 use crate::warnings::warnings;
@@ -20,9 +20,8 @@ const STAND_IN: &str = "SIMPLE_IDE_STAND_IN_RUNTIME";
 /// What that host does with a `Spawn`.
 const ON_SPAWN: &str = "SIMPLE_IDE_STAND_IN_ON_SPAWN";
 const HOST_DETAIL: &str = "Try again. If it keeps failing, install simple-ide again.";
-const SILENT: &str = "Cannot start the terminal host: no answer after 2 s.";
 const NOT_STARTED: &str = "Cannot start a terminal: it did not start.";
-const KEPT: [&str; 3] = ["sh 1", "sh 2", "sh 3"];
+pub(super) const KEPT: [&str; 3] = ["sh 1", "sh 2", "sh 3"];
 
 pub(super) type Toast = (String, String, Vec<String>);
 
@@ -30,7 +29,7 @@ pub(super) fn host_toast(title: &str) -> Toast {
     (title.into(), HOST_DETAIL.into(), vec!["Try Again".into()])
 }
 
-fn not_started_toast() -> Toast {
+pub(super) fn not_started_toast() -> Toast {
     (NOT_STARTED.into(), "Try again in a moment.".into(), vec!["Try Again".into()])
 }
 
@@ -133,8 +132,12 @@ impl Broken {
     }
 
     pub(super) fn stand_in(&self, on_spawn: &str) {
+        self.stand_in_after("", on_spawn);
+    }
+
+    pub(super) fn stand_in_after(&self, first: &str, on_spawn: &str) {
         self.script_helper(&format!(
-            "exec env {STAND_IN}='{}' {ON_SPAWN}={on_spawn} '{}' --exact \
+            "{first}exec env {STAND_IN}='{}' {ON_SPAWN}={on_spawn} '{}' --exact \
              components::terminal::host_failures::a_stand_in_host",
             self.runtime().display(),
             std::env::current_exe().unwrap().display(),
@@ -148,7 +151,7 @@ impl Broken {
     pub(super) fn facts(&self) -> ExecutableLaunchFacts {
         let (run, state) = (self.user.root.join("run"), self.user.root.join("state"));
         let variables = [("XDG_RUNTIME_DIR", run.as_os_str()), ("XDG_STATE_HOME", state.as_os_str())];
-        ExecutableLaunchFacts::injected(&self.user.root.join("helpers"), &variables)
+        ExecutableLaunchFacts::injected(&self.user.root.join("helpers"), &variables).at_home(&self.user.root)
     }
 
     pub(super) fn init(&self, cx: &mut TestAppContext) {
@@ -158,6 +161,18 @@ impl Broken {
     pub(super) fn pids(&self) -> Vec<u32> {
         let pids = std::fs::read_to_string(self.user.root.join("pids")).unwrap_or_default();
         pids.lines().map(|pid| pid.parse().unwrap()).collect()
+    }
+
+    /// The pid of the `count`th helper, once it has recorded it.
+    fn helper_pid(&self, count: usize) -> u32 {
+        let started = Instant::now();
+        loop {
+            if let Some(pid) = self.pids().get(count - 1) {
+                return *pid;
+            }
+            assert!(started.elapsed() < Duration::from_secs(5), "no helper");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Waits for every helper, host and socket to go; the window lets go of a closed shell on the test clock.
@@ -186,7 +201,7 @@ impl Broken {
 
     /// A window on a kept layout of three terminals, made with a working host. From now on the helper is as `spoil`
     /// leaves it; the starts wait at the gate.
-    fn kept_tabs(&self, folder: &Path, spoil: impl FnOnce(), cx: &mut TestAppContext) -> (Gate, Fixture) {
+    pub(super) fn kept_tabs(&self, folder: &Path, spoil: impl FnOnce(), cx: &mut TestAppContext) -> (Gate, Fixture) {
         self.init(cx);
         let first = window_only(cx, Some(folder));
         first.click("new-terminal", cx);
@@ -206,7 +221,7 @@ impl Broken {
     }
 }
 
-fn starting(app: &Fixture, cx: &mut TestAppContext) -> usize {
+pub(super) fn starting(app: &Fixture, cx: &mut TestAppContext) -> usize {
     cx.update(|cx| terminal_component::test_support::starting(app.app.read(cx).parts(), cx))
 }
 
@@ -269,10 +284,10 @@ fn a_helper_that_ends_at_once_is_told_and_try_again_starts_a_host(cx: &mut TestA
 
 // Breaks (bug): a window frozen once per kept terminal; a notice each.
 #[gpui_kit::test]
-fn kept_tabs_share_one_wait_and_one_notice_for_a_helper_that_never_listens(cx: &mut TestAppContext) {
+fn kept_tabs_share_one_wait_and_one_notice_for_a_helper_that_ends_late(cx: &mut TestAppContext) {
     let broken = Broken::new();
     let (_guard, folder) = dir();
-    let (gate, app) = broken.kept_tabs(&folder, || broken.script_helper("exec sleep 60"), cx);
+    let (gate, app) = broken.kept_tabs(&folder, || broken.script_helper("sleep 3; exit 3"), cx);
     gate.release(usize::MAX);
     let mut next = KEPT.iter().cycle();
     let mut slowest = Duration::ZERO;
@@ -283,9 +298,11 @@ fn kept_tabs_share_one_wait_and_one_notice_for_a_helper_that_never_listens(cx: &
         assert_eq!(app.active_tab(cx).as_deref(), Some(*tab));
         slowest = slowest.max(clicked.elapsed());
     });
-    assert!(took < Duration::from_secs(3) && slowest < Duration::from_secs(1), "{took:?}, a click {slowest:?}");
+    assert!(took > Duration::from_secs(3) && took < Duration::from_secs(5), "{took:?}");
+    assert!(slowest < Duration::from_secs(1), "a click {slowest:?}");
     no_tab_has_a_shell(&app, &KEPT, cx);
-    assert_eq!(app.toasts(cx), [host_toast(SILENT)]);
+    let title = "Cannot start the terminal host: it ended at once (exit status: 3).";
+    assert_eq!(app.toasts(cx), [host_toast(title)]);
     assert_eq!(broken.pids().len(), 1);
     assert_eq!(broken.warned().len(), 1, "{:?}", broken.warned());
     broken.nothing_is_left(cx);
@@ -417,10 +434,10 @@ fn a_start_that_never_returns_holds_no_tab_past_its_own_deadline(cx: &mut TestAp
 fn a_link_that_fails_just_before_the_deadline_gives_the_one_reason(cx: &mut TestAppContext) {
     let broken = Broken::new();
     broken.init(cx);
-    broken.script_helper("exec sleep 60");
+    broken.stand_in("serve-one");
     let (_guard, folder) = dir();
     let app = window_only(cx, Some(&folder));
-    assert_eq!(app.toasts(cx), [host_toast(SILENT)]);
+    app.wait_for_text("ready", cx);
     let mut fastest = Duration::MAX;
     for run in 1..10 {
         // The link's time runs from the click, which lies between the two readings.
@@ -434,9 +451,12 @@ fn a_link_that_fails_just_before_the_deadline_gives_the_one_reason(cx: &mut Test
         }
         assert!(before.elapsed() >= Duration::from_millis(1850), "run {run}: {:?}", before.elapsed());
         fastest = fastest.min(started.elapsed());
-        assert_eq!(app.toasts(cx), [host_toast(SILENT)], "run {run}");
+        assert_eq!(app.toasts(cx), [not_started_toast()], "run {run}");
     }
     assert!(fastest < Duration::from_secs(2), "{fastest:?}");
+    app.select_tab("sh 1", cx);
+    app.close_tab("sh 1", cx);
+    app.wait_until("the close", cx, |app, cx| app.tabs(cx).len() == 9);
     broken.nothing_is_left(cx);
 }
 
@@ -446,29 +466,25 @@ fn the_log_names_why_a_silent_host_was_not_reached(cx: &mut TestAppContext) {
     let broken = Broken::new();
     broken.init(cx);
     broken.script_helper("exec sleep 60");
-    let (pids, runtime) = (broken.user.root.join("pids"), broken.runtime());
-    let bound = std::thread::spawn(move || {
-        let started = Instant::now();
-        let pid = loop {
-            let text = std::fs::read_to_string(&pids).unwrap_or_default();
-            if text.ends_with('\n') {
-                break text.trim().to_string();
-            }
-            assert!(started.elapsed() < Duration::from_secs(5), "no helper");
-            std::thread::sleep(Duration::from_millis(5));
-        };
-        // Bound, never listened on.
-        drop(UnixListener::bind(runtime.join(format!("terminal-host-{pid}-0"))).unwrap());
-    });
+    let gate = Gate::install(cx);
+    gate.release(usize::MAX);
     let (_guard, folder) = dir();
+
     let app = window_only(cx, Some(&folder));
-    bound.join().unwrap();
-    assert_eq!(app.toasts(cx), [host_toast(SILENT)]);
+    let pid = broken.helper_pid(1);
+    // Bound, never listened on.
+    drop(UnixListener::bind(broken.runtime().join(format!("terminal-host-{pid}-0"))).unwrap());
+    std::thread::sleep(Duration::from_millis(200));
+    close_takes(&app, cx);
+    drop(app);
     let warned = broken.warned();
     assert!(warned.len() == 1 && warned[0].contains("Connection refused"), "{warned:?}");
 
-    press(&app, "new-terminal", cx);
-    settle(&app, cx, |_| {});
+    let app = window_only(cx, Some(&folder));
+    broken.helper_pid(2);
+    std::thread::sleep(Duration::from_millis(200));
+    close_takes(&app, cx);
+    drop(app);
     let warned = broken.warned();
     assert!(warned.len() == 2 && warned[1].contains("no socket appeared"), "{warned:?}");
     broken.nothing_is_left(cx);

@@ -1,43 +1,74 @@
-//! The expanded folders of the open folder, kept in a file of the state folder and brought back from it.
+//! The expanded folders of the project, kept in the file `tree` of its `.side` and brought back from it.
 
 use std::io::{ErrorKind, Read as _};
 
 use file_tree::{KEPT_BYTES, read_kept, write_kept};
-use workbench::private_file::write_file;
+use workbench::side::{self, Document, SideError};
 
 use super::*;
 
+const TREE: &str = "tree";
+const HEADER: &str = "# simple-ide: the folders expanded in this project's tree";
+const KEYS: [&str; 1] = ["folder"];
+
 pub(super) struct Kept {
-    file: PathBuf,
+    project: PathBuf,
     /// What the file holds; none until it is read, and nothing is written before that.
     held: Option<String>,
     pending: Option<String>,
     writing: bool,
 }
 
-/// The folders `file` names and the text it holds; no folders for one that is absent or not ours. None for a file that
-/// cannot be read: it is not written over.
-fn read(file: &Path) -> Option<(Vec<PathBuf>, String)> {
+/// The kept folders and their text. None for a file that cannot be read: it is not written over.
+fn read(project: &Path, older: Option<&Path>) -> Option<(Vec<PathBuf>, String)> {
+    let text = match side::read(project, TREE) {
+        Ok(Some(document)) => {
+            let folders = document.pairs().into_iter().filter(|(key, _)| KEYS.contains(&key.as_str()));
+            folders.fold(write_kept(&[]).into_bytes(), |mut text, (_, folder)| {
+                text.extend(folder);
+                text.push(b'\n');
+                text
+            })
+        }
+        Ok(None) => older.map(read_older).unwrap_or_default(),
+        Err(error) => {
+            log::warn!("cannot read the kept tree {}: {}", error.path().display(), error.reason());
+            match error {
+                SideError::Read { .. } => return None,
+                _ => Vec::new(),
+            }
+        }
+    };
+    Some(match read_kept(&text) {
+        Some(folders) => (folders, String::from_utf8(text).unwrap_or_default()),
+        None => (Vec::new(), write_kept(&[])),
+    })
+}
+
+/// What an older build kept in `file`; nothing when it cannot be read.
+fn read_older(file: &Path) -> Vec<u8> {
     let mut bytes = Vec::new();
     let read = std::fs::File::open(file).and_then(|file| file.take(KEPT_BYTES as u64 + 1).read_to_end(&mut bytes));
     match read {
         Err(error) if error.kind() != ErrorKind::NotFound => {
             log::warn!("cannot read the kept tree {}: {error}", file.display());
-            return None;
+            Vec::new()
         }
-        _ => {}
+        _ => bytes,
     }
-    Some(match read_kept(&bytes) {
-        Some(folders) => (folders, String::from_utf8(bytes).unwrap_or_default()),
-        None => (Vec::new(), write_kept(&[])),
-    })
+}
+
+fn document(text: &str) -> Document {
+    let folders = text.lines().skip(1).map(|line| (KEYS[0].to_string(), line.as_bytes().to_vec()));
+    Document::new(HEADER, &KEYS, folders.collect())
 }
 
 impl TreeView {
-    /// Expands the folders `file` names, and keeps in it those the user sees expanded from now on.
-    pub(crate) fn keep_folders_in(&mut self, file: PathBuf, cx: &mut Context<Self>) {
-        self.kept = Some(Kept { file: file.clone(), held: None, pending: None, writing: false });
-        let read = cx.background_spawn(async move { read(&file) });
+    /// Expands the folders kept in `project`, or in the file `older` while it has none, and keeps those the user sees
+    /// expanded from now on.
+    pub(crate) fn keep_folders_of(&mut self, project: PathBuf, older: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.kept = Some(Kept { project: project.clone(), held: None, pending: None, writing: false });
+        let read = cx.background_spawn(async move { read(&project, older.as_deref()) });
         cx.spawn(async move |this, cx| {
             let found = read.await;
             let _ = this.update(cx, |this, cx| {
@@ -87,10 +118,10 @@ impl TreeView {
         }
         let Some(text) = kept.pending.take() else { return };
         kept.writing = true;
-        let file = kept.file.clone();
+        let project = kept.project.clone();
         let write = cx.background_spawn(async move {
-            if let Err(error) = write_file(&file, &text) {
-                log::warn!("cannot keep the tree in {}: {error}", file.display());
+            if let Err(error) = side::write(&project, TREE, &document(&text), None) {
+                log::warn!("cannot keep the tree in {}: {}", error.path().display(), error.reason());
             }
         });
         cx.spawn(async move |this, cx| {

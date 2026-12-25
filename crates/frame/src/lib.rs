@@ -69,6 +69,8 @@ pub mod test_support {
 use std::rc::Rc;
 use std::sync::Arc;
 
+use workbench::places::Places;
+
 /// The theme and the key bindings.
 fn init(cx: &mut App, launch: Option<Launch>) {
     theme::init(cx);
@@ -96,7 +98,13 @@ fn start_bounds(request: Option<&update::RestartRequest>, cx: &App) -> WindowBou
 /// The only reader of the real environment for the per-user places. The list is read here, before the window
 /// opens, only when the window starts without a folder; a restart file means the app opens the folder.
 fn projects_setup(restarted: bool, read_list: bool) -> recent::ProjectsSetup {
-    let places = workbench::places::Places::from_env(&|name| std::env::var_os(name));
+    let env = |name: &str| std::env::var_os(name);
+    let places = Places::prepare_app_home(&env).inspect_err(|error| log::warn!("{error}")).ok().map(|home| Places::at(&home));
+    if let (Some(places), Some(old)) = (&places, Places::from_env(&env))
+        && let Err(error) = workbench::recent::adopt(places, &old)
+    {
+        log::warn!("cannot take over the older list of projects: {error}");
+    }
     let list_read_in_run = places
         .as_ref()
         .filter(|_| read_list)
@@ -115,7 +123,7 @@ pub fn run(
     // A file goes to the window that has its project open; a second window of the project would not help the user.
     if let Some(arg) = &folder_arg
         && std::path::Path::new(arg).is_file()
-        && let Ok(home) = workbench::places::Places::prepare_app_home(&|name| std::env::var_os(name))
+        && let Ok(home) = Places::prepare_app_home(&|name| std::env::var_os(name))
         && window::hand_over(&home, arg)
     {
         return;
@@ -126,7 +134,7 @@ pub fn run(
         update::RestartRequest::read(file).inspect_err(|error| log::warn!("{}: {error}", file.display())).ok()
     });
     let projects = projects_setup(restart_file.is_some(), folder_arg.is_none());
-    let own_exe = std::env::current_exe().ok();
+    let own_exe = std::env::current_exe().ok().map(|own_exe| update::lasting_path(&own_exe));
     let prepare_start = std::time::Instant::now();
     let launch = Launch::prepare(components, &choices, Arc::new(ExecutableLaunchFacts::capture(own_exe.as_deref())))
         .expect("the composition list passes its check");

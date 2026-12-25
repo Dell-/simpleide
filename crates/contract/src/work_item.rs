@@ -2,9 +2,9 @@
 
 use std::path::Path;
 
-use gpui_kit::{AnyView, App, FocusHandle, Task};
+use gpui_kit::{AnyView, App, FocusHandle, Task, Window};
 
-use crate::{ActionState, Notice, Saved, TabLook, TerminalTarget, Unsaved, points};
+use crate::{ActionState, Lucide, Notice, Saved, TabLook, TerminalTarget, Unsaved, points};
 
 /// An item of the work area (AR-8): the frame hosts any kind only through this. An item never
 /// knows its panel or where it is placed.
@@ -28,6 +28,12 @@ pub trait WorkItem {
     }
     /// The name the user gave the tab, one line without spaces round it; empty: the item's own one again.
     fn rename(&mut self, _name: &str) {}
+    /// The words and the icon of the item's own row in its tab's menu, read at every draw of it; none: no row.
+    fn tab_act(&self, _cx: &App) -> Option<(&'static str, Lucide)> {
+        None
+    }
+    /// The user chose that row. The focus is back where it was before the menu.
+    fn use_tab_act(&mut self, _window: &mut Window, _cx: &mut App) {}
     /// The label the window's layout keeps, under which a restored tab comes back (`RestoreItem`). An item whose tab
     /// shows a passing name answers the lasting one.
     fn kept_label(&self, cx: &App) -> String {

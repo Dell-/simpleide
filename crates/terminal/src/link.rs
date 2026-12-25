@@ -21,7 +21,7 @@ use crate::protocol::{MAX_SIDE, Message, NotStartedReason, Part, encode, read_me
 use crate::session::StartError;
 use crate::values::{Running, Size};
 
-/// One bound for a start: the helper, its `Hello`, a `Spawn` and the data connection of one `open`.
+/// One bound for a shell's `Spawn` and data connection, once the host is there.
 pub const OPEN_LIMIT: Duration = Duration::from_secs(2);
 
 /// How long a question about a shell waits; it is asked off the UI thread.
@@ -53,7 +53,7 @@ pub enum StartFault {
     System(String),
     /// The helper ended before its host was listening.
     Ended { status: String },
-    /// No host answered by the deadline; `connect` is the last failed connection's error.
+    /// No host answered before the caller stopped waiting; `connect` is the last failed connection's error.
     Silent { connect: Option<String> },
 }
 
@@ -62,7 +62,7 @@ impl fmt::Display for StartFault {
         match self {
             StartFault::System(reason) => f.write_str(reason),
             StartFault::Ended { status } => write!(f, "the helper ended with {status} before its host listened"),
-            StartFault::Silent { .. } => f.write_str("its host did not answer in time"),
+            StartFault::Silent { .. } => f.write_str("its host had not answered when the wait for it ended"),
         }
     }
 }

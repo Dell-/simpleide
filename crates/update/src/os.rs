@@ -27,6 +27,17 @@ pub fn program_file(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)
 }
 
+/// A command for a program whose window nobody wants to see: this one has no console on Windows, which would open one for
+/// each console program it starts.
+pub fn background(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[cfg_attr(not(windows), expect(unused_mut))]
+    let mut command = Command::new(program);
+    // CREATE_NO_WINDOW
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+    command
+}
+
 /// The system's `tar`. On Windows by its path: another one earlier on PATH takes the `C:` of a path for a host.
 pub fn tar() -> PathBuf {
     #[cfg(windows)]

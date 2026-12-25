@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod agents;
 mod file_icon;
 mod file_ops;
 mod folder_menu;

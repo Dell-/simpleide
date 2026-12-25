@@ -52,7 +52,7 @@ fn no_room() -> TerminalError {
     TerminalError::Refused("Too much waits to be typed into this terminal already.".into())
 }
 
-/// The tab, unless the user has the terminal of an agent: then its badge says that it is asked for.
+/// The tab, unless the user has a terminal of the agents: then its badge says that it is asked for.
 fn tab_for_agent(
     target: &TerminalTarget,
     parts: &WindowParts,
@@ -88,7 +88,7 @@ fn tab_for_input(
 }
 
 /// Whether what the user types goes there; none when the window is busy with an event and cannot be asked.
-fn has_keys(tab: &Entity<TerminalTab>, cx: &mut App) -> Option<bool> {
+pub(crate) fn has_keys(tab: &Entity<TerminalTab>, cx: &mut App) -> Option<bool> {
     let focus = tab.focus_handle(cx);
     let Some(active) = cx.active_window() else { return Some(false) };
     active.update(cx, |_, window, _| focus.is_focused(window)).ok()
@@ -116,12 +116,9 @@ fn open(
     let title = window.take_name(&[], cx);
     let place = Rc::new(Cell::new(None));
     let ended = ItemEnded::new({
-        let (place, placement, window) = (place.clone(), placement.clone(), Rc::downgrade(&window));
+        let (place, placement) = (place.clone(), placement.clone());
         move |cx| {
-            let Some((key, row)) = place.get() else { return };
-            // The program chooses when its shell ends: the next keys of the user must not go to another terminal then.
-            let tab = window.upgrade().and_then(|window| window.programs_tab(row));
-            if !tab.is_some_and(|tab| has_keys(&tab, cx).unwrap_or(true)) {
+            if let Some(key) = place.get() {
                 placement.close(key, cx);
             }
         }
@@ -141,7 +138,7 @@ fn open(
     });
     match placed {
         Ok((key, grant, receipt)) => {
-            place.set(Some((key, row)));
+            place.set(Some(key));
             tab.update(cx, |tab, _| tab.type_first(line, grant));
             Ok((receipt.target().clone(), receipt))
         }

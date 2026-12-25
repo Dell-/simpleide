@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::{CONTROL_WRITE_LIMIT, HostLink, LinkError, Shared, Slot, StartFault, remove_socket_of_gone_host};
-use crate::deadline::Until;
+use crate::deadline::{ASK_EVERY, Until, While};
 use crate::host::{remove_dead_socket, socket_prefix};
 use crate::os::{RuntimeFault, Stream, check_runtime, is_own_socket, own_uid, peer, spawn_detached};
 use crate::protocol::{Message, PROTOCOL, Role, SessionInfo, read_message, write_message};
@@ -31,10 +31,18 @@ pub(super) fn reach(socket: &Path, host_pid: u32) -> io::Result<Option<Stream>> 
     Ok(expected.then_some(stream))
 }
 
-fn greet(socket: &Path, host_pid: u32, role: Role, deadline: Instant) -> Result<(Stream, u64), LinkError> {
-    let mut stream = reach(socket, host_pid).map_err(io_error)?.ok_or(LinkError::Peer)?;
+fn reach_host(socket: &Path, host_pid: u32) -> Result<Stream, LinkError> {
+    reach(socket, host_pid).map_err(io_error)?.ok_or(LinkError::Peer)
+}
+
+/// Says `Hello` and takes the host's answer as `hello` reads it.
+fn greet(
+    mut stream: Stream,
+    role: Role,
+    hello: impl FnOnce(&Stream) -> Option<Message>,
+) -> Result<(Stream, u64), LinkError> {
     write_message(&mut stream, &Message::Hello { protocol: PROTOCOL, role }).map_err(io_error)?;
-    match read_message(&mut Until { stream: &stream, deadline }) {
+    match hello(&stream) {
         Some(Message::HostHello { protocol: PROTOCOL, connection }) => Ok((stream, connection)),
         Some(Message::HostHello { protocol, .. }) => Err(LinkError::Refused { host_protocol: protocol }),
         _ => Err(silent()),
@@ -51,32 +59,47 @@ fn find_socket(runtime: &Path, pid: u32) -> Option<PathBuf> {
         .map(|e| e.path())
 }
 
-/// Connects to the host `child` runs once it listens; gives up when `child` ends or at `deadline`.
-fn wait_for_host(child: &mut Child, runtime: &Path, deadline: Instant) -> Result<HostLink, LinkError> {
+/// Connects to the host `child` runs once it listens; gives up when `child` ends, when nothing can cure the fault, or
+/// when `goes_on` says no.
+fn wait_for_host(child: &mut Child, runtime: &Path, goes_on: &dyn Fn() -> bool) -> Result<HostLink, LinkError> {
     let system = |error: io::Error| LinkError::Start(StartFault::System(error.to_string()));
+    let waiting_since = Instant::now();
     let mut connect_error = None;
     loop {
         if let Some(status) = child.try_wait().map_err(system)? {
             return Err(LinkError::Start(StartFault::Ended { status: status.to_string() }));
         }
         if let Some(socket) = find_socket(runtime, child.id()) {
-            match HostLink::connect(&socket, child.id(), deadline) {
-                Ok(link) => return Ok(link),
-                Err(final_answer @ (LinkError::Refused { .. } | LinkError::Peer)) => return Err(final_answer),
-                // Not listening or not answering yet; only the deadline ends this.
-                Err(error) => connect_error = Some(error.to_string()),
+            match reach(&socket, child.id()) {
+                Ok(Some(stream)) => {
+                    // One greeting is waited on: the first makes the host's owner, and dropping it ends the host.
+                    let hello = |stream: &Stream| read_message(&mut While { stream, goes_on });
+                    match HostLink::greeted(&socket, child.id(), stream, hello) {
+                        Ok(link) => return Ok(link),
+                        Err(refused @ LinkError::Refused { .. }) => return Err(refused),
+                        // The helper is ending, and its own end names the fault; or the wait was given up.
+                        Err(error) => connect_error = Some(error.to_string()),
+                    }
+                }
+                Ok(None) => return Err(LinkError::Peer),
+                // Bound, not listening yet.
+                Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => {
+                    connect_error = Some(io_error(error).to_string());
+                }
+                Err(error) => return Err(system(error)),
             }
         }
-        if Instant::now() >= deadline {
+        if !goes_on() {
             return Err(LinkError::Start(StartFault::Silent { connect: connect_error }));
         }
-        std::thread::sleep(START_POLL);
+        // Rarer the longer it takes: a wait with no end must not look hundreds of times a second.
+        std::thread::sleep((waiting_since.elapsed() / 10).clamp(START_POLL, ASK_EVERY));
     }
 }
 
 impl HostLink {
     /// Starts `helper` detached (its own session, standard input, output and error to null), waits until its
-    /// host listens in `runtime`, and attaches to it, by `deadline`. The helper
+    /// host listens in `runtime`, and attaches to it, for as long as `goes_on` says. The helper
     /// is called as `helper --runtime <runtime>` and runs the host there, so its socket is
     /// `terminal-host-<helper pid>-<n>`.
     ///
@@ -85,7 +108,7 @@ impl HostLink {
         helper: &Path,
         runtime: &Path,
         env: &[(String, String)],
-        deadline: Instant,
+        goes_on: &dyn Fn() -> bool,
     ) -> Result<HostLink, LinkError> {
         // The helper's standard error is closed: only here can the folder's fault be named.
         check_runtime(runtime).map_err(|fault| {
@@ -97,7 +120,7 @@ impl HostLink {
         })?;
         let mut child = spawn_detached(helper, runtime, env)
             .map_err(|error| LinkError::Start(StartFault::System(error.to_string())))?;
-        let link = wait_for_host(&mut child, runtime, deadline);
+        let link = wait_for_host(&mut child, runtime, goes_on);
         if link.is_err() {
             // The helper is ours: nothing is left running or lying behind a failed start.
             let _ = child.kill();
@@ -115,7 +138,18 @@ impl HostLink {
     /// Connects to the socket of the host that is the process `host_pid` and says `Hello` (role `Open`); a host of
     /// another protocol is `Refused`.
     pub fn connect(socket: &Path, host_pid: u32, deadline: Instant) -> Result<HostLink, LinkError> {
-        let (stream, connection) = greet(socket, host_pid, Role::Open, deadline)?;
+        let stream = reach_host(socket, host_pid)?;
+        HostLink::greeted(socket, host_pid, stream, |stream| read_message(&mut Until { stream, deadline }))
+    }
+
+    /// The link over `stream`, just reached, once the host has answered its `Hello` (role `Open`).
+    fn greeted(
+        socket: &Path,
+        host_pid: u32,
+        stream: Stream,
+        hello: impl FnOnce(&Stream) -> Option<Message>,
+    ) -> Result<HostLink, LinkError> {
+        let (stream, connection) = greet(stream, Role::Open, hello)?;
         let reader = stream.try_clone().map_err(io_error)?;
         HostLink::new(socket.into(), host_pid, stream, reader, connection, &[])
     }
@@ -145,7 +179,9 @@ impl HostLink {
         if !numbered || !is_own_socket(&socket) {
             return Err(LinkError::Io(format!("{socket_name} is not the socket of a terminal host")));
         }
-        let (mut stream, connection) = greet(&socket, host_pid, Role::Attach, deadline)?;
+        let stream = reach_host(&socket, host_pid)?;
+        let hello = |stream: &Stream| read_message(&mut Until { stream, deadline });
+        let (mut stream, connection) = greet(stream, Role::Attach, hello)?;
         write_message(&mut stream, &Message::AskSessions).map_err(io_error)?;
         let Some(Message::Sessions(_)) = read_message(&mut Until { stream: &stream, deadline }) else {
             return Err(silent());

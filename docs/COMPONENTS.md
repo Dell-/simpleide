@@ -54,7 +54,7 @@ an existing component must react to.
   `open(folder, &WindowParts, Ports, ItemEnded, &mut App)` returns a `Box<dyn contract::WorkItem>`, or a `Notice` that
   says why it could not start; `NewItem::Hint { with_side_view, without }` makes the icon only focus the side view and show that
   phrase (the Editor). `WorkItem` is the only way the frame
-  hosts an item: `title`, `view`, `focus_handle` and the optional `can_rename`, `rename`, `close`, `act`, `busy_probe`, `tab`, `unsaved`,
+  hosts an item: `title`, `view`, `focus_handle` and the optional `can_rename`, `rename`, `tab_act`, `use_tab_act`, `close`, `act`, `busy_probe`, `tab`, `unsaved`,
   `save`, `saves_itself`, `keep`, `is_kept`, `give_up`, `action_state`, `loading` (AR-8: an item never knows its panel or where it is placed). The
   nine last ones have defaults (`tab` is the title with no mark, `unsaved` is `None`, `save` is `Done` at once, `saves_itself` is false, nothing is kept, the
   action is enabled, `loading` is false; `tab` answers a `TabLook`, `unsaved` an `Unsaved`). Draw rule: a change the item makes to what `tab`, `unsaved` or `action_state`
@@ -315,3 +315,5 @@ Its second contribution is one `file_tree_points::FolderMenu` entry (section 5):
 - **Version 6, added**: `WorkItem::terminal`, with a default, and `Ports.terminals.by_use`; nothing to change. An item that shows a
   terminal of the service names its target.
 - **Version 6, added**: the point `SideHeaderElement` (section 5); nothing to change.
+- **Version 6, added**: `WorkItem::tab_act` and `use_tab_act`, with defaults; nothing to change. An item that has one act of its
+  own for its tab gives its words and icon, and the tab's menu has a row for it after Rename….

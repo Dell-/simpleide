@@ -51,6 +51,27 @@ pub enum SideError {
     Write { path: PathBuf, kind: io::ErrorKind },
 }
 
+impl SideError {
+    pub fn path(&self) -> &Path {
+        match self {
+            SideError::Read { path, .. }
+            | SideError::Format { path, .. }
+            | SideError::Newer { path, .. }
+            | SideError::Write { path, .. } => path,
+        }
+    }
+
+    /// Why, as a notice says it.
+    pub fn reason(&self) -> String {
+        match self {
+            SideError::Format { line: 0, reason, .. } => reason.clone(),
+            SideError::Format { line, .. } => format!("line {line} is not valid"),
+            SideError::Newer { .. } => "made by a newer version".into(),
+            SideError::Read { kind, .. } | SideError::Write { kind, .. } => kind.to_string().to_lowercase(),
+        }
+    }
+}
+
 impl Document {
     /// `header_comment` is the whole `#` line; `owned_keys` are the keys the caller owns; `pairs` the caller's pairs
     /// in order. The store adds `format = 1`.
@@ -126,6 +147,11 @@ fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
     fs::read(path)
+}
+
+/// Where a concern of `project` is kept.
+pub fn file(project: &Path, concern: &'static str) -> PathBuf {
+    concern_file(project, concern)
 }
 
 /// `Ok(None)`: no file. Debug-asserts that `concern` names no path outside `.side`.

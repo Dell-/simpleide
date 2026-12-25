@@ -169,7 +169,7 @@ fn what_a_shell_is_given_and_prints_is_written_down_nowhere(cx: &mut TestAppCont
     // The search itself: a word put into each place is found there.
     let planted = random_word();
     log::trace!("{planted}");
-    std::fs::write(broken.user.root.join("state").join("planted"), &planted).unwrap();
+    std::fs::write(broken.user.root.join("planted"), &planted).unwrap();
     app.change_shell(&format!("/nonexistent/{planted}"), cx);
     app.click("new-terminal", cx);
     app.wait_for_shells(cx);

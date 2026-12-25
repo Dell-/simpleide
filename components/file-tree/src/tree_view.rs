@@ -1,6 +1,7 @@
 //! The file tree: our own virtualised list of 34 px rows over `file_tree::FileTree`.
 
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use contract::{FileRequest, Opening, Ports, WindowParts};
@@ -28,6 +29,8 @@ use menu::OpenMenu;
 use row::ROW_HEIGHT;
 use theme::menu::Opening as MenuOpening;
 
+use crate::agents::Agent;
+
 /// The slider's lane: no row, fill or icon enters it; the slider is 10 px at its right end.
 const LANE: f32 = 14.;
 const SLIDER: f32 = 10.;
@@ -53,6 +56,8 @@ pub struct TreeView {
     /// `ports.folder_gone` tells the frame the open folder is gone; `ports.contributions` hold the folder menu.
     ports: Ports,
     menu: Option<OpenMenu>,
+    /// The agents installed when it was last looked, for the next menu.
+    agents: Rc<[Agent]>,
     creating: Option<create::Creating>,
     conflicts: Option<create::Conflicts>,
     /// Rows chosen with Ctrl / Shift (paths relative to the open folder) and where a Shift range starts.
@@ -108,6 +113,7 @@ impl TreeView {
             open_marks: Default::default(),
             ports,
             menu: None,
+            agents: Rc::default(),
             creating: None,
             conflicts: None,
             marked: Vec::new(),
@@ -132,6 +138,7 @@ impl TreeView {
         cx.observe(&this.ports.open_files, |this, _, cx| this.follow_open_files(cx)).detach();
         this.follow_open_files(cx);
         this.sync_watch();
+        this.look_for_agents(cx);
         let (counted, counts) = unbounded();
         this.load(request, Some(counted), cx);
         cx.spawn(async move |this, cx| {

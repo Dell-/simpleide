@@ -11,15 +11,14 @@ const SIDE_BY_SIDE: usize = 60;
 const WITH_LEVELS: usize = 5;
 
 fn window(cx: &mut TestAppContext, state: &Path, folder: &Path) -> Fixture {
-    let variables = [("XDG_STATE_HOME", state.as_os_str())];
+    let variables = [("HOME", state.as_os_str())];
     let size = size(px(1280.), px(800.));
     let setup = ProjectsSetup::none();
     open_launched(cx, size, TREE, &Choices::all_on(), &variables, "/bin/sh", setup, Some(folder))
 }
 
-fn kept_file(state: &Path) -> Option<PathBuf> {
-    let mut found = std::fs::read_dir(state.join("simple-ide/trees")).into_iter().flatten();
-    found.next().map(|entry| entry.unwrap().path())
+fn kept_file(folder: &Path) -> PathBuf {
+    folder.join(".side/tree")
 }
 
 fn stamp(file: &Path) -> (u64, i64, i64) {
@@ -44,7 +43,8 @@ fn project(folder: &Path) -> (Vec<String>, usize) {
         }
     }
     folders.sort_by_key(|path| (path.matches('/').count(), path.clone()));
-    (folders, rows)
+    // The folder the tree is kept in has a row too.
+    (folders, rows + 1)
 }
 
 /// The header of the kept file is the tree's own, so one folder is expanded by hand and the rest written under it.
@@ -53,13 +53,14 @@ fn keep(cx: &mut TestAppContext, state: &Path, folder: &Path, folders: &[String]
     app.wait_for_files("listing", cx, |a, cx| a.tree_names(cx).len() == SIDE_BY_SIDE);
     app.tree_row(0, cx);
     app.wait_for_files("kept", cx, |_, _| {
-        kept_file(state).is_some_and(|file| std::fs::read_to_string(file).unwrap().contains("d00"))
+        std::fs::read_to_string(kept_file(folder)).is_ok_and(|text| text.contains("d00"))
     });
     cx.update_window(app.window.into(), |_, window, _| window.remove_window()).unwrap();
     cx.run_until_parked();
-    let file = kept_file(state).unwrap();
-    let header = std::fs::read_to_string(&file).unwrap().lines().next().unwrap().to_string();
-    let text = format!("{header}\n{}\n", folders.join("\n"));
+    let file = kept_file(folder);
+    let header: Vec<String> = std::fs::read_to_string(&file).unwrap().lines().take(2).map(str::to_string).collect();
+    let lines: String = folders.iter().map(|folder| format!("folder = {folder}\n")).collect();
+    let text = format!("{}\n{lines}", header.join("\n"));
     std::fs::write(&file, &text).unwrap();
     (file, text)
 }

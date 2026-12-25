@@ -483,6 +483,71 @@ fn an_agents_terminal_the_user_works_in(cx: &mut TestAppContext) {
     assert_eq!(app.tabs(cx), ["sh 1", "sh 2"]);
 }
 
+/// The terminal's own row in the menu of its tab.
+fn use_menu_row(tab: &str, row: &'static str, app: &Fixture, cx: &mut TestAppContext) {
+    let panel = app.panel_numbers(cx)[0];
+    app.right_click_in(panel, app.numbered("tab", tab, cx), cx);
+    cx.update_window(app.window.into(), |_, window, cx| window.within("split-menu").click(row, cx)).unwrap();
+    app.frame(cx);
+}
+
+// Breaks (bug): a terminal the user kept is still typed in, read or closed without a question, by a new call or by one that
+// waited; or it keeps the look of an agent's terminal, or its keys go nowhere.
+#[gpui_kit::test]
+fn the_user_keeps_an_agents_terminal(cx: &mut TestAppContext) {
+    let (_guards, folder, app, mut agent) = opened(cx);
+    let id = call(&mut agent, "open_terminal", json!({}), &app, cx).unwrap()["id"].clone();
+    let type_line = |line: &str| json!({ "id": id, "text": line });
+    app.select_tab("sh 2", cx);
+    app.frame(cx);
+    sent(&mut agent, "send_terminal_input", type_line("touch waited"));
+    wait_for_asked(&app, cx);
+    pass(Duration::from_secs(1), &app, cx);
+    app.click("terminal-keep", cx);
+    assert!(waited(&agent, &app, cx).contains("keeps this terminal"));
+    app.frame(cx);
+    assert!(!app.shows("terminal-badge", cx));
+    assert_eq!(robot(&app, cx), (None, String::new()));
+    let rows = call(&mut agent, "list_terminals", json!({}), &app, cx).unwrap();
+    assert_eq!((&rows["terminals"][1]["id"], &rows["terminals"][1]["opened_by"]), (&id, &Value::Null));
+    app.run("touch mine", cx);
+    app.wait_until("the user's command", cx, |_, _| folder.join("mine").exists());
+    let (title, _) = asked(&mut agent, "close_terminal", json!({ "id": id }), &app, cx);
+    assert!(title.contains("close"), "{title}");
+    assert_eq!(app.tabs(cx), ["sh 1", "sh 2"]);
+    assert!(!folder.join("waited").exists());
+}
+
+// Breaks (bug): an agent is still asked about in a terminal it was given, its first text completes the user's line, the
+// user's keys go on into it, or the user cannot have it back.
+#[gpui_kit::test]
+fn the_user_gives_their_terminal_to_agents_and_takes_it_back(cx: &mut TestAppContext) {
+    let (_guards, folder, app, mut agent) = opened(cx);
+    let id = users_terminal(&mut agent, &app, cx);
+    let type_line = |line: &str| json!({ "id": id, "text": line });
+    app.keys("t o u c h space l e f t", cx);
+    use_menu_row("sh 1", "give-to-agent", &app, cx);
+    let tab = app.first_strip(cx).tabs.remove(0);
+    assert_eq!(tab.lead, Some(TabLead::Icon(IconName::Bot)));
+    assert_eq!(tab.tooltip.1.as_deref(), Some("You gave it to agents"));
+    assert!(!app.shows("terminal-badge", cx), "the agents have it");
+    app.keys("x", cx);
+    let told = call(&mut agent, "send_terminal_input", type_line("; touch agents"), &app, cx).unwrap_err();
+    assert!(told.contains("given it back"), "{told}");
+    call(&mut agent, "send_terminal_input", type_line("; touch agents"), &app, cx).unwrap();
+    app.wait_until("the agent's command", cx, |_, _| folder.join("agents").exists());
+    assert!(folder.join("left").exists() && !folder.join("leftx").exists(), "the user's keys go nowhere");
+    let rows = call(&mut agent, "list_terminals", json!({}), &app, cx).unwrap();
+    assert_eq!(rows["terminals"][0]["opened_by"], "the user");
+
+    use_menu_row("sh 1", "keep-as-mine", &app, cx);
+    assert_eq!(app.first_strip(cx).tabs.remove(0).lead, None);
+    app.run("touch mine", cx);
+    app.wait_until("the user's command", cx, |_, _| folder.join("mine").exists());
+    let (title, _) = asked(&mut agent, "send_terminal_input", type_line("touch no"), &app, cx);
+    assert!(title.contains("type in"), "{title}");
+}
+
 /// The user names the tab from its menu.
 pub(crate) fn rename_tab(tab: &str, name: &str, app: &Fixture, cx: &mut TestAppContext) {
     let panel = app.panel_numbers(cx)[0];

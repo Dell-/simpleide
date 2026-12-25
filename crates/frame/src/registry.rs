@@ -55,6 +55,13 @@ impl ExecutableLaunchFacts {
         let vars = variables.iter().map(|(name, value)| (name.into(), value.into())).collect();
         Self { directory, vars, ..Self::new(None) }
     }
+
+    /// The same facts with the app's own folder in `home`; without it a window keeps nothing between launches.
+    #[cfg(feature = "test-support")]
+    pub fn at_home(self, home: &Path) -> Self {
+        let app_home = Places::prepare_app_home(&|_| Some(home.into()));
+        Self { app_home, ..self }
+    }
 }
 
 impl LaunchFacts for ExecutableLaunchFacts {

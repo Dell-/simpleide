@@ -33,6 +33,10 @@ impl Site {
 
 /// A window of 0.3.0 without an install, which asks `site`.
 fn asking(cx: &mut TestAppContext, site: &Arc<Site>) -> (tempfile::TempDir, Fixture) {
+    asking_as(false, cx, site)
+}
+
+fn asking_as(homebrew: bool, cx: &mut TestAppContext, site: &Arc<Site>) -> (tempfile::TempDir, Fixture) {
     let (guard, folder) = dir();
     let asked = site.clone();
     let latest: updates_component::LatestRelease = Arc::new(move || {
@@ -40,7 +44,7 @@ fn asking(cx: &mut TestAppContext, site: &Arc<Site>) -> (tempfile::TempDir, Fixt
         asked.asked.fetch_add(1, Ordering::SeqCst);
         latest
     });
-    let updates = UpdateSetup { latest: Some(latest), own_version: v("0.3.0"), ..no_updates() };
+    let updates = UpdateSetup { latest: Some(latest), homebrew, own_version: v("0.3.0"), ..no_updates() };
     let app = open_in(cx, size(px(1280.), px(800.)), &folder, updates);
     (guard, app)
 }
@@ -110,5 +114,23 @@ fn a_newer_release_closes_the_open_popover_and_the_pill_names_it(cx: &mut TestAp
     site.publish("0.4.1");
     cx.executor().advance_clock(Duration::from_secs(60 * 60));
     app.wait_for_pill("Update to 0.4.1", cx);
+    assert_eq!(app.popover(cx), None);
+}
+
+// Breaks (bug): a copy from Homebrew sends the user to a download that Homebrew then knows nothing of.
+#[gpui_kit::test]
+fn a_copy_that_homebrew_installed_names_its_command_and_opens_no_page(cx: &mut TestAppContext) {
+    let site = Arc::new(Site::default());
+    site.publish("0.4.0");
+    let (_f, app) = asking_as(true, cx, &site);
+    app.wait_for_pill("Update to 0.4.0", cx);
+    app.click("update-pill", cx);
+    let lines = app.popover(cx).unwrap();
+    assert!(lines.last().unwrap().contains("Run brew upgrade dell-/tap/simple-ide in a terminal"), "{lines:?}");
+    assert_eq!(app.popover_buttons(cx), [("Cancel".to_string(), true)]);
+    assert_eq!(app.popover_focus(cx).as_deref(), Some("Cancel"));
+
+    app.click("update-cancel", cx);
+    assert_eq!(cx.opened_url(), None);
     assert_eq!(app.popover(cx), None);
 }

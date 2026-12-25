@@ -3,7 +3,7 @@
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{self, Child, Command, Stdio};
+use std::process::{self, Child, Stdio};
 use std::thread;
 use std::time::Instant;
 
@@ -103,7 +103,7 @@ pub(crate) fn is_the_named(path: &Path, executable: &Executable, deadline: Insta
 /// clears in moments, so try again until the deadline.
 fn spawn_version(program: &Path, deadline: Instant) -> io::Result<Child> {
     loop {
-        let spawned = Command::new(program)
+        let spawned = os::background(program)
             .arg("--version")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

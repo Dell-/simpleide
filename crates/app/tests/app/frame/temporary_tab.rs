@@ -6,9 +6,9 @@ use gpui_kit::{Bounds, Pixels};
 use ::frame::test_support::{DrawnRect, DrawnTab};
 
 use super::layout_keep::ALL;
+use super::layout_keep_labels::{kept_text, seed};
 use super::tab_drag::{Half, text_files};
 use super::*;
-use crate::scratch_env::scratch;
 
 const HINT: &str = "Temporary: the next file you click opens here. Double-click to keep it.";
 
@@ -86,9 +86,8 @@ fn a_click_opens_the_temporary_tab_first_and_a_kept_one_stays_where_it_is(cx: &m
 // Breaks (bug): a layout kept with the preview in the middle comes back so, or another tab becomes active.
 #[gpui_kit::test]
 fn a_kept_layout_with_the_temporary_tab_in_the_middle_comes_back_with_it_first(cx: &mut TestAppContext) {
-    scratch();
     let (_guard, folder) = text_files(&["a.txt", "b.txt", "c.txt"]);
-    let first = open_list(cx, ALL, Some(&folder));
+    let first = open_keeping(cx, ALL, Some(&folder));
     first.wait_for_files("listing", cx, |a, cx| a.tree_names(cx).len() == 3);
     for (n, name) in ["a.txt", "b.txt", "c.txt"].into_iter().enumerate() {
         first.open_file(folder.join(name).to_str().unwrap(), Opening::Keep, cx);
@@ -99,19 +98,12 @@ fn a_kept_layout_with_the_temporary_tab_in_the_middle_comes_back_with_it_first(c
     first.pass_time(1, cx);
 
     // An older build's file: the preview is the second of the three, the first is active.
-    let layouts = scratch().state.join("simple-ide/layouts");
-    let own = folder.join("a.txt").to_str().unwrap().to_string();
-    let (file, text) = std::fs::read_dir(layouts)
-        .unwrap()
-        .flatten()
-        .filter_map(|entry| Some((entry.path(), std::fs::read_to_string(entry.path()).ok()?)))
-        .find(|(_, text)| text.contains(&own))
-        .expect("the kept layout");
+    let text = kept_text(&folder);
     let line = text.lines().find(|line| line.starts_with("panel editor ")).expect("the editor panel");
     assert!(line.ends_with(" 3"), "three tabs and no preview: {line}");
-    std::fs::write(&file, text.replace(line, &format!("{line} 1"))).unwrap();
+    seed(&folder, &text.replace(line, &format!("{line} 1")));
 
-    let second = open_list(cx, ALL, Some(&folder));
+    let second = open_keeping(cx, ALL, Some(&folder));
     second.wait_until("the kept tabs", cx, |a, cx| {
         cx.executor().advance_clock(Duration::from_millis(100));
         a.all_tabs(cx).len() == 4

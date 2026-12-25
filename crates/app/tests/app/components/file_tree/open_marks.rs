@@ -136,16 +136,15 @@ fn the_tree_hears_of_a_tab_that_comes_or_goes_and_of_nothing_else(cx: &mut TestA
 // Breaks (bug): a layout brought back at the start shows no marks.
 #[gpui_kit::test]
 fn the_files_of_a_kept_layout_are_marked_at_the_start(cx: &mut TestAppContext) {
-    scratch();
     let (_guard, folder) = files(&["a.txt", "b.txt", "c.txt"]);
-    let first = open_list(cx, ALL, Some(&folder));
+    let first = open_keeping(cx, ALL, Some(&folder));
     first.wait_for_files("listing", cx, |a, cx| a.tree_names(cx).len() == 3);
     first.open_to_stay(&folder.join("a.txt"), cx);
     first.open_file(folder.join("c.txt").to_str().unwrap(), Opening::Preview, cx);
     first.wait_for_marks(&["a.txt", "c.txt"], cx);
     first.pass_time(1, cx);
 
-    let second = open_list(cx, ALL, Some(&folder));
+    let second = open_keeping(cx, ALL, Some(&folder));
     second.wait_until("the kept marks", cx, |a, cx| {
         cx.executor().advance_clock(Duration::from_millis(100));
         a.marked_rows(cx) == ["a.txt", "c.txt"]

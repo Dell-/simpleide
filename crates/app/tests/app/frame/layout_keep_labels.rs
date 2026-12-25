@@ -1,5 +1,5 @@
 //! A kept layout brings its tabs back under their names: the label lines of the kept file, the `restore` of a kind
-//! and Terminal's names. Each test has a state folder of its own.
+//! and Terminal's names. Each test has a home of its own.
 
 use std::ffi::OsStr;
 
@@ -17,7 +17,7 @@ pub(super) fn open_shell(
     shell: &str,
     folder: &Path,
 ) -> Fixture {
-    let variables = [("XDG_STATE_HOME", state.as_os_str())];
+    let variables = [("HOME", state.as_os_str())];
     open_with_variables(cx, components, &variables, shell, folder)
 }
 
@@ -43,36 +43,42 @@ pub(super) fn open_in(
     open_shell(cx, components, state, "/bin/sh", folder)
 }
 
-pub(super) fn layouts(state: &Path) -> PathBuf {
-    state.join("simple-ide/layouts")
+/// Where the layout of `folder` is kept.
+pub(crate) fn kept_file(folder: &Path) -> PathBuf {
+    folder.join(".side/layout")
 }
 
-/// The one kept file under `state` (the files beside it have an extension).
-pub(super) fn kept_file(state: &Path) -> PathBuf {
-    let kept: Vec<PathBuf> = std::fs::read_dir(layouts(state))
-        .expect("a layouts folder")
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_none())
-        .collect();
-    assert_eq!(kept.len(), 1, "{kept:?}");
-    kept[0].clone()
+/// The kept layout as the words of its lines, without the header.
+pub(crate) fn kept_text(folder: &Path) -> String {
+    let text = std::fs::read_to_string(kept_file(folder)).unwrap();
+    let body = text.split_once("format = 1\n").expect("a format line").1;
+    body.lines().map(|line| line.replacen(" = ", " ", 1) + "\n").collect()
 }
 
-pub(super) fn kept_text(state: &Path) -> String {
-    std::fs::read_to_string(kept_file(state)).unwrap()
+/// Puts `text`, words as in `kept_text`, where the layout of `folder` is kept.
+pub(crate) fn seed(folder: &Path, text: &str) -> PathBuf {
+    let lines = text.lines().map(|line| line.replacen(' ', " = ", 1) + "\n");
+    seed_bytes(folder, format!("# a layout\nformat = 1\n{}", lines.collect::<String>()).as_bytes())
 }
 
-/// Puts `bytes` where the layout of `folder` is kept: a window of its own makes the file first.
-pub(super) fn seed(cx: &mut TestAppContext, state: &Path, folder: &Path, bytes: &[u8]) -> PathBuf {
-    open_in(cx, RT, state, folder);
-    let file = kept_file(state);
+pub(crate) fn seed_bytes(folder: &Path, bytes: &[u8]) -> PathBuf {
+    let file = kept_file(folder);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, bytes).unwrap();
+    file
+}
+
+/// Puts `text` where an older build with the home `home` kept the layout of `folder`.
+pub(crate) fn seed_older(home: &Path, folder: &Path, text: &str) -> PathBuf {
+    let variable = |name: &str| (name == "HOME").then(|| home.into());
+    let file = workbench::private_file::folder_file(&variable, "layouts", folder).unwrap();
+    workbench::private_file::write_file(&file, text).unwrap();
     file
 }
 
 impl Fixture {
     /// Draws, so that the layout is kept, and lets the write end.
-    pub(super) fn settle_layout(&self, cx: &mut TestAppContext) {
+    pub(crate) fn settle_layout(&self, cx: &mut TestAppContext) {
         cx.run_until_parked();
         self.frame(cx);
         cx.run_until_parked();
@@ -138,10 +144,10 @@ fn a_terminal_of_a_sub_folder_takes_a_name_of_its_own_and_another_folder_starts_
     let sub = folder.join("sub");
     std::fs::create_dir(&sub).unwrap();
     let app = open_in(cx, ALL, state.path(), &folder);
-    cx.update(|cx| contract::renames::open_terminal_in(sub, cx));
+    cx.update(|cx| contract::renames::open_terminal_in(sub, None, cx));
     app.settle_layout(cx);
     assert_eq!(app.tabs_by_panel(cx), [["sh 1", "sh 2"]]);
-    let text = kept_text(state.path());
+    let text = kept_text(&folder);
     assert!(text.ends_with("label 0 sh 1\nlabel 1 sh 2\n"), "{text:?}");
 
     app.go_to(&other, cx);
@@ -167,23 +173,28 @@ fn restore_is_called_once_per_kept_tab_with_its_label_and_a_kind_without_it_gets
     assert_eq!(second.tabs_by_panel(cx)[0], ["one", "two"]);
 }
 
-// Breaks (bug): a layout kept by an older version, without labels, is lost, or the tree is written another way, so
-// that a build put back by a failed restart opens a label as a file.
+// Breaks (bug): the layout an older build kept in the user's state folder is lost, or it wins over the project's own.
 #[gpui_kit::test]
-fn a_file_of_the_older_build_comes_back_and_the_tree_is_written_as_it_wrote_it(cx: &mut TestAppContext) {
-    const OF_0_5_41: &str = "side 300\nsplit row 2\nshare 0.5\npanel rkind 0 0 1 1\ntab -\n\
-                             share 0.5\npanel tkind 0 0 0 1\ntab -\n";
+fn the_layout_of_an_older_build_comes_back_until_the_project_has_its_own(cx: &mut TestAppContext) {
     let (state, (_guard, folder)) = (state(), dir());
-    seed(cx, state.path(), &folder, OF_0_5_41.as_bytes());
-    take_restored();
-    let made = new_item_calls();
+    std::fs::write(folder.join("a.txt"), "A").unwrap();
+    let text = format!(
+        "side 300\nsplit row 2\nshare 0.5\npanel editor 0 0 0 1\ntab {}\nshare 0.5\npanel terminal 0 0 1 1\ntab -\nlabel 1 build\n",
+        folder.join("a.txt").display()
+    );
+    let older = seed_older(state.path(), &folder, &text);
 
-    let app = open_in(cx, RT, state.path(), &folder);
-    assert_eq!(app.tabs_by_panel(cx).len(), 2);
-    assert_eq!(new_item_calls() - made, 2, "no label: new_item, as before");
-    assert!(take_restored().is_empty());
-    let text = kept_text(state.path());
-    assert_eq!(text.split_once("label ").map(|(tree, _)| tree), Some(OF_0_5_41), "{text:?}");
+    let first = open_in(cx, ALL, state.path(), &folder);
+    first.pass_time(1, cx);
+    assert_eq!(first.tabs_by_panel(cx), [["a.txt"], ["build"]]);
+    assert!(!folder.join(".side").exists(), "nothing was changed");
+    first.close_tab("a.txt", cx);
+    first.settle_layout(cx);
+    assert_eq!(std::fs::read_to_string(&older).unwrap(), text);
+
+    let second = open_in(cx, ALL, state.path(), &folder);
+    second.pass_time(1, cx);
+    assert_eq!(second.tabs_by_panel(cx), [["build"]]);
 }
 
 // Breaks (bug): the items wait in one queue per kind, so the item after a skipped tab takes its place in the wrong panel;
@@ -199,7 +210,7 @@ fn a_tab_that_cannot_come_back_is_skipped_and_the_kept_file_is_left_as_it_is(cx:
     first.click_in(left, "new-rkind", cx);
     first.settle_layout(cx);
     assert_eq!(first.tabs_by_panel(cx), [vec!["one", "two"], vec!["three"]]);
-    let kept = kept_text(state.path());
+    let kept = kept_text(&folder);
     take_restored();
 
     refuse_restore(&["two"]);
@@ -212,7 +223,7 @@ fn a_tab_that_cannot_come_back_is_skipped_and_the_kept_file_is_left_as_it_is(cx:
     assert_eq!(panels[0].active, "one");
     second.click_in(panels[1].id, "new-rkind", cx);
     second.settle_layout(cx);
-    assert_eq!(kept_text(state.path()), kept, "not written");
+    assert_eq!(kept_text(&folder), kept, "not written");
 
     refuse_restore(&[]);
     let third = open_in(cx, RT, state.path(), &folder);
@@ -225,13 +236,13 @@ fn terminals_whose_shell_cannot_start_stay_in_the_kept_file(cx: &mut TestAppCont
     let (state, (_guard, folder)) = (state(), dir());
     let first = open_in(cx, ALL, state.path(), &folder);
     first.three_terminals(cx);
-    let kept = kept_text(state.path());
+    let kept = kept_text(&folder);
 
     let second = open_shell(cx, ALL, state.path(), "/nonexistent/sh", &folder);
     assert_eq!(second.notices(cx).len(), 1, "equal notices show once");
     // Each keeps its tab, so none counts as not brought back and the file is written as usual.
     assert_eq!(second.tabs_by_panel(cx), [["sh 1"], ["sh 2"], ["sh 3"]]);
-    assert_eq!(kept_text(state.path()), kept);
+    assert_eq!(kept_text(&folder), kept);
 
     let third = open_in(cx, ALL, state.path(), &folder);
     assert_eq!(third.tabs_by_panel(cx), [["sh 1"], ["sh 2"], ["sh 3"]]);
@@ -252,7 +263,7 @@ fn labels_round_trip_and_no_title_can_add_a_line_to_the_tree(cx: &mut TestAppCon
     first.settle_layout(cx);
     opened_items().last().unwrap().name.replace("evil\npanel rkind 0 0 0 9\ntab -".into());
     first.settle_layout(cx);
-    let text = kept_text(state.path());
+    let text = kept_text(&folder);
     assert_eq!(text.lines().filter(|line| line.starts_with("panel ")).count(), 1, "{text:?}");
     assert_eq!(text.lines().filter(|line| line.starts_with("tab ")).count(), 4, "{text:?}");
     take_restored();
@@ -266,7 +277,7 @@ fn labels_round_trip_and_no_title_can_add_a_line_to_the_tree(cx: &mut TestAppCon
 fn a_label_read_from_the_file_loses_control_characters_and_is_cut_at_256(cx: &mut TestAppContext) {
     let (state, (_guard, folder)) = (state(), dir());
     let text = format!("side 240\npanel rkind 0 0 0 2\ntab -\ntab -\nlabel 0 a\u{1b}[31mb\nlabel 1 {}\n", "\u{457}".repeat(10_000));
-    seed(cx, state.path(), &folder, text.as_bytes());
+    seed(&folder, &text);
     take_restored();
 
     open_in(cx, RT, state.path(), &folder);
@@ -279,7 +290,7 @@ fn a_bad_label_line_is_ignored(cx: &mut TestAppContext) {
     let (state, (_guard, folder)) = (state(), dir());
     let text = "side 240\npanel rkind 0 0 0 1\ntab -\nlabel 9 beyond\nlabel 0\nlabel 0 \nlabel x y\nlabel 0 first\n\
                 label 0 second\n";
-    seed(cx, state.path(), &folder, text.as_bytes());
+    seed(&folder, text);
     take_restored();
 
     let app = open_in(cx, RT, state.path(), &folder);
@@ -296,8 +307,8 @@ fn the_front_tab_stays_in_front_when_a_tab_before_it_does_not_come_back(cx: &mut
         std::fs::write(folder.join(name), "x").unwrap();
     }
     let tabs: String =
-        ["gone.txt", "b.txt", "c.txt"].map(|name| format!("tab {}\n", folder.join(name).display())).concat();
-    seed(cx, state.path(), &folder, format!("side 240\npanel editor 0 1 1 3\n{tabs}").as_bytes());
+        ["gone.txt", "b.txt", "c.txt"].map(|name| format!("tab {name}\n")).concat();
+    seed(&folder, &format!("side 240\npanel editor 0 1 1 3\n{tabs}"));
 
     let app = open_in(cx, ALL, state.path(), &folder);
     app.pass_time(7, cx);
@@ -333,7 +344,7 @@ fn a_file_with_a_line_break_in_its_path_is_left_out_and_the_tree_stays_whole(cx:
         first.wait_until("the tab", cx, |a, cx| a.all_tabs(cx).len() == before + 2);
     }
     first.settle_layout(cx);
-    let text = kept_text(state.path());
+    let text = kept_text(&folder);
     let editor = text.lines().find(|line| line.starts_with("panel editor ")).expect("the editor panel");
     let fields: Vec<&str> = editor.split(' ').collect();
     assert_eq!((fields[3], fields[5], fields.get(6)), ("1", "2", Some(&"0")), "active, count, preview: {editor}");

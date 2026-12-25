@@ -121,6 +121,8 @@ pub(crate) fn run(window: &Rc<AgentsWindow>, place: &Place, call: Call, cx: &mut
     None
 }
 
+const KEPT: &str = "Nothing was done: the user keeps this terminal as their own now. The next call asks them first.";
+
 fn words(error: TerminalError) -> String {
     match error {
         TerminalError::Unavailable => "This window has no terminals.".into(),
@@ -247,25 +249,38 @@ fn ask_back(
     let (window, place) = (Rc::downgrade(window), place.clone());
     let looks = permission::PATIENCE.saturating_sub(spent).as_millis() / LOOK.as_millis();
     cx.spawn(async move |cx| {
-        let mut why = TerminalError::Busy;
+        let mut why = words(TerminalError::Busy);
         for _ in 0..looks {
             cx.background_executor().timer(LOOK).await;
             let asked = cx.update(|cx| {
                 // The agent left, or the tools were switched off: nobody waits.
                 let window = window.upgrade()?;
                 let here = window.is_on() && window.clients.borrow().get(&call.client) == name.as_ref();
-                // No text only asks. A yes: another call has heard of the return.
-                here.then(|| place.ports.terminals.paste(&target, "", cx).err().unwrap_or(TerminalError::GivenBack))
+                if !here {
+                    return None;
+                }
+                // No text only asks. A yes: another call has heard of the return, or the user keeps the terminal.
+                Some(match place.ports.terminals.paste(&target, "", cx) {
+                    Err(TerminalError::Busy) => None,
+                    Err(why) => Some(words(why)),
+                    Ok(()) if is_users(&place, &target, cx) => Some(KEPT.into()),
+                    Ok(()) => Some(words(TerminalError::GivenBack)),
+                })
             });
             let Some(asked) = asked else { return };
-            why = asked;
-            if why != TerminalError::Busy {
+            if let Some(told) = asked {
+                why = told;
                 break;
             }
         }
-        cx.update(|cx| answer(call, Err(words(why)), cx));
+        cx.update(|cx| answer(call, Err(why), cx));
     })
     .detach();
+}
+
+fn is_users(place: &Place, target: &TerminalTarget, cx: &App) -> bool {
+    let rows = place.ports.terminals.list(cx).unwrap_or_default();
+    rows.iter().any(|facts| facts.target == *target && facts.opened_by.is_none())
 }
 
 /// Whether the agent may still read it: the user may have started the shell again, or the agent may be gone.
@@ -281,7 +296,7 @@ fn may_read(
     if facts.opened_by.is_some() || window.permissions.borrow().may_read(client, target) {
         Ok(())
     } else {
-        Err("The user opened this terminal.".into())
+        Err("This terminal is the user's.".into())
     }
 }
 

@@ -6,6 +6,7 @@ use super::file_ops::write;
 use super::open_marks::{files, listed};
 use super::*;
 use crate::frame::layout_keep::ALL;
+use crate::frame::layout_keep_labels::seed;
 use crate::scratch_env::scratch;
 
 /// (x, y, width, height) from the row's top left.
@@ -251,29 +252,14 @@ fn the_bar_stays_while_a_terminal_has_the_focus_and_goes_with_the_last_editor_ta
 /// A window of `folder` whose kept layout has two Editor panels, a file in each, the first one focused, over a terminal.
 /// Splitting an Editor panel is not offered, so the test writes the layout the window keeps.
 fn two_editor_panels(cx: &mut TestAppContext, folder: &Path) -> Fixture {
-    scratch();
-    let first = open_list(cx, ALL, Some(folder));
-    first.wait_for_files("listing", cx, |a, cx| a.tree_names(cx).len() == 2);
-    first.open_to_stay(&folder.join("a.txt"), cx);
-    first.pass_time(1, cx);
-    let layouts = scratch().state.join("simple-ide/layouts");
-    let tab = format!("tab {}", folder.join("a.txt").display());
-    let kept = std::fs::read_dir(layouts)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|file| std::fs::read_to_string(file).is_ok_and(|text| text.lines().any(|line| line == tab)))
-        .expect("the kept layout of this folder");
-    let side = std::fs::read_to_string(&kept).unwrap().lines().next().unwrap().to_string();
-    let editor = |name: &str, focused: u8| {
-        format!("panel editor 0 0 {focused} 1\ntab {}\n", folder.join(name).display())
-    };
+    let editor = |name: &str, focused: u8| format!("panel editor 0 0 {focused} 1\ntab {name}\n");
     let layout = format!(
-        "{side}\nsplit column 2\nshare 0.7\nsplit row 2\nshare 0.5\n{}share 0.5\n{}share 0.3\npanel terminal 0 0 0 1\ntab -\n",
+        "side 280\nsplit column 2\nshare 7000\nsplit row 2\nshare 5000\n{}share 5000\n{}share 3000\npanel terminal 0 0 0 1\ntab -\n",
         editor("a.txt", 1),
         editor("b.txt", 0),
     );
-    std::fs::write(&kept, layout).unwrap();
-    let app = open_list(cx, ALL, Some(folder));
+    seed(folder, &layout);
+    let app = open_keeping(cx, ALL, Some(folder));
     app.wait_until("both files", cx, |a, cx| {
         cx.executor().advance_clock(Duration::from_millis(100));
         a.all_tabs(cx) == ["a.txt", "b.txt", "sh 1"]
@@ -335,16 +321,15 @@ fn a_shown_file_in_a_collapsed_folder_has_no_bar_until_the_folder_opens(cx: &mut
 // Breaks (bug): no sign until the first click.
 #[gpui_kit::test]
 fn a_kept_layout_brought_back_has_its_bar_with_no_click(cx: &mut TestAppContext) {
-    scratch();
     let (_guard, folder) = files(&["a.txt", "b.txt"]);
-    let first = open_list(cx, ALL, Some(&folder));
+    let first = open_keeping(cx, ALL, Some(&folder));
     first.wait_for_files("listing", cx, |a, cx| a.tree_names(cx).len() == 2);
     first.open_to_stay(&folder.join("a.txt"), cx);
     first.open_to_stay(&folder.join("b.txt"), cx);
     first.select_tab("sh 1", cx);
     first.pass_time(1, cx);
 
-    let second = open_list(cx, ALL, Some(&folder));
+    let second = open_keeping(cx, ALL, Some(&folder));
     second.wait_until("the kept tabs", cx, |a, cx| {
         cx.executor().advance_clock(Duration::from_millis(100));
         a.all_tabs(cx).len() == 3

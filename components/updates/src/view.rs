@@ -34,6 +34,7 @@ enum Step {
 
 pub struct UpdateView {
     install: Option<Install>,
+    homebrew: bool,
     own_version: Version,
     home: Option<PathBuf>,
     /// None for a dev copy, and until the installed copy has been found out.
@@ -66,7 +67,7 @@ pub struct UpdateView {
 
 impl UpdateView {
     pub fn new(setup: UpdateSetup, restart: WindowRestart, post: PostNotice, cx: &mut Context<Self>) -> Self {
-        let UpdateSetup { install, latest, own_version, own_exe, step_limit } = setup;
+        let UpdateSetup { install, latest, homebrew, own_version, own_exe, step_limit } = setup;
         if let Some(install) = install.clone() {
             Self::start(install, own_exe, cx);
         } else if let Some(latest) = latest {
@@ -74,6 +75,7 @@ impl UpdateView {
         }
         Self {
             install,
+            homebrew,
             own_version,
             home: std::env::var_os("HOME").map(PathBuf::from),
             updates: None,

@@ -71,6 +71,7 @@ pub(crate) fn setup(install: &Install, own_exe: PathBuf) -> UpdateSetup {
     UpdateSetup {
         install: Some(install.clone()),
         latest: None,
+        homebrew: false,
         own_version: v(OWN),
         own_exe,
         restart_file: None,

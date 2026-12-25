@@ -202,8 +202,10 @@ fn the_helper_prints_its_version_line_and_refuses_other_arguments() {
 fn the_client_starts_the_real_helper_and_a_session_over_it_echoes() {
     let root = tempfile::tempdir().unwrap();
     let runtime = folder(root.path(), "rt", 0o700);
-    let link = HostLink::start(Path::new(HELPER), &runtime, &temp_home_env(root.path()), Instant::now() + LIMIT)
-        .expect("the helper starts");
+    let deadline = Instant::now() + LIMIT;
+    let env = temp_home_env(root.path());
+    let link =
+        HostLink::start(Path::new(HELPER), &runtime, &env, &|| Instant::now() < deadline).expect("the helper starts");
     let link = Arc::new(link);
     let session = session(&link, root.path());
     run(&session, "echo EC''HO=$((1+1))");

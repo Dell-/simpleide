@@ -54,6 +54,7 @@ pub(crate) fn open_sized(
 pub(crate) struct UpdateSetup {
     pub(crate) install: Option<update::Install>,
     pub(crate) latest: Option<updates_component::LatestRelease>,
+    pub(crate) homebrew: bool,
     pub(crate) own_version: update::Version,
     pub(crate) own_exe: PathBuf,
     pub(crate) restart_file: Option<PathBuf>,
@@ -67,6 +68,7 @@ impl UpdateSetup {
         let updates = updates_component::UpdateSetup {
             install: self.install,
             latest: self.latest,
+            homebrew: self.homebrew,
             own_version: self.own_version,
             own_exe: self.own_exe,
             step_limit: self.step_limit,
@@ -81,6 +83,7 @@ pub(crate) fn no_updates() -> UpdateSetup {
     UpdateSetup {
         install: None,
         latest: None,
+        homebrew: false,
         own_version: update::Version::parse(env!("CARGO_PKG_VERSION")).unwrap(),
         own_exe: PathBuf::new(),
         restart_file: None,
@@ -162,8 +165,19 @@ pub(crate) fn open_chosen_sized(
     open_set_up(cx, window_size, components, choices, ProjectsSetup::none(), folder_arg)
 }
 
-/// `open_chosen_sized` with the window's clock and time zone of `projects`. The window keeps its layouts in the run's
-/// state folder.
+/// `open_list` whose window keeps the project's state in its `.side`; the other windows have no home and keep nothing.
+pub(crate) fn open_keeping(
+    cx: &mut TestAppContext,
+    components: &'static [contract::Component],
+    folder_arg: Option<&Path>,
+) -> Fixture {
+    let home = tempfile::tempdir().unwrap();
+    let variables = [("HOME", home.path().as_os_str())];
+    let (size, projects) = (size(px(1280.), px(800.)), ProjectsSetup::none());
+    open_launched(cx, size, components, &Choices::all_on(), &variables, "/bin/sh", projects, folder_arg)
+}
+
+/// `open_chosen_sized` with the window's clock and time zone of `projects`.
 pub(crate) fn open_set_up(
     cx: &mut TestAppContext,
     window_size: gpui_kit::Size<gpui_kit::Pixels>,
@@ -172,8 +186,8 @@ pub(crate) fn open_set_up(
     projects: ProjectsSetup,
     folder_arg: Option<&Path>,
 ) -> Fixture {
-    let variables = [("XDG_STATE_HOME", scratch().state.as_os_str())];
-    open_launched(cx, window_size, components, choices, &variables, "/bin/sh", projects, folder_arg)
+    scratch();
+    open_launched(cx, window_size, components, choices, &[], "/bin/sh", projects, folder_arg)
 }
 
 /// The terminals' host as this build made it.
@@ -193,7 +207,12 @@ pub(crate) fn test_facts(variables: &[(&str, &OsStr)]) -> ::frame::registry::Exe
         all.push(("XDG_STATE_HOME", state.as_os_str()));
     }
     all.extend_from_slice(variables);
-    ::frame::registry::ExecutableLaunchFacts::injected(Path::new(HOST).parent().expect("the host's folder"), &all)
+    let facts =
+        ::frame::registry::ExecutableLaunchFacts::injected(Path::new(HOST).parent().expect("the host's folder"), &all);
+    match variables.iter().find(|(name, _)| *name == "HOME").map(|(_, home)| Path::new(home)) {
+        Some(home) if home.is_dir() => facts.at_home(home),
+        _ => facts,
+    }
 }
 
 pub(crate) fn init_launched(

@@ -42,13 +42,18 @@ awk 'FNR == NR { taken[$1]; next } /^## / { inside = $2 in taken; next } inside 
 ## Run
 - **Linux x86_64:** \`tar xzf simple-ide-$version-linux-x86_64.tar.gz\`, then \`./simple-ide <folder>\`. Needs glibc 2.39 or
   newer, Vulkan, X11 or Wayland, fontconfig, libxkbcommon.
-- **macOS, Apple silicon:** unpack with \`tar\` and start \`./simple-ide <folder>\`; if macOS refuses to open it, run
-  \`xattr -d com.apple.quarantine simple-ide\` first.
+- **macOS, Apple silicon:** \`brew install dell-/tap/simple-ide\`, then the command it prints, which adds the app to
+  Applications. Or without Homebrew: open \`simple-ide-$version-macos-aarch64.app.zip\` and move \`Simple IDE.app\` to Applications before
+  its first start. macOS refuses it once: run \`xattr -dr com.apple.quarantine "/Applications/Simple IDE.app"\`, or press
+  "Open Anyway" in System Settings, "Privacy & Security". The \`tar.gz\` holds the bare program, for updates and for
+  the command line; started from Finder that one opens Terminal too.
 - **Windows x86_64:** unpack with \`tar -xzf\` in PowerShell and start \`simple-ide.exe <folder>\`; at the warning choose
   "More info", then "Run anyway". Terminals and deleting to the trash do not work there yet.
+  It has no console: when it cannot start, and for \`--version\` typed in a console, it shows nothing.
 
-The builds for macOS and Windows start and report their version; nobody has used their window yet. They are not signed.
-From this archive on they update themselves in the folder you unpack them into, so give them a folder of their own.
+The builds for macOS and Windows are not signed, and nobody has used their window yet. \`Simple IDE.app\` has no icon of its own.
+The program from an archive updates itself in its folder, so give it a folder of its own; for \`Simple IDE.app\` this is not
+tried yet.
 MD
 } >"$out/notes.md"
 rm "$out/versions" "$out/demos"

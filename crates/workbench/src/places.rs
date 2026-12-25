@@ -47,16 +47,18 @@ impl Places {
         Some(Places { config: crate::os::config_dir(env), runtime: crate::os::runtime_dir(env, &state), state })
     }
 
-    /// Prepares the application-owned directory rooted at the injected absolute HOME.
+    /// Prepares the app's own folder `.simple-ide` in the user's home (`HOME`, on Windows `USERPROFILE`): what belongs to
+    /// no single project.
     pub fn prepare_app_home(env: &dyn Fn(&str) -> Option<OsString>) -> Result<PathBuf, String> {
-        let home = crate::os::absolute_var(env, "HOME").ok_or("app home unavailable: HOME must be absolute")?;
+        let home = crate::os::absolute_var(env, crate::os::HOME_VARIABLE)
+            .ok_or_else(|| format!("app home unavailable: {} must be absolute", crate::os::HOME_VARIABLE))?;
         let path = home.join(".simple-ide");
         crate::os::ensure_private_dir(&path)
             .map_err(|source| RuntimeDirError::Io { path: path.clone(), source }.to_string())?;
         Ok(path)
     }
 
-    /// Places rooted at `dir` (for tests): `state` is exactly `dir`, `config` is `<dir>/config`, `runtime` `<dir>/run`.
+    /// Places rooted at `dir`: `state` is exactly `dir`, `config` is `<dir>/config`, `runtime` `<dir>/run`.
     pub fn at(dir: &Path) -> Places {
         Places { config: Some(dir.join("config")), state: dir.to_path_buf(), runtime: dir.join("run") }
     }

@@ -1,3 +1,6 @@
+// Windows opens a console window for any other program. A debug build keeps it, for its messages.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use workbench::CommandLine;
 use workbench::command_line::parse;
 

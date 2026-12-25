@@ -9,11 +9,17 @@ const SOON: Duration = Duration::from_millis(400);
 const LATER: Duration = Duration::from_millis(200);
 
 /// A window with `a.txt` in its folder, and a chat.
-fn chatting(cx: &mut TestAppContext) -> (Vec<tempfile::TempDir>, PathBuf, Fixture, WebSocket<TcpStream>) {
+type Chat = (Vec<tempfile::TempDir>, PathBuf, Fixture, WebSocket<TcpStream>);
+
+fn chatting(cx: &mut TestAppContext) -> Chat {
+    chatting_in(window_of, cx)
+}
+
+fn chatting_in(window: impl FnOnce(&Path, &Path, &mut TestAppContext) -> Fixture, cx: &mut TestAppContext) -> Chat {
     let ((home_guard, home), (guard, folder)) = (dir(), dir());
     std::fs::create_dir(home.join(".claude")).unwrap();
     std::fs::write(folder.join("a.txt"), "one\ntwo\n").unwrap();
-    let app = window_of(&home, &folder, cx);
+    let app = window(&home, &folder, cx);
     app.wait_until("the lock file", cx, |_, _| locks(&home).len() == 1);
     let client = connect(&locks(&home)[0]);
     (vec![home_guard, guard], folder, app, client)
@@ -219,17 +225,13 @@ fn a_change_that_cannot_be_shown_is_told_and_not_answered(cx: &mut TestAppContex
 // Breaks (bug): the tab of a question comes back as an open file with the layout, or the tree marks its file as open.
 #[gpui_kit::test]
 fn a_question_is_no_open_file(cx: &mut TestAppContext) {
-    let (guards, folder, app, mut client) = chatting(cx);
+    let (_guards, folder, app, mut client) = chatting_in(|home, folder, cx| window_keeping(COMPONENTS, home, folder, cx), cx);
     ask(&mut client, 1, &folder.join("a.txt"), "x\n");
     app.wait_for_change("a.txt", cx);
     std::fs::write(folder.join("b.txt"), "b\n").unwrap();
     app.open_file(folder.join("b.txt").to_str().unwrap(), Opening::Keep, cx);
     app.wait_for_editor_text("b\n", cx);
-    let layouts = guards[0].path().join(".local/state/simple-ide/layouts");
-    let kept = || {
-        let files = std::fs::read_dir(&layouts).into_iter().flatten();
-        files.map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap()).collect::<String>()
-    };
+    let kept = || std::fs::read_to_string(folder.join(".side/layout")).unwrap_or_default();
     app.wait_until("the kept layout", cx, |app, cx| {
         app.frame(cx);
         kept().contains("b.txt")

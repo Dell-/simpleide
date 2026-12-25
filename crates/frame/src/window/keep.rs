@@ -1,18 +1,43 @@
-//! Keeps the work area's layout between launches: one file per folder in the user's state folder.
+//! Keeps the work area's layout between launches: the file `layout` in the project's `.side`.
 
 use std::collections::HashMap;
-use std::io::{self, ErrorKind};
+use std::io::ErrorKind;
 use std::time::Duration;
 
 use contract::points::RestoreItem;
 use contract::{FileRequest, LaunchFacts, Opening};
-use workbench::private_file::{self, make_private_folder, write_file};
+use workbench::private_file;
+use workbench::project_notices::{cannot_read_settings, cannot_save_layout};
+use workbench::side::{self, Document, SideError};
 
 use super::*;
 use crate::work_area::keep::{self, Kept};
 
-fn layout_file(facts: &dyn LaunchFacts, folder: &Path) -> Option<PathBuf> {
+const LAYOUT: &str = "layout";
+const HEADER: &str = "# simple-ide: this project's window layout";
+/// The first word of each line of the layout's text.
+const KEYS: [&str; 6] = ["side", "split", "share", "panel", "tab", "label"];
+
+/// The file an older build kept the layout of `folder` in; read only while the project has none of its own.
+fn older_file(facts: &dyn LaunchFacts, folder: &Path) -> Option<PathBuf> {
     private_file::folder_file(&|name| facts.var(name), "layouts", folder)
+}
+
+fn document(text: &str) -> Document {
+    let pairs = text.lines().filter_map(|line| line.split_once(' '));
+    Document::new(HEADER, &KEYS, pairs.map(|(key, value)| (key.to_string(), value.as_bytes().to_vec())).collect())
+}
+
+/// The layout's text; the lines of a newer build are left out.
+fn text_of(document: &Document) -> Option<String> {
+    let mut text = String::new();
+    for (key, value) in document.pairs() {
+        if KEYS.contains(&key.as_str()) {
+            let value = String::from_utf8(value).ok().filter(|value| !value.contains(['\n', '\r']))?;
+            text.push_str(&format!("{key} {value}\n"));
+        }
+    }
+    Some(text)
 }
 
 /// A kept layout with at least one tab.
@@ -25,66 +50,53 @@ struct KeptLayout {
 /// What `read_layout` found.
 enum Found {
     Layout(KeptLayout),
-    /// No file, an empty tree (every tab was closed) or a damaged file, now set aside.
+    /// No file, or an empty tree (every tab was closed).
     Nothing,
-    /// The file is there and must not be written over.
-    Unreadable,
+    /// The project's file is there and is no layout.
+    Unreadable(SideError),
 }
 
-fn read_layout(file: &Path) -> Found {
-    let bytes = match std::fs::read(file) {
-        Ok(bytes) => bytes,
+fn read_layout(folder: &Path, older: Option<&Path>) -> Found {
+    let document = match side::read(folder, LAYOUT) {
+        Ok(Some(document)) => document,
+        Ok(None) => return older.map_or(Found::Nothing, read_older),
+        Err(error) => return Found::Unreadable(error),
+    };
+    let found = text_of(&document).and_then(|text| parse_layout(&text, |tree| tree.in_project(folder)));
+    found.unwrap_or_else(|| {
+        let path = side::file(folder, LAYOUT);
+        Found::Unreadable(SideError::Format { path, line: 0, reason: "it is not a layout".into() })
+    })
+}
+
+fn read_older(file: &Path) -> Found {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
         Err(error) if error.kind() == ErrorKind::NotFound => return Found::Nothing,
         Err(error) => {
             log::warn!("cannot read the kept layout {}: {error}", file.display());
-            return Found::Unreadable;
+            return Found::Nothing;
         }
     };
-    let reason = match parse_layout(&bytes) {
-        Ok(found) => return found,
-        Err(reason) => reason,
-    };
-    log::warn!("the kept layout {} is damaged: {reason}", file.display());
-    match set_aside(file, &bytes) {
-        Ok(()) => Found::Nothing,
-        Err(error) => {
-            log::warn!("cannot set aside the kept layout {}: {error}", file.display());
-            Found::Unreadable
-        }
-    }
+    parse_layout(&text, Some).unwrap_or(Found::Nothing)
 }
 
-/// `Err` says why the file is damaged.
-fn parse_layout(bytes: &[u8]) -> Result<Found, &'static str> {
-    let text = std::str::from_utf8(bytes).map_err(|_| "it is not UTF-8")?;
+/// `None` when the text is damaged; `whole` gives the tree its full paths.
+fn parse_layout(text: &str, whole: impl FnOnce(Kept) -> Option<Kept>) -> Option<Found> {
     let (side, body) = match text.split_once('\n') {
         Some((first, rest)) if first.starts_with("side ") => (first["side ".len()..].parse::<f32>().ok(), rest),
         _ => (None, text),
     };
     if body.lines().all(str::is_empty) {
-        return Ok(Found::Nothing);
+        return Some(Found::Nothing);
     }
-    let tree = keep::parse(body).ok_or("its tree does not parse")?;
+    let tree = whole(keep::parse(body)?)?;
     let mut tabs = Vec::new();
     tabs_of(&tree, &mut tabs);
     if tabs.is_empty() {
-        return Ok(Found::Nothing);
+        return Some(Found::Nothing);
     }
-    Ok(Found::Layout(KeptLayout { side, tree, labels: keep::parse_labels(body) }))
-}
-
-/// Renames a damaged file out of the way, unless another window of the folder replaced it since it was read.
-fn set_aside(file: &Path, damaged: &[u8]) -> io::Result<()> {
-    match std::fs::read(file) {
-        Ok(now) if now == damaged => {}
-        Ok(_) => return Ok(()),
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    }
-    make_private_folder(file)?;
-    let aside = file.with_extension("damaged");
-    std::fs::rename(file, &aside)?;
-    workbench::set_mode(&aside, 0o600)
+    Some(Found::Layout(KeptLayout { side, tree, labels: keep::parse_labels(body) }))
 }
 
 /// Each tab of the tree as its kind's key and its path, in the order of the tab lines.
@@ -101,16 +113,23 @@ impl AppWindow {
         if self.restoring || self.leave_kept_file || self.folder.is_gone() {
             return;
         }
-        let Some(folder) = self.folder.path() else { return };
-        let text = format!("side {}\n{}", self.side_width, self.work.read(cx).keep_text(cx));
+        let Some(folder) = self.folder.path().filter(|_| self.app_home.is_some()).map(Path::to_path_buf) else { return };
+        let text = self.layout_text(&folder, cx);
         if text == self.kept_text {
             return;
         }
-        if let Some(file) = layout_file(self.registry.facts(), folder) {
-            self.layout_pending = Some((file, text.clone()));
-            self.write_layout(cx);
-        }
-        self.kept_text = text;
+        self.kept_text.clone_from(&text);
+        self.layout_pending = Some((folder, text));
+        self.write_layout(cx);
+    }
+
+    fn layout_text(&self, folder: &Path, cx: &App) -> String {
+        format!("side {:.0}\n{}", self.side_width, self.work.read(cx).keep_text(folder, cx))
+    }
+
+    /// What is on the screen now is no change of the user's: nothing is written into the project for it.
+    fn take_as_kept(&mut self, folder: &Path, cx: &mut Context<Self>) {
+        self.kept_text = self.layout_text(folder, cx);
     }
 
     /// Writes the newest pending text off the UI thread; one write at a time, so a drag that changes the text on every
@@ -119,17 +138,21 @@ impl AppWindow {
         if self.layout_writing {
             return;
         }
-        let Some((file, text)) = self.layout_pending.take() else { return };
+        let Some((folder, text)) = self.layout_pending.take() else { return };
         self.layout_writing = true;
-        let write = cx.background_spawn(async move {
-            if let Err(error) = write_file(&file, &text) {
-                log::warn!("cannot keep the layout in {}: {error}", file.display());
-            }
-        });
+        let project = folder.clone();
+        let write = cx.background_spawn(async move { side::write(&project, LAYOUT, &document(&text), None) });
         cx.spawn(async move |this, cx| {
-            write.await;
+            let written = write.await;
             let _ = this.update(cx, |this, cx| {
                 this.layout_writing = false;
+                if let Err(error) = written {
+                    log::warn!("cannot keep the layout in {}: {}", error.path().display(), error.reason());
+                    if !std::mem::replace(&mut this.layout_notice_shown, true) {
+                        this.notices.push(cannot_save_layout(&folder, &error, this.home.as_deref()));
+                        cx.notify();
+                    }
+                }
                 this.write_layout(cx);
             });
         })
@@ -143,8 +166,10 @@ impl AppWindow {
         self.leave_kept_file = false;
         let folder = folder.to_path_buf();
         let work = self.work.clone();
-        let read = layout_file(self.registry.facts(), &folder)
-            .map(|file| cx.background_spawn(async move { read_layout(&file) }));
+        let read = self.app_home.is_some().then(|| {
+            let (folder, older) = (folder.clone(), older_file(self.registry.facts(), &folder));
+            cx.background_spawn(async move { read_layout(&folder, older.as_deref()) })
+        });
         cx.spawn(async move |this, cx| {
             let found = match read {
                 Some(read) => read.await,
@@ -157,9 +182,14 @@ impl AppWindow {
                 }
                 match found {
                     Found::Layout(layout) => this.bring_back(&folder, layout, cx),
-                    Found::Nothing | Found::Unreadable => {
-                        this.leave_kept_file = matches!(found, Found::Unreadable);
+                    Found::Nothing | Found::Unreadable(_) => {
+                        if let Found::Unreadable(error) = found {
+                            let notice = cannot_read_settings(error.path(), &error.reason(), this.home.as_deref());
+                            this.notices.push(notice);
+                            cx.notify();
+                        }
                         this.open_folder_items(&folder, cx);
+                        this.take_as_kept(&folder, cx);
                         this.restored(cx);
                     }
                 }
@@ -202,6 +232,7 @@ impl AppWindow {
         let restored_into = self.work.clone();
         let project = folder.to_path_buf();
         cx.spawn(async move |this, cx| {
+            let within = project.clone();
             // A file that is gone is left out without a message. The others are asked for, and their opener
             // says why one does not open: so does one outside the project whose folder is missing too, which may
             // lie on a disk that is not mounted yet.
@@ -210,7 +241,7 @@ impl AppWindow {
                     let mut files = files;
                     files.retain(|path| {
                         !matches!(path.try_exists(), Ok(false))
-                            || !path.starts_with(&project) && path.parent().is_some_and(|parent| !parent.exists())
+                            || !path.starts_with(&within) && path.parent().is_some_and(|parent| !parent.exists())
                     });
                     files
                 })
@@ -256,6 +287,7 @@ impl AppWindow {
                     Some(saved) => this.work.update(cx, |work, cx| work.rebuild_layout(&saved, &previews, cx)),
                     None => this.work.update(cx, |work, _| work.restoring = false),
                 }
+                this.take_as_kept(&project, cx);
                 this.restored(cx);
                 cx.notify();
             });

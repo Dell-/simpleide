@@ -144,9 +144,13 @@ impl Size {
 /// The shell in a pseudo terminal, started in `folder` with the terminal's own variables and then `env`; shared by
 /// `Session` and the host.
 pub(crate) fn open_pty(shell: &str, folder: &Path, env: HashMap<String, String>, size: Size) -> io::Result<tty::Pty> {
-    let variables = crate::lookup::shell_start(shell, &env.into_iter().collect::<Vec<_>>()).env.into_iter().collect();
+    let mut variables: HashMap<_, _> =
+        crate::lookup::shell_start(shell, &env.into_iter().collect::<Vec<_>>()).env.into_iter().collect();
+    if let Some(lang) = crate::os::missing_lang(|name| std::env::var_os(name)) {
+        variables.entry("LANG".into()).or_insert_with(|| lang.into());
+    }
     let options = tty::Options {
-        shell: Some(tty::Shell::new(shell.into(), Vec::new())),
+        shell: Some(tty::Shell::new(shell.into(), crate::os::shell_arguments(shell))),
         working_directory: Some(folder.into()),
         env: variables,
         ..tty::Options::default()

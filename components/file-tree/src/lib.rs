@@ -2,6 +2,7 @@
 //! stay inside (AR-9), apart from the read-only queries the behaviour tests use.
 
 mod file_icon;
+mod agents;
 mod folder_menu;
 mod locate;
 mod tree_view;
@@ -52,13 +53,17 @@ fn start(start: &mut Start) {
     start.contribute::<RevealFile>(reveal);
     start.contribute::<NoFolderPhrase>("its files");
     start.contribute::<ShownFile>(listen);
-    let kept = private_file::kind_folder(&|name| start.facts().var(name), "trees");
+    // Where an older build kept them.
+    let older = private_file::kind_folder(&|name| start.facts().var(name), "trees");
+    let keeps = start.facts().app_home().is_ok();
     // The frame makes the side view before it tells the folder is open, so the tree is there.
     start.contribute::<FolderOpened>(Rc::new(move |folder, parts, _, cx| {
-        let Some(kept) = &kept else { return };
+        if !keeps {
+            return;
+        }
         let Some(tree) = parts.get::<TreeWindow>().tree.borrow().clone() else { return };
-        let file = private_file::file_in(kept, folder);
-        let _ = tree.update(cx, |tree, cx| tree.keep_folders_in(file, cx));
+        let older = older.as_ref().map(|older| private_file::file_in(older, folder));
+        let _ = tree.update(cx, |tree, cx| tree.keep_folders_of(folder.to_path_buf(), older, cx));
     }));
 }
 

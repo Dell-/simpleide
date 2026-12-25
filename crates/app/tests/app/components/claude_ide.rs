@@ -29,8 +29,28 @@ fn window_with(
     folder: &Path,
     cx: &mut TestAppContext,
 ) -> Fixture {
+    window_at(components, home, None, folder, cx)
+}
+
+/// `window_with` that keeps the project's state between launches: it has the app's own folder.
+fn window_keeping(
+    components: &'static [contract::Component],
+    home: &Path,
+    folder: &Path,
+    cx: &mut TestAppContext,
+) -> Fixture {
+    window_at(components, home, Some(&home.join(".simple-ide")), folder, cx)
+}
+
+fn window_at(
+    components: &'static [contract::Component],
+    home: &Path,
+    app_home: Option<&Path>,
+    folder: &Path,
+    cx: &mut TestAppContext,
+) -> Fixture {
     cx.executor().allow_parking();
-    let launch = Launch::prepare(components, &Choices::all_on(), Arc::new(UserFacts::new(Some(home), None))).unwrap();
+    let launch = Launch::prepare(components, &Choices::all_on(), Arc::new(UserFacts::new(Some(home), app_home))).unwrap();
     cx.update(|cx| {
         ::frame::test_support::init_prepared(cx, None, &launch);
         terminal_component::test_support::use_shell(cx, "/bin/sh");
@@ -192,15 +212,18 @@ fn a_terminal_brought_back_knows_the_port(cx: &mut TestAppContext) {
     std::fs::create_dir(home.join(".claude")).unwrap();
     let (_guard, folder) = dir();
     for name in ["first", "second"] {
-        let app = window_with(WITH_TERMINALS, &home, &folder, cx);
+        let app = window_keeping(WITH_TERMINALS, &home, &folder, cx);
         app.wait_until("the lock file", cx, |_, _| locks(&home).len() == 1);
         let port = told_port(&environment(&app, &folder, name, cx)).to_string();
         assert_eq!(locks(&home)[0].file_stem().unwrap().to_str(), Some(port.as_str()), "{name}");
+        if name == "first" {
+            app.split(app.panels(cx)[0].id, cx);
+        }
         app.frame(cx);
         cx.update_window(app.window.into(), |_, window, _| window.remove_window()).unwrap();
         cx.run_until_parked();
     }
-    assert!(home.join(".local/state/simple-ide/layouts").read_dir().is_ok_and(|mut kept| kept.next().is_some()));
+    assert!(folder.join(".side/layout").exists());
 }
 
 // Breaks (bug): in a window without a link `claude` connects to the editor the program was started from.

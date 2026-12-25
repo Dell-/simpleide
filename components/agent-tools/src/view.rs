@@ -39,10 +39,13 @@ pub(crate) fn make(window: &Rc<AgentsWindow>, cx: &mut App) -> AnyView {
     view.into()
 }
 
-/// The running program, read before an update can replace the file and change its name.
+/// The running program, by a path that an update leaves valid: read before one can replace the file and change its
+/// name.
 fn program() -> &'static PathBuf {
     static PROGRAM: OnceLock<PathBuf> = OnceLock::new();
-    PROGRAM.get_or_init(|| std::env::current_exe().unwrap_or_else(|_| "simple-ide".into()))
+    PROGRAM.get_or_init(|| {
+        std::env::current_exe().map_or_else(|_| "simple-ide".into(), |program| update::lasting_path(&program))
+    })
 }
 
 /// The commands that connect an agent, once for all projects.

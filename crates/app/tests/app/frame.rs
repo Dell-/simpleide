@@ -18,7 +18,7 @@ mod hosting;
 mod kind_strip;
 pub(crate) mod layout_keep;
 mod layout_keep_closed;
-mod layout_keep_labels;
+pub(crate) mod layout_keep_labels;
 mod layout_keep_names;
 mod layout_keep_unwritten;
 mod line_release;

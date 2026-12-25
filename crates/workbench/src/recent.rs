@@ -11,6 +11,7 @@ use crate::keyvalue::{self, Line};
 use crate::notices::display_path;
 use crate::os;
 use crate::places::Places;
+use crate::private_file::write_file;
 
 /// The pause between two tries for the lock.
 const LOCK_RETRY: Duration = Duration::from_millis(5);
@@ -184,6 +185,15 @@ impl RecentList {
         }
         keyvalue::encode(&lines)
     }
+}
+
+/// Copies the list an older build kept in `old` to a `place` that has none yet; the old file stays.
+pub fn adopt(place: &Places, old: &Places) -> io::Result<()> {
+    let (file, old) = (list_file(place), list_file(old));
+    if file.exists() || !old.exists() {
+        return Ok(());
+    }
+    write_file(&file, &fs::read_to_string(old)?)
 }
 
 /// The list file of `place`: `<state>/recent-projects`.

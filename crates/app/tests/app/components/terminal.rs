@@ -17,6 +17,8 @@ mod host_helper_linux;
 #[cfg(all(target_os = "linux", feature = "terminal"))]
 mod host_reasons;
 #[cfg(all(target_os = "linux", feature = "terminal"))]
+mod host_wait;
+#[cfg(all(target_os = "linux", feature = "terminal"))]
 mod hosted;
 #[cfg(all(target_os = "linux", feature = "terminal"))]
 mod hosted_private;

@@ -4,6 +4,28 @@ What a user sees change, newest first.
 
 ## Unreleased
 
+## 0.5.83
+- macOS: the app can be installed and updated with Homebrew: `brew install dell-/tap/simple-ide`. The update button then names the command: `brew upgrade dell-/tap/simple-ide`.
+
+## 0.5.82
+- A terminal an agent opened can be made your own: "Keep as Mine" on its badge or in its tab's menu. It is then like the ones you opened, and agents ask before they touch it.
+- "Give to Agent" in the menu of a terminal's tab lets agents work in any terminal of yours without asking, until you take it back.
+- "Open with Agent" in the menu of the file tree starts Claude Code, Codex, Gemini CLI or another agent in a terminal of that folder. It lists only the agents that are installed.
+- The special items of the menus have icons: Open in Terminal, New File and New Folder in the tree, Split, Move and the agents' items on a tab.
+
+## 0.5.81
+- Windows: the app starts without a console window.
+- macOS: the release holds `Simple IDE.app`, which starts without Terminal. Install it by hand once in place of the program you unpacked before.
+- macOS: a terminal starts a login shell, so it finds the programs your profile puts on the `PATH` when the app is started from Finder.
+
+## 0.5.80
+- The recently opened projects are now remembered on macOS and Windows too. The list is kept in `.simple-ide` in your home folder on every system.
+- What belongs to a project is kept in the project, in its folder `.side`, on every system: the open tabs, the panels and the expanded folders of the tree. The folder appears at the first change you make to them, not when you open a project. What an older version kept on Linux and macOS comes back.
+- A tab of a file outside the project does not come back with the project any more.
+
+## 0.5.79
+- On a very busy disk a new terminal waits for its host as long as it needs instead of giving up after 2 seconds (Linux).
+
 ## 0.5.78
 - On macOS and Windows the app now updates itself as on Linux: it downloads the new version, installs it at a click of Update and restarts into it. It does so in the folder you unpacked it into and keeps its files there in `.simple-ide`.
 

@@ -6,14 +6,19 @@ use std::rc::Rc;
 use contract::points::BusyProbe;
 use contract::{ActionState, ItemEnded, Notice, Ports, PostNotice, TabLead, TabLook, TerminalTarget, WorkItem};
 use gpui_kit::assets::IconName;
-use gpui_kit::{AnyView, App, AppContext as _, Entity, FocusHandle, Focusable as _, Subscription};
+use gpui_kit::{AnyView, App, AppContext as _, Entity, FocusHandle, Focusable as _, Subscription, Window};
 
 use crate::names::Names;
+use crate::service;
+use crate::tab::control::KEEP;
 use crate::tab::{Label, TabEvent, TerminalTab};
 use crate::window_state::TerminalWindow;
 
 /// The panel action that starts a new shell in the tab.
 pub(crate) const RESTART: &str = "restart";
+
+/// The row of the tab's menu that lets agents use the terminal as one of theirs.
+const GIVE: &str = "Give to Agent";
 
 pub(crate) struct TerminalItem {
     tab: Entity<TerminalTab>,
@@ -69,7 +74,13 @@ fn watch(
         TabEvent::Started(view) => window.started(row, view, cx),
         TabEvent::Failed(failure) => window.failed_to_start(row, failure, &notices, cx),
         TabEvent::Named => window.rename(row, &label.borrow().full()),
-        TabEvent::Ended => ended.report(cx),
+        TabEvent::Kept => window.kept_by_user(row),
+        // An agent may choose when its shell ends: the next keys of the user must not go to another terminal then.
+        TabEvent::Ended => {
+            if !window.programs_tab(row).is_some_and(|tab| service::has_keys(&tab, cx).unwrap_or(true)) {
+                ended.report(cx);
+            }
+        }
         TabEvent::Left(view) => window.let_go(row, view),
     })
 }
@@ -89,6 +100,20 @@ impl WorkItem for TerminalItem {
         self.window.rename(self.row, &names.full());
     }
 
+    fn tab_act(&self, cx: &App) -> Option<(&'static str, IconName)> {
+        let agents = self.window.opened_by(self.row).is_some();
+        (!self.tab.read(cx).has_no_shell()).then_some(if agents { (KEEP, IconName::UserRound) } else { (GIVE, IconName::Bot) })
+    }
+
+    fn use_tab_act(&mut self, window: &mut Window, cx: &mut App) {
+        if self.window.opened_by(self.row).is_some() {
+            self.tab.update(cx, |tab, cx| tab.keep(window, cx));
+        } else {
+            self.window.given_to_agents(self.row);
+            self.tab.update(cx, |tab, cx| tab.give(window, cx));
+        }
+    }
+
     fn kept_label(&self, _: &App) -> String {
         self.label.borrow().kept().into()
     }
@@ -104,6 +129,8 @@ impl WorkItem for TerminalItem {
     fn tab(&self, cx: &App) -> TabLook {
         let by = self.window.opened_by(self.row);
         let tab = self.tab.read(cx);
+        let given = tab.is_given();
+        let whose = |by: &str| if given { "You gave it to agents".into() } else { format!("Opened by {by}") };
         let (asked, user) = (tab.is_asked_for(), tab.user_has_it());
         // Before the name, which the agent chose.
         let state = match (asked, user) {
@@ -117,7 +144,7 @@ impl WorkItem for TerminalItem {
             label: self.title(),
             description: None,
             mark: None,
-            tooltip: (self.label.borrow().full(), by.as_ref().map(|by| format!("{state}Opened by {by}"))),
+            tooltip: (self.label.borrow().full(), by.as_ref().map(|by| format!("{state}{}", whose(by)))),
             lead: by.map(|_| lead),
             icon_only: None,
         }

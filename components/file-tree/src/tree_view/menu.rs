@@ -2,16 +2,21 @@
 //! folder.
 
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use file_tree::Row;
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::*;
 use theme::menu::{Menu, MenuEvent, MenuRow, Opening as MenuOpening, Outside};
 
+/// The row with a level of the installed agents; there only when there is one.
+const AGENTS: &str = "Open with Agent";
 /// The tree's own rows, above the contributions', in groups: make, open, copy, paths, change.
-const OWN: [&str; 10] = [
+const OWN: [&str; 11] = [
     "New File...",
     "New Folder...",
     "Open in Terminal",
+    AGENTS,
     "Copy",
     "Paste",
     "Copy Name",
@@ -22,19 +27,35 @@ const OWN: [&str; 10] = [
 ];
 const GROUP_STARTS: [&str; 4] = ["Open in Terminal", "Copy", "Copy Name", "Rename..."];
 
-fn own_rows(root: bool) -> Vec<MenuRow> {
-    OWN.iter()
-        .enumerate()
-        .map(|(index, text)| {
-            let row = MenuRow::new(*text);
-            let row = if GROUP_STARTS.contains(text) { row.starting_group() } else { row };
-            if matches!(OWN[index], "Copy" | "Rename..." | "Delete") && root { row.disabled("Not for the open folder itself.") } else { row }
+/// Of the rows that are the app's own; those every program has (Copy, Rename) go without.
+fn icon(row: &str) -> Option<Lucide> {
+    match row {
+        "New File..." => Some(Lucide::FilePlus),
+        "New Folder..." => Some(Lucide::FolderPlus),
+        "Open in Terminal" => Some(Lucide::Terminal),
+        AGENTS => Some(Lucide::Bot),
+        _ => None,
+    }
+}
+
+fn own(agents: &[Agent]) -> impl Iterator<Item = &'static str> {
+    OWN.into_iter().filter(move |text| *text != AGENTS || !agents.is_empty())
+}
+
+fn own_rows(root: bool, agents: &[Agent]) -> Vec<MenuRow> {
+    own(agents)
+        .map(|text| {
+            let row = MenuRow { icon: icon(text), ..MenuRow::new(text) };
+            let row = if text == AGENTS { row.with_children(agents.iter().map(|agent| MenuRow::new(agent.name)).collect()) } else { row };
+            let row = if GROUP_STARTS.contains(&text) { row.starting_group() } else { row };
+            if matches!(text, "Copy" | "Rename..." | "Delete") && root { row.disabled("Not for the open folder itself.") } else { row }
         })
         .collect()
 }
 
 use super::TreeView;
 use super::row::{ROW_HEIGHT, name_x};
+use crate::agents::{self, Agent};
 use crate::folder_menu;
 
 /// The folder menu while it is open, including its folder path.
@@ -42,6 +63,7 @@ pub(super) struct OpenMenu {
     pub(super) menu: Entity<Menu>,
     pub(super) path: PathBuf,
     pub(super) folder: bool,
+    agents: Rc<[Agent]>,
     #[cfg(feature = "test-support")]
     pub(super) row: String,
     #[cfg(feature = "test-support")]
@@ -53,6 +75,16 @@ impl TreeView {
     /// The row at `index` when it is a folder or a link to a folder that was read; a message row is not.
     pub(super) fn folder_row(&self, index: usize) -> Option<&Row> {
         self.rows.get(index).filter(|row| row.kind.is_folder() && row.message.is_none())
+    }
+
+    pub(super) fn look_for_agents(&self, cx: &mut Context<Self>) {
+        let launch = self.ports.launch.clone();
+        let found = cx.background_spawn(async move { agents::installed(|name| launch.var(name)) });
+        cx.spawn(async move |this, cx| {
+            let found = found.await;
+            let _ = this.update(cx, |this, _| this.agents = found.into());
+        })
+        .detach();
     }
 
     /// Opens the menu of the row at `index` (the open folder itself when none) with its top-left at `at`, instead of
@@ -87,10 +119,14 @@ impl TreeView {
         let is_root = path.as_os_str().is_empty();
         let (rows_of, parts_of, ports_of) = (folder, self.parts.clone(), self.ports.clone());
         let this = cx.weak_entity();
+        // The rows stay in their places while the menu is open: a program installed now is in the next one.
+        let agents = self.agents.clone();
+        let shown = agents.clone();
+        self.look_for_agents(cx);
         let menu = cx.new(|cx| {
             Menu::new(
                 move |cx| {
-                    let mut rows = own_rows(is_root);
+                    let mut rows = own_rows(is_root, &shown);
                     let given = folder_menu::of(is_folder, &ports_of);
                     let mut more = folder_menu::rows(&folder_menu::entries(given, &rows_of, &parts_of, &ports_of, cx));
                     if let Some(first) = more.first_mut() {
@@ -125,6 +161,7 @@ impl TreeView {
             menu,
             path,
             folder: is_folder,
+            agents,
             #[cfg(feature = "test-support")]
             row: name,
             #[cfg(feature = "test-support")]
@@ -149,11 +186,11 @@ impl TreeView {
             window.focus(&restore, cx);
         }
         cx.notify();
-        if let Some(own) = path.first().copied().filter(|first| *first < OWN.len()) {
+        if let Some(own) = path.first().and_then(|first| own(&open.agents).nth(*first)) {
             let name = folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             let root = open.path.as_os_str().is_empty();
             let dir = if open.folder { folder.clone() } else { folder.parent().unwrap_or(&self.root).to_path_buf() };
-            match OWN[own] {
+            match own {
                 "Copy Name" => super::create::copy(name, cx),
                 "Copy" => {
                     let all = self.covered(&open.path).iter().map(|p| p.display().to_string()).collect::<Vec<_>>();
@@ -162,7 +199,12 @@ impl TreeView {
                 "Copy Path" => super::create::copy(folder.display().to_string(), cx),
                 "Copy Relative Path" => super::create::copy(open.path.display().to_string(), cx),
                 "Paste" => self.paste(dir, window, cx),
-                "Open in Terminal" => contract::renames::open_terminal_in(dir, cx),
+                "Open in Terminal" => contract::renames::open_terminal_in(dir, None, cx),
+                AGENTS => {
+                    if let Some(agent) = path.get(1).and_then(|place| open.agents.get(*place)) {
+                        contract::renames::open_terminal_in(dir, Some(agent.command.clone()), cx);
+                    }
+                }
                 "Rename..." | "Delete" if root => {}
                 "Rename..." => self.start_rename(folder.clone(), window, cx),
                 "Delete" => {
@@ -178,7 +220,7 @@ impl TreeView {
             return;
         }
         let mut path = path.to_vec();
-        path[0] -= OWN.len();
+        path[0] -= own(&open.agents).count();
         let path = path.as_slice();
         let is_folder = open.folder;
         let given = folder_menu::of(is_folder, &self.ports);

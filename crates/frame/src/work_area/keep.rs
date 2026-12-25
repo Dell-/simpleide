@@ -1,8 +1,9 @@
 //! The work area's layout as text between launches: the tree, each panel's kind, its tabs (a file
-//! kind's tab names its file), the active and preview tabs and the hidden and focused flags; after the tree, the
+//! kind's tab names its file, relative to the project), the active and preview tabs and the hidden and focused flags; after the tree, the
 //! labels of the other kinds' tabs.
 
 use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
 
 use contract::TabMark;
 use layout::{Axis, ItemId, Layout, SavedNode, SavedPanel};
@@ -24,12 +25,12 @@ pub enum Kept {
 }
 
 impl WorkArea {
-    /// The layout as lines; empty when nothing is open.
-    pub fn keep_text(&self, cx: &App) -> String {
+    /// The layout of `project` as lines; empty when nothing is open.
+    pub fn keep_text(&self, project: &Path, cx: &App) -> String {
         let mut out = String::new();
         let mut labels = Vec::new();
-        if let Some(saved) = self.layout.export().and_then(|saved| self.writable(saved, cx)) {
-            self.write_node(&saved, &mut out, &mut labels, cx);
+        if let Some(saved) = self.layout.export().and_then(|saved| self.writable(saved, project, cx)) {
+            self.write_node(&saved, project, &mut out, &mut labels, cx);
         }
         // After the tree, where an older version ignores them: it may be put back by a failed restart.
         for (number, label) in labels.iter().enumerate() {
@@ -40,20 +41,20 @@ impl WorkArea {
         out
     }
 
-    /// `node` without the file tabs whose path holds a line break, which a tab line cannot say, and those that ask; made whole as
-    /// `to_saved` does for what it reads.
-    fn writable(&self, node: SavedNode, cx: &App) -> Option<SavedNode> {
+    /// `node` without the file tabs that no line can name (`relative`) and those that ask; made whole as `to_saved` does
+    /// for what it reads.
+    fn writable(&self, node: SavedNode, project: &Path, cx: &App) -> Option<SavedNode> {
         match node {
             SavedNode::Split { axis, children } => {
                 let children: Vec<_> = children
                     .into_iter()
-                    .filter_map(|(child, share)| Some((self.writable(child, cx)?, share)))
+                    .filter_map(|(child, share)| Some((self.writable(child, project, cx)?, share)))
                     .collect();
                 (!children.is_empty()).then_some(SavedNode::Split { axis, children })
             }
             SavedNode::Panel(mut panel) => {
                 if self.kinds.get(panel.kind).is_hint() {
-                    let cut = |item: &ItemId| self.path_of(*item, cx).is_none_or(|path| path.contains(['\n', '\r']));
+                    let cut = |item: &ItemId| self.path_of(*item, cx).and_then(|path| relative(project, &path)).is_none();
                     let active = panel.items.iter().take(panel.active).filter(|item| !cut(item)).count();
                     panel.items.retain(|item| !cut(item));
                     panel.active = active.min(panel.items.len().checked_sub(1)?);
@@ -70,14 +71,21 @@ impl WorkArea {
     }
 
     /// `labels` gets one entry per tab line written: the tab's label, none for a file kind.
-    fn write_node(&self, node: &SavedNode, out: &mut String, labels: &mut Vec<Option<String>>, cx: &App) {
+    fn write_node(
+        &self,
+        node: &SavedNode,
+        project: &Path,
+        out: &mut String,
+        labels: &mut Vec<Option<String>>,
+        cx: &App,
+    ) {
         match node {
             SavedNode::Split { axis, children } => {
                 let axis = if *axis == Axis::Row { "row" } else { "column" };
                 out.push_str(&format!("split {axis} {}\n", children.len()));
                 for (child, share) in children {
-                    out.push_str(&format!("share {share}\n"));
-                    self.write_node(child, out, labels, cx);
+                    out.push_str(&format!("share {:.0}\n", share * SHARES));
+                    self.write_node(child, project, out, labels, cx);
                 }
             }
             SavedNode::Panel(panel) => {
@@ -95,7 +103,7 @@ impl WorkArea {
                     panel.items.len()
                 ));
                 for item in &panel.items {
-                    let path = kind.is_hint().then(|| self.path_of(*item, cx));
+                    let path = kind.is_hint().then(|| relative(project, &self.path_of(*item, cx)?));
                     let label = (!kind.is_hint()).then(|| self.tabs.get(item).map(|tab| tab.item.kept_label(cx)));
                     labels.push(label.flatten());
                     match path.flatten() {
@@ -171,6 +179,58 @@ impl WorkArea {
         self.restoring = false;
         self.refocus = true;
         cx.notify();
+    }
+}
+
+/// A split's shares are written as whole parts of this many.
+const SHARES: f32 = 10_000.;
+
+/// `path` from `project` on, its names joined by `/`; none for a file outside the project and a name with a line break.
+fn relative(project: &Path, path: &str) -> Option<String> {
+    let inside = Path::new(path).strip_prefix(project).ok()?;
+    let names: Option<Vec<&str>> = inside.components().map(|part| part.as_os_str().to_str()).collect();
+    let line = names?.join("/");
+    match line.as_str() {
+        "" => None,
+        // A tab line of its own meaning.
+        "-" => Some("./-".into()),
+        _ => (!line.contains(['\n', '\r'])).then_some(line),
+    }
+}
+
+/// The file of `project` that a tab line names; none when it is not a path below the project.
+fn below(project: &Path, line: &str) -> Option<String> {
+    let mut path = PathBuf::from(project);
+    for part in Path::new(line).components() {
+        match part {
+            Component::Normal(name) => path.push(name),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    (path != project).then(|| path.to_string_lossy().into_owned())
+}
+
+impl Kept {
+    /// The tree with the full paths of its files; none when a tab names a file that is not below `project`.
+    pub fn in_project(self, project: &Path) -> Option<Kept> {
+        Some(match self {
+            Kept::Split(axis, children) => {
+                let children: Option<Vec<_>> =
+                    children.into_iter().map(|(child, share)| Some((child.in_project(project)?, share))).collect();
+                Kept::Split(axis, children?)
+            }
+            Kept::Panel { kind, hidden, active, focused, preview, tabs } => {
+                let tabs: Option<Vec<_>> = tabs
+                    .into_iter()
+                    .map(|tab| match tab {
+                        Some(line) => below(project, &line).map(Some),
+                        None => Some(None),
+                    })
+                    .collect();
+                Kept::Panel { kind, hidden, active, focused, preview, tabs: tabs? }
+            }
+        })
     }
 }
 

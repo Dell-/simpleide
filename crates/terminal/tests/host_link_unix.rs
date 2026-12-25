@@ -123,7 +123,8 @@ fn a_helper_that_does_not_exist_is_a_start_error_with_a_reason() {
     let dir = private_dir();
     let (helper, runtime) = (dir.path().join("no-such-helper"), dir.path().to_path_buf());
     let env = temp_home_env(&runtime);
-    let verdict = bounded(move || HostLink::start(&helper, &runtime, &env, Instant::now() + LIMIT));
+    let deadline = Instant::now() + LIMIT;
+    let verdict = bounded(move || HostLink::start(&helper, &runtime, &env, &|| Instant::now() < deadline));
     match verdict.recv_timeout(LIMIT) {
         Ok(Err(LinkError::Start(StartFault::System(reason)))) => assert!(!reason.is_empty()),
         got => panic!("expected a start error, got {got:?}"),
@@ -138,7 +139,8 @@ fn a_helper_that_exits_at_once_is_a_start_error_with_a_reason() {
     let helper = script(dir.path(), "exits-at-once", "exit 3");
     let runtime = dir.path().to_path_buf();
     let env = temp_home_env(&runtime);
-    let verdict = bounded(move || HostLink::start(&helper, &runtime, &env, Instant::now() + LIMIT));
+    let deadline = Instant::now() + LIMIT;
+    let verdict = bounded(move || HostLink::start(&helper, &runtime, &env, &|| Instant::now() < deadline));
     match verdict.recv_timeout(LIMIT) {
         Ok(Err(LinkError::Start(StartFault::Ended { status }))) => assert!(status.contains('3'), "{status}"),
         got => panic!("expected a start error, got {got:?}"),
@@ -183,7 +185,8 @@ fn the_helper_starts_in_its_own_session_with_its_standard_streams_on_null() {
     let helper = script(dir.path(), "stand-in", &body);
     let runtime = dir.path().to_path_buf();
     let env = temp_home_env(&runtime);
-    let verdict = bounded(move || HostLink::start(&helper, &runtime, &env, Instant::now() + LIMIT));
+    let deadline = Instant::now() + LIMIT;
+    let verdict = bounded(move || HostLink::start(&helper, &runtime, &env, &|| Instant::now() < deadline));
     let started = Instant::now();
     while !record.exists() {
         assert!(started.elapsed() < LIMIT, "the stand-in never ran (start returned {:?})", verdict.try_recv());

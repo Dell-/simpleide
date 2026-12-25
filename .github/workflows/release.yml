@@ -96,6 +96,14 @@ jobs:
           reported=$(target/release/simple-ide --version)
           echo "$reported"
           [[ "$reported" == "simple-ide $VERSION" ]]
+      - name: Check that Windows opens no console for the program
+        if: runner.os == 'Windows'
+        run: |
+          # The PE header starts where the four bytes at 0x3c say; its field "Subsystem" is 2 for a window, 3 for a console.
+          header=$(od -An -tu4 -j60 -N4 target/release/simple-ide.exe)
+          subsystem=$(od -An -tu2 -j$((header + 92)) -N2 target/release/simple-ide.exe)
+          echo "subsystem $((subsystem))"
+          ((subsystem == 2))
       - name: Test the save, which only Windows can show
         if: runner.os == 'Windows'
         run: |
@@ -104,6 +112,9 @@ jobs:
       - name: Test the update of a running program where it lies
         if: runner.os != 'Linux'
         run: cargo test --release --locked -p update --test in_place
+      - name: Test the shell of an app that Finder started
+        if: runner.os == 'macOS'
+        run: cargo test --release --locked -p terminal --test login_shell_macos
       - name: Pack
         run: |
           mkdir dist
@@ -121,12 +132,23 @@ jobs:
           else
             tools/install/release-manifest.sh "target/release/${files[0]}" "$VERSION" texts/notes >"dist/simple-ide-$PLATFORM.2.manifest"
           fi
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            tools/install/macos-app.sh target/release "dist/${ARCHIVE%.tar.gz}.app.zip" "${files[@]}"
+          fi
           cp LICENSE NOTICE target/release/
           tar -czf "dist/$ARCHIVE" -C target/release "${files[@]}" LICENSE NOTICE
           cd dist
           # macOS has only shasum, Windows only sha256sum.
           if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
-          "${sum[@]}" "$ARCHIVE" >"$ARCHIVE.sha256"
+          for file in *.tar.gz *.zip; do
+            [[ ! -f "$file" ]] || "${sum[@]}" "$file" >"$file.sha256"
+          done
+      - name: Open the packed app as Finder does
+        if: runner.os == 'macOS'
+        run: tools/install/check-macos-app.sh "dist/${ARCHIVE%.tar.gz}.app.zip" target/release/simple-ide
+      - name: Install the packed app with Homebrew
+        if: runner.os == 'macOS'
+        run: tools/install/check-homebrew.sh "dist/${ARCHIVE%.tar.gz}.app.zip" "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ matrix.platform }}
@@ -157,6 +179,7 @@ jobs:
           archives=(*.tar.gz)
           manifests=(*.2.manifest)
           [[ ${#archives[@]} == 3 && ${#manifests[@]} == 3 && -f simple-ide-linux-x86_64.2.manifest ]]
+          [[ -f "simple-ide-${TAG#v}-macos-aarch64.app.zip" ]]
           sha256sum -c ./*.sha256
           # Again, for a run repeated later: an older version must never become the latest.
           releases=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | "\(.draft) \(.tag_name)"')

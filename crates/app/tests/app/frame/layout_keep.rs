@@ -1,13 +1,12 @@
 //! The kept layout: what is open in a folder comes back when the folder is
-//! opened again. The state folder is the scratch one of `scratch_env` (never the user's); the folder is told apart by its
-//! own temporary path, so parallel tests do not meet.
+//! opened again.
 
 use std::time::Duration;
 
 use contract::Opening;
 
+use super::layout_keep_labels::{kept_text, open_in, seed, seed_older};
 use super::*;
-use crate::scratch_env::scratch;
 
 pub(crate) const ALL: &[contract::Component] =
     &[file_tree_component::COMPONENT, terminal_component::COMPONENT, editor_component::COMPONENT];
@@ -46,10 +45,9 @@ impl Fixture {
 // panels side by side come back as one).
 #[gpui_kit::test]
 fn the_terminals_their_arrangement_and_the_open_files_come_back_when_the_folder_is_opened_again(cx: &mut TestAppContext) {
-    scratch();
     let (_guard, folder) = two_files();
     std::fs::write(folder.join("c.ppm"), b"P6\n1 1\n255\nabc").unwrap();
-    let first = open_list(cx, ALL, Some(&folder));
+    let first = open_keeping(cx, ALL, Some(&folder));
     first.wait_for_files("listing", cx, |a, cx| a.tree_names(cx).len() == 3);
     let panel = first.panels(cx)[0].id;
     first.split(panel, cx);
@@ -59,7 +57,7 @@ fn the_terminals_their_arrangement_and_the_open_files_come_back_when_the_folder_
     first.wait_until("five tabs", cx, |a, cx| a.all_tabs(cx).len() == 5);
     first.frame(cx);
 
-    let second = open_list(cx, ALL, Some(&folder));
+    let second = open_keeping(cx, ALL, Some(&folder));
     second.wait_until("the kept tabs", cx, |a, cx| {
         cx.executor().advance_clock(Duration::from_millis(100));
         a.all_tabs(cx).len() == 5
@@ -77,9 +75,8 @@ fn the_terminals_their_arrangement_and_the_open_files_come_back_when_the_folder_
 // or drops the whole layout), or comes back as a tab with nothing in it.
 #[gpui_kit::test]
 fn a_kept_file_that_is_gone_is_left_out_and_the_rest_comes_back(cx: &mut TestAppContext) {
-    scratch();
     let (_guard, folder) = two_files();
-    let first = open_list(cx, ALL, Some(&folder));
+    let first = open_keeping(cx, ALL, Some(&folder));
     first.wait_for_files("listing", cx, |a, cx| a.tree_names(cx).len() == 2);
     first.open_file(folder.join("a.txt").to_str().unwrap(), Opening::Keep, cx);
     first.open_file(folder.join("b.txt").to_str().unwrap(), Opening::Keep, cx);
@@ -87,7 +84,7 @@ fn a_kept_file_that_is_gone_is_left_out_and_the_rest_comes_back(cx: &mut TestApp
     first.frame(cx);
     std::fs::remove_file(folder.join("b.txt")).unwrap();
 
-    let second = open_list(cx, ALL, Some(&folder));
+    let second = open_keeping(cx, ALL, Some(&folder));
     second.pass_time(7, cx);
     assert_eq!(second.all_tabs(cx), ["a.txt", "sh 1"]);
     assert!(second.notices(cx).is_empty(), "{:?}", second.notices(cx));
@@ -97,28 +94,17 @@ fn a_kept_file_that_is_gone_is_left_out_and_the_rest_comes_back(cx: &mut TestApp
 // was removed from the project.
 #[gpui_kit::test]
 fn a_missing_folder_is_told_of_only_outside_the_project(cx: &mut TestAppContext) {
-    scratch();
     let ((_guard, folder), (_other, outside)) = (two_files(), dir());
+    let state = tempfile::tempdir().unwrap();
+    // Only an older build kept files outside the project.
     let kept = [folder.join("a.txt"), folder.join("sub/inner.txt"), outside.join("disk/far.txt")];
-    for path in &kept[1..] {
-        std::fs::create_dir(path.parent().unwrap()).unwrap();
-        std::fs::write(path, "x").unwrap();
-    }
-    let first = open_list(cx, ALL, Some(&folder));
-    first.wait_for_files("listing", cx, |a, cx| a.tree_names(cx).len() == 3);
-    for (count, path) in kept.iter().enumerate() {
-        first.open_file(path.to_str().unwrap(), Opening::Keep, cx);
-        first.wait_until("its tab", cx, |a, cx| a.all_tabs(cx).len() == count + 2);
-    }
-    first.frame(cx);
-    for path in &kept[1..] {
-        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    }
+    let tabs: String = kept.iter().map(|path| format!("tab {}\n", path.display())).collect();
+    seed_older(state.path(), &folder, &format!("side 240\npanel editor 0 0 1 3\n{tabs}"));
 
-    let second = open_list(cx, ALL, Some(&folder));
-    second.pass_time(7, cx);
-    assert_eq!(second.all_tabs(cx), ["a.txt", "sh 1"]);
-    let notices = second.notices(cx);
+    let app = open_in(cx, ALL, state.path(), &folder);
+    app.pass_time(7, cx);
+    assert_eq!(app.all_tabs(cx), ["a.txt"]);
+    let notices = app.notices(cx);
     assert!(notices.len() == 1 && notices[0].contains("far.txt"), "{notices:?}");
 }
 
@@ -126,10 +112,9 @@ fn a_missing_folder_is_told_of_only_outside_the_project(cx: &mut TestAppContext)
 // was in front is, also when a file before it is gone.
 #[gpui_kit::test]
 fn the_tabs_come_back_in_their_order_with_the_same_one_in_front(cx: &mut TestAppContext) {
-    scratch();
     let (_guard, folder) = two_files();
     std::fs::write(folder.join("c.txt"), "C").unwrap();
-    let first = open_list(cx, ALL, Some(&folder));
+    let first = open_keeping(cx, ALL, Some(&folder));
     first.wait_for_files("listing", cx, |a, cx| a.tree_names(cx).len() == 3);
     for name in ["c.txt", "a.txt", "b.txt"] {
         first.open_file(folder.join(name).to_str().unwrap(), Opening::Keep, cx);
@@ -142,12 +127,12 @@ fn the_tabs_come_back_in_their_order_with_the_same_one_in_front(cx: &mut TestApp
         let panel = app.panel_with("a.txt", cx);
         (panel.tabs, panel.active)
     };
-    let second = open_list(cx, ALL, Some(&folder));
+    let second = open_keeping(cx, ALL, Some(&folder));
     second.pass_time(1, cx);
     assert_eq!(file_tabs(&second, cx), (vec!["c.txt".into(), "a.txt".into(), "b.txt".into()], "a.txt".to_string()));
 
     std::fs::remove_file(folder.join("c.txt")).unwrap();
-    let third = open_list(cx, ALL, Some(&folder));
+    let third = open_keeping(cx, ALL, Some(&folder));
     third.pass_time(7, cx);
     assert_eq!(file_tabs(&third, cx), (vec!["a.txt".into(), "b.txt".into()], "a.txt".to_string()));
 }
@@ -156,14 +141,13 @@ fn the_tabs_come_back_in_their_order_with_the_same_one_in_front(cx: &mut TestApp
 // folders): it opens as before, one terminal.
 #[gpui_kit::test]
 fn a_folder_with_no_kept_layout_opens_with_its_one_terminal(cx: &mut TestAppContext) {
-    scratch();
     let (_guard, folder) = two_files();
-    let other = open_list(cx, ALL, Some(&folder));
+    let other = open_keeping(cx, ALL, Some(&folder));
     other.wait_for_files("listing", cx, |a, cx| a.tree_names(cx).len() == 2);
     other.open_file(folder.join("a.txt").to_str().unwrap(), Opening::Keep, cx);
     other.frame(cx);
     let (_guard2, fresh) = two_files();
-    let app = open_list(cx, ALL, Some(&fresh));
+    let app = open_keeping(cx, ALL, Some(&fresh));
     app.pass_time(1, cx);
     assert_eq!(app.all_tabs(cx), ["sh 1"]);
 }
@@ -172,24 +156,59 @@ fn a_folder_with_no_kept_layout_opens_with_its_one_terminal(cx: &mut TestAppCont
 // notice or leaves a window that does not draw. What happens to the kept file is not pinned.
 #[gpui_kit::test]
 fn a_kept_layout_of_editor_panels_only_opens_nothing_with_the_editor_off(cx: &mut TestAppContext) {
-    scratch();
     let (_guard, folder) = two_files();
-    let first = open_list(cx, ALL, Some(&folder));
+    let first = open_keeping(cx, ALL, Some(&folder));
     first.wait_for_files("listing", cx, |a, cx| a.tree_names(cx).len() == 2);
     first.open_file(folder.join("a.txt").to_str().unwrap(), Opening::Keep, cx);
     first.wait_until("two tabs", cx, |a, cx| a.all_tabs(cx).len() == 2);
     first.close_tab("sh 1", cx);
     first.wait_until("the file alone", cx, |a, cx| a.all_tabs(cx) == ["a.txt"]);
     first.frame(cx);
-    let control = open_list(cx, ALL, Some(&folder));
+    let control = open_keeping(cx, ALL, Some(&folder));
     control.pass_time(7, cx);
     assert_eq!(control.all_tabs(cx), ["a.txt"], "the kept layout holds the Editor's panel and nothing else");
 
-    let app = open_chosen(cx, ALL, &Choices::off(&["editor"]), Some(&folder));
+    let home = tempfile::tempdir().unwrap();
+    let (size, variables) = (size(px(1280.), px(800.)), [("HOME", home.path().as_os_str())]);
+    let without = Choices::off(&["editor"]);
+    let app = open_launched(cx, size, ALL, &without, &variables, "/bin/sh", ProjectsSetup::none(), Some(&folder));
     app.pass_time(7, cx);
     assert_eq!(app.folder(cx), Some(folder.clone()));
     assert!(app.notices(cx).is_empty(), "{:?}", app.notices(cx));
     assert!(app.all_tabs(cx).is_empty(), "no tab and no shell: {:?}", app.all_tabs(cx));
     assert!(app.shows("field", cx));
     assert_eq!(app.empty_lines(cx)[0], "Nothing is open.");
+}
+
+// Breaks (bug): opening a project and closing it again leaves a new folder in it, which version control shows.
+#[gpui_kit::test]
+fn opening_a_project_alone_writes_nothing_into_it(cx: &mut TestAppContext) {
+    let (_guard, folder) = two_files();
+    let app = open_keeping(cx, ALL, Some(&folder));
+    app.wait_for_files("listing", cx, |a, cx| a.tree_names(cx).len() == 2);
+    app.pass_time(2, cx);
+    assert!(!folder.join(".side").exists());
+}
+
+// Breaks (bug): a place outside the project gets into a file that others may read; or the file's line leads there.
+#[gpui_kit::test]
+fn a_file_outside_the_project_is_neither_kept_nor_opened(cx: &mut TestAppContext) {
+    let ((_guard, folder), (_other, other)) = (two_files(), two_files());
+    let app = open_keeping(cx, ALL, Some(&folder));
+    app.open_file(folder.join("a.txt").to_str().unwrap(), Opening::Keep, cx);
+    app.open_file(other.join("b.txt").to_str().unwrap(), Opening::Keep, cx);
+    app.wait_until("three tabs", cx, |a, cx| a.all_tabs(cx).len() == 3);
+    app.settle_layout(cx);
+    let text = kept_text(&folder);
+    assert!(text.contains("\ntab a.txt\n") && !text.contains("b.txt") && !text.contains(other.to_str().unwrap()), "{text}");
+
+    for line in [other.join("b.txt").to_str().unwrap(), "../b.txt"] {
+        let file = seed(&folder, &format!("side 240\npanel editor 0 0 1 1\ntab {line}\n"));
+        let before = std::fs::read(&file).unwrap();
+        let app = open_keeping(cx, ALL, Some(&folder));
+        app.pass_time(1, cx);
+        assert_eq!(app.all_tabs(cx), ["sh 1"], "{line}");
+        assert_eq!(app.notices(cx).len(), 1, "{line}");
+        assert_eq!(std::fs::read(&file).unwrap(), before, "left as it is until the layout is changed");
+    }
 }

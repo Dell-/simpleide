@@ -97,6 +97,8 @@ pub struct AppWindow {
     kept_text: String,
     layout_pending: Option<(PathBuf, String)>,
     layout_writing: bool,
+    /// The user was told that the layout cannot be saved: once per window.
+    layout_notice_shown: bool,
     restoring: bool,
     /// The last reading of the folder's kept file says to leave the file as it is.
     leave_kept_file: bool,
@@ -200,14 +202,25 @@ impl AppWindow {
         let title_elements =
             registry.of::<TitleBarElement>().iter().map(|make| make(&parts, &ports, restart.clone(), cx)).collect();
         cx.observe_global::<contract::renames::TerminalHere>(|this: &mut Self, cx| {
-            let Some(folder) = cx.global::<contract::renames::TerminalHere>().log.last().cloned() else { return };
+            let asked = cx.global::<contract::renames::TerminalHere>().log.last().cloned();
+            let Some((folder, line)) = asked else { return };
             if this.folder.is_gone() || !this.folder.path().is_some_and(|open| folder.starts_with(open)) {
                 return;
             }
             let kinds = this.kinds.clone();
             let Some(kind) = kinds.all().iter().find(|kind| kind.opens_with_folder).map(|kind| kind.id) else { return };
             let target = this.work.read(cx).first_panel_of(kind).map_or(NewAt::Open, NewAt::Tab);
-            this.add_item(kind, folder, target, None, cx);
+            let made = this.add_item(kind, folder, target, None, cx);
+            let shell = made.and_then(|item| this.work.read(cx).terminal_of(item));
+            if let (Some(shell), Some(line)) = (shell, line) {
+                let terminals = this.ports.terminals.clone();
+                // The port reads this window. The terminal keeps the line until its shell is there.
+                cx.defer(move |cx| {
+                    if terminals.paste(&shell, &line, cx).is_ok() {
+                        let _ = terminals.enter(&shell, cx);
+                    }
+                });
+            }
         })
         .detach();
         let home = registry.facts().var("HOME").map(PathBuf::from);
@@ -255,6 +268,7 @@ impl AppWindow {
             kept_text: String::new(),
             layout_pending: None,
             layout_writing: false,
+            layout_notice_shown: false,
             restoring: false,
             leave_kept_file: false,
             work: Self::new_work(&kinds, has_side_view, cx),

@@ -9,6 +9,29 @@ use crate::{Manifest, Version, os};
 /// The folder beside a program that updates itself where it lies; it holds all but the program and its helpers.
 const STATE: &str = ".simple-ide";
 
+/// Whether Homebrew put `own_exe` where it lies; `brew upgrade` then replaces it, and nothing else may.
+pub fn is_homebrew(own_exe: &Path) -> bool {
+    // Homebrew keeps every program in <its folder>/Cellar/<name>/<version> and leads there by links.
+    let real = own_exe.canonicalize().unwrap_or_else(|_| own_exe.into());
+    real.components().zip(real.components().skip(1)).any(|(folder, name)| {
+        folder.as_os_str() == "Cellar" && name.as_os_str() == PROGRAM
+    })
+}
+
+/// The path of `own_exe` that an update leaves valid. Homebrew removes the folder of the version it replaces, and leads
+/// from `opt/<name>` to the one installed now.
+pub fn lasting_path(own_exe: &Path) -> PathBuf {
+    let real = own_exe.canonicalize().unwrap_or_else(|_| own_exe.into());
+    let parts: Vec<_> = real.components().collect();
+    let cellar = parts.windows(2).position(|pair| pair[0].as_os_str() == "Cellar" && pair[1].as_os_str() == PROGRAM);
+    let Some(cellar) = cellar.filter(|cellar| parts.len() > cellar + 3) else { return own_exe.into() };
+    let mut lasting: PathBuf = parts[..cellar].iter().collect();
+    lasting.extend(["opt", PROGRAM]);
+    // After the name comes the version.
+    lasting.extend(&parts[cellar + 3..]);
+    if lasting.exists() { lasting } else { own_exe.into() }
+}
+
 /// The install layout: the program and its helpers in `dir`, everything else in `state`, which is `dir` itself where an
 /// install script made the folder.
 #[derive(Clone, Debug)]
@@ -24,12 +47,14 @@ impl Install {
         if os::has_installer() { os::user_install_dir().map(Install::at) } else { Install::beside(own_exe) }
     }
 
-    /// The program `own_exe` updated where it lies. `None` when it has another name, when cargo built it there, or when
-    /// nothing can be written there.
+    /// The program `own_exe` updated where it lies. `None` when it has another name, when cargo built it there, when
+    /// Homebrew installed it, or when nothing can be written there.
     pub fn beside(own_exe: &Path) -> Option<Install> {
         let own_exe = own_exe.canonicalize().ok()?;
         let dir = own_exe.parent()?;
-        if own_exe.file_name()? != os::program_file(PROGRAM).as_str() || dir.join(".cargo-lock").exists() {
+        if own_exe.file_name()? != os::program_file(PROGRAM).as_str() || dir.join(".cargo-lock").exists()
+            || is_homebrew(&own_exe)
+        {
             return None;
         }
         let install = Install { dir: dir.into(), state: dir.join(STATE) };

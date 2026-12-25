@@ -3,6 +3,8 @@
 use std::ffi::OsString;
 
 mod host;
+mod login;
+mod program;
 pub use host::shell_path;
 pub(crate) use host::{
     RuntimeFault, check_runtime, file_identity, helper_problem, is_own_socket, on_stop_signals, path_bytes,
@@ -21,6 +23,8 @@ pub(crate) fn shell_or_default(shell_var: Option<OsString>) -> String {
     }
 }
 
+pub(crate) use login::{missing_lang, shell_arguments};
+pub(crate) use program::{program_in, shell_word};
 #[cfg(unix)]
 pub(crate) use unix::{
     Listener, Process, Stream, ask_shell, exit_status, is_executable, make_blocking, own_uid, spawn_detached,

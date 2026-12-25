@@ -9,6 +9,9 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 use crate::places::RuntimeDirError;
 
+/// The environment variable that names the user's home.
+pub(crate) const HOME_VARIABLE: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+
 /// The per-user state folder (`<state home>/simple-ide`) from an injected environment; `None` where there is
 /// no home. Linux: an absolute `XDG_STATE_HOME`, else `$HOME/.local/state`.
 #[cfg(target_os = "linux")]
@@ -18,7 +21,7 @@ pub(crate) fn state_dir(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBu
     Some(state_home.join("simple-ide"))
 }
 
-/// Other systems have no arm yet: no home, so the app runs without a saved list.
+/// Other systems have no arm: what the app keeps there lies in `Places::prepare_app_home`.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn state_dir(_env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     None

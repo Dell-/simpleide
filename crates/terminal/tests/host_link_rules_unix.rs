@@ -109,8 +109,8 @@ fn recorded_pid(file: &Path) -> u32 {
 fn start_within(helper: PathBuf, runtime: PathBuf, bound: Duration) -> Result<(), LinkError> {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let env = temp_home_env(&runtime);
-        let _ = tx.send(HostLink::start(&helper, &runtime, &env, Instant::now() + bound).map(|_| ()));
+        let (env, deadline) = (temp_home_env(&runtime), Instant::now() + bound);
+        let _ = tx.send(HostLink::start(&helper, &runtime, &env, &|| Instant::now() < deadline).map(|_| ()));
     });
     rx.recv_timeout(LIMIT).expect("start returns")
 }
@@ -351,8 +351,8 @@ fn a_killed_host_is_lost_to_each_session_and_only_its_own_socket_is_removed() {
     let config_of_neighbour = HostConfig::new(runtime.path());
     let _neighbour = Neighbour(config_of_neighbour.stop.clone());
     std::thread::spawn(move || host::run(config_of_neighbour));
-    let env = temp_home_env(dir.path());
-    let link = Arc::new(HostLink::start(&helper, runtime.path(), &env, Instant::now() + LIMIT).expect("a host"));
+    let (env, deadline) = (temp_home_env(dir.path()), Instant::now() + LIMIT);
+    let link = Arc::new(HostLink::start(&helper, runtime.path(), &env, &|| Instant::now() < deadline).expect("a host"));
     let pid = recorded_pid(&pid_file);
     let sessions = [sh(dir.path(), &link), sh(dir.path(), &link)];
     assert!(!link.is_lost() && !sessions[0].host_lost());

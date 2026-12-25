@@ -55,7 +55,8 @@ fn recorded_environment(env: &[(String, String)]) -> HashMap<String, String> {
     let pairs = env.to_vec();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(HostLink::start(&helper, &runtime, &pairs, Instant::now() + LIMIT).map(|_| ()));
+        let deadline = Instant::now() + LIMIT;
+        let _ = tx.send(HostLink::start(&helper, &runtime, &pairs, &|| Instant::now() < deadline).map(|_| ()));
     });
     let started = Instant::now();
     while !record.exists() {

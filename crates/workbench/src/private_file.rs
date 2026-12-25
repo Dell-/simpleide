@@ -1,4 +1,4 @@
-//! A file of the user's own in the state folder, one for each opened folder: where it is and how it is written.
+//! A private file of the user's: how it is written, and where older builds kept one for each opened folder.
 
 use std::ffi::OsString;
 use std::io::{self, ErrorKind, Write as _};
@@ -29,7 +29,7 @@ pub fn folder_file(var: &dyn Fn(&str) -> Option<OsString>, kind: &str, folder: &
 }
 
 /// The folder of `file`, readable by the user alone: what is kept there is the user's text and names.
-pub fn make_private_folder(file: &Path) -> io::Result<()> {
+fn make_private_folder(file: &Path) -> io::Result<()> {
     let Some(folder) = file.parent() else { return Ok(()) };
     std::fs::create_dir_all(folder)?;
     set_mode(folder, 0o700)

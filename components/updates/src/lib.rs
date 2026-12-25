@@ -30,6 +30,8 @@ pub struct UpdateSetup {
     pub install: Option<Install>,
     /// Where this copy installs nothing: how a window learns of a new release. `None`: it does not ask.
     pub latest: Option<LatestRelease>,
+    /// Homebrew installed this copy, so its command replaces it.
+    pub homebrew: bool,
     pub own_version: Version,
     pub own_exe: PathBuf,
     pub step_limit: Duration,
@@ -51,6 +53,7 @@ impl UpdateSetup {
             install: install.clone(),
             latest: (!update::has_installer() && !developers && install.is_none())
                 .then(|| Arc::new(|| update::latest_release(update::download_from_github)) as LatestRelease),
+            homebrew: !update::has_installer() && update::is_homebrew(own_exe),
             own_version: Version::parse(env!("CARGO_PKG_VERSION")).expect("the workspace version is major.minor.patch"),
             own_exe: own_exe.clone(),
             step_limit: update::STEP_LIMIT,

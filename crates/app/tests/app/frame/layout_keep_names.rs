@@ -29,7 +29,7 @@ fn a_named_terminal_comes_back_with_its_name_and_an_empty_name_gives_it_an_own_o
     let first = open_in(cx, ALL, state.path(), &folder);
     first.name_tab("sh 1", "build", cx);
     cx.run_until_parked();
-    let text = kept_text(state.path());
+    let text = kept_text(&folder);
     assert!(text.ends_with("label 0 build\n"), "{text:?}");
 
     let second = open_in(cx, ALL, state.path(), &folder);
@@ -37,7 +37,7 @@ fn a_named_terminal_comes_back_with_its_name_and_an_empty_name_gives_it_an_own_o
     second.name_tab("build", "", cx);
     cx.run_until_parked();
     assert_eq!(second.tabs_by_panel(cx), [["sh 1"]]);
-    let text = kept_text(state.path());
+    let text = kept_text(&folder);
     assert!(text.ends_with("label 0 sh 1\n"), "{text:?}");
 }
 
@@ -126,7 +126,7 @@ fn a_tab_shows_the_name_of_the_session_in_it_and_the_layout_does_not_keep_it(cx:
     first.run("sh t.sh a", cx);
     shows("release work", cx);
     first.settle_layout(cx);
-    let text = kept_text(state.path());
+    let text = kept_text(&folder);
     assert!(text.ends_with("label 0 sh 1\n"), "{text:?}");
 
     let second = open_in(cx, ALL, state.path(), &folder);

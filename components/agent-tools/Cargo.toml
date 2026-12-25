@@ -20,3 +20,4 @@ gpui-kit.workspace = true
 log.workspace = true
 serde_json.workspace = true
 theme.workspace = true
+update = { path = "../../crates/update" }

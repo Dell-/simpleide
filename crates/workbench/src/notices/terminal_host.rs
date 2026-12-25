@@ -31,7 +31,6 @@ pub enum TerminalLaunchFault<'a> {
 pub enum HostFault<'a> {
     /// With the exit status as the system writes it.
     Ended(&'a str),
-    Silent,
     /// Another program answered in its place.
     Peer,
     /// With the system's text.
@@ -86,7 +85,6 @@ impl Notice {
             TerminalStartFault::Host(fault) => {
                 let reason = match fault {
                     HostFault::Ended(status) => format!("it ended at once ({status})"),
-                    HostFault::Silent => "no answer after 2 s".into(),
                     HostFault::Peer => "another program answered in its place".into(),
                     HostFault::System(text) => system_reason(text),
                 };
@@ -272,7 +270,6 @@ mod tests {
                 "Cannot start the terminal host: it ended at once (exit status: 1).",
                 host,
             ),
-            (S::Host(H::Silent), "Cannot start the terminal host: no answer after 2 s.", host),
             (S::Host(H::Peer), "Cannot start the terminal host: another program answered in its place.", host),
             (
                 S::Host(H::System("Exec format error (os error 8)")),

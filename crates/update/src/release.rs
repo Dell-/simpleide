@@ -65,7 +65,7 @@ fn fetch(
     }
     let updates = install.updates();
     let executables = manifest.executables();
-    let mut unpack = Command::new(os::tar());
+    let mut unpack = os::background(os::tar());
     unpack.arg("-xzf").arg(work.join(&archive)).arg("-C").arg(work);
     // After `--` a name of the manifest is never an option of `tar`.
     unpack.arg("--").args(executables.iter().map(|executable| os::program_file(executable.name)));
@@ -113,14 +113,14 @@ fn remove_stale(updates: &Path) {
 /// Downloads with the user's signed-in `gh`, else with `curl`.
 pub fn download_from_github(version: Option<&Version>, name: &str, into: &Path) -> bool {
     let limit = Duration::from_secs(15 * 60);
-    let mut gh = Command::new("gh");
+    let mut gh = os::background("gh");
     gh.args(["release", "download"]).args(version.map(|version| format!("v{version}")));
     gh.args(["--repo", REPOSITORY, "--clobber", "--pattern", name, "--dir"]).arg(into).env("GH_PROMPT_DISABLED", "1");
     if finishes(gh, limit) {
         return true;
     }
     let from = version.map_or("latest/download".into(), |version| format!("download/v{version}"));
-    let mut curl = Command::new("curl");
+    let mut curl = os::background("curl");
     curl.args(["-fsSL", "--proto", "=https", "--connect-timeout", "10", "-o"]).arg::<PathBuf>(into.join(name));
     curl.arg(format!("https://github.com/{REPOSITORY}/releases/{from}/{name}"));
     finishes(curl, limit)

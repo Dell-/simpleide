@@ -79,7 +79,7 @@ fn rig() -> Rig {
     let lingering = Arc::new(Mutex::new(HashMap::new()));
     let gate = Mutex::new(gate);
     let start_log = log.clone();
-    let start = move |request: Request| {
+    let start = move |request: Request, _: &dyn Fn() -> bool| {
         let number = request.number;
         EXIT.with(|exit| {
             exit.borrow_mut().get_or_insert_with(|| Exit(exited_tx.clone()));
@@ -302,4 +302,32 @@ fn an_opener_dropped_without_close_ends_its_thread_and_the_start_under_way() {
     assert_eq!(ended.recv_timeout(LIMIT), Ok(1));
     assert_eq!(exited.recv_timeout(LIMIT), Ok(()), "the thread ended");
     assert_eq!(begun.try_iter().count(), 0);
+}
+
+// Breaks (bug): a start that waits without a limit never learns that nobody is left to wait for it, and what it started
+// outlives the window.
+#[test]
+fn a_start_under_way_learns_that_its_opener_is_closed() {
+    for by_drop in [false, true] {
+        let (said_tx, said) = channel();
+        let start = move |(): (), open: &dyn Fn() -> bool| {
+            let _ = said_tx.send(open());
+            let begun = Instant::now();
+            while open() && begun.elapsed() < LIMIT * 2 {
+                thread::sleep(Duration::from_millis(1));
+            }
+            let _ = said_tx.send(open());
+        };
+        let opener = Opener::new(start, |()| -> Gone { Box::new(|| true) });
+        let _ticket = opener.ask(());
+        assert_eq!(said.recv_timeout(LIMIT), Ok(true), "before the close");
+        let closing = Instant::now();
+        if by_drop {
+            drop(opener);
+        } else {
+            opener.close(Instant::now() + LIMIT);
+        }
+        assert_eq!(said.recv_timeout(LIMIT), Ok(false), "after the close, dropped: {by_drop}");
+        assert!(closing.elapsed() < LIMIT / 2, "{:?}, dropped: {by_drop}", closing.elapsed());
+    }
 }

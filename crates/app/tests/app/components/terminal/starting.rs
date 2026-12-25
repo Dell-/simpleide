@@ -379,7 +379,7 @@ fn a_folder_change_while_a_terminal_waits_drops_it(cx: &mut TestAppContext) {
 }
 
 #[cfg(target_os = "linux")]
-fn close_takes(app: &Fixture, cx: &mut TestAppContext) -> Duration {
+pub(super) fn close_takes(app: &Fixture, cx: &mut TestAppContext) -> Duration {
     let closed = Instant::now();
     cx.update_window(app.window.into(), |_, window, _| window.remove_window()).unwrap();
     cx.run_until_parked();

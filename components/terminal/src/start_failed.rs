@@ -154,7 +154,6 @@ fn no_host(fault: &NoHost) -> TerminalStartFault<'_> {
     let host = TerminalStartFault::Host;
     match fault {
         NoHost::Link { error: LinkError::Start(StartFault::Ended { status }), .. } => host(HostFault::Ended(status)),
-        NoHost::Link { error: LinkError::Start(StartFault::Silent { .. }), .. } => host(HostFault::Silent),
         NoHost::Link { error: LinkError::Start(StartFault::System(text)) | LinkError::Io(text), .. } => {
             host(HostFault::System(text))
         }
@@ -167,6 +166,9 @@ fn no_host(fault: &NoHost) -> TerminalStartFault<'_> {
         }
         NoHost::Runtime(problem) => TerminalStartFault::Runtime(runtime_fault(problem)),
         NoHost::PathTooLong(folder) => TerminalStartFault::Runtime(RuntimeFault::PathTooLong(folder)),
-        NoHost::Lost | NoHost::Unanswered => TerminalStartFault::NotStarted,
+        // A start is silent only when its closed window gave it up, so nobody reads these words.
+        NoHost::Link { error: LinkError::Start(StartFault::Silent { .. }), .. } | NoHost::Lost | NoHost::Unanswered => {
+            TerminalStartFault::NotStarted
+        }
     }
 }

@@ -1,6 +1,5 @@
 //! The process-wide scratch of the tests that reach outside their own folder: a stand-in `gio` that "trashes"
-//! into a folder of the test run, and the run's state folder for the kept layouts, which `open_set_up` gives its windows
-//! in their launch facts. Made once; nothing here touches the user's trash or state.
+//! into a folder of the test run. Made once; nothing here touches the user's trash.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -9,18 +8,16 @@ use std::sync::OnceLock;
 pub(crate) struct Scratch {
     /// Where the stand-in `gio trash` moves what it is given.
     trash: PathBuf,
-    /// The `XDG_STATE_HOME` of the windows of this run.
-    pub(crate) state: PathBuf,
 }
 
 static SCRATCH: OnceLock<Scratch> = OnceLock::new();
 
-/// Installs the stand-in `gio` first on `PATH` and makes the state folder; later calls return the same.
+/// Installs the stand-in `gio` first on `PATH`; later calls return the same.
 pub(crate) fn scratch() -> &'static Scratch {
     SCRATCH.get_or_init(|| {
         let root = tempfile::tempdir().expect("scratch folder").keep();
-        let (bin, trash, state) = (root.join("bin"), root.join("trash"), root.join("state"));
-        for folder in [&bin, &trash, &state] {
+        let (bin, trash) = (root.join("bin"), root.join("trash"));
+        for folder in [&bin, &trash] {
             std::fs::create_dir_all(folder).unwrap();
         }
         // `gio trash [--] PATH...`: moves each path to `trash`, named by the path with `/` as `_` and the process id.
@@ -38,7 +35,7 @@ pub(crate) fn scratch() -> &'static Scratch {
         unsafe {
             std::env::set_var("PATH", path);
         }
-        Scratch { trash, state }
+        Scratch { trash }
     })
 }
 

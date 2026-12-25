@@ -96,7 +96,7 @@ impl UpdateView {
         let (primary, cancel) = (cx.focus_handle(), cx.focus_handle());
         // Install Update and Open Release Page end nothing, so Enter right after the click does them; Restart ends
         // programs and is never the default.
-        window.focus(if restart { &cancel } else { &primary }, cx);
+        window.focus(if restart || !self.has_primary(&offer) { &cancel } else { &primary }, cx);
         let deactivated = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.close_popover(cx);
@@ -244,7 +244,7 @@ impl UpdateView {
                     lines.push("What changed".into());
                     lines.extend(notes.iter().cloned());
                 }
-                lines.push(what_follows(&popover.offer, version));
+                lines.push(self.what_follows(&popover.offer, version));
             }
             Offer::Restart(_) => {
                 lines.extend(popover.unsaved.iter().map(|names| unsaved_row_line(names).text));
@@ -259,7 +259,10 @@ impl UpdateView {
         let Some(popover) = &self.popover else { return Vec::new() };
         let enabled = self.enabled();
         let discard = popover.unsaved.as_ref().map(|_| (close_text::RESTART_WITHOUT_SAVING.to_string(), enabled));
-        let mut buttons = vec![(self.primary_label(&popover.offer), enabled && popover.can_save)];
+        let mut buttons = Vec::new();
+        if self.has_primary(&popover.offer) {
+            buttons.push((self.primary_label(&popover.offer), enabled && popover.can_save));
+        }
         buttons.extend(discard);
         buttons.push(("Cancel".into(), enabled));
         buttons
@@ -310,6 +313,21 @@ impl UpdateView {
         }
     }
 
+    /// The line under the notes: what the primary button leaves to the user.
+    fn what_follows(&self, offer: &Offer, new: &Version) -> String {
+        let new = new.to_string();
+        match offer {
+            Offer::Page(_) if self.homebrew => text::install_by_homebrew(&new),
+            Offer::Page(_) => text::install_by_hand(&new),
+            _ => text::install_keeps_running(&new),
+        }
+    }
+
+    /// Where Homebrew installed the app there is nothing for the window to do.
+    fn has_primary(&self, offer: &Offer) -> bool {
+        !(self.homebrew && matches!(offer, Offer::Page(_)))
+    }
+
     fn primary_label(&self, offer: &Offer) -> String {
         match (self.step, offer) {
             (Step::Installing, _) => "Installing…".into(),
@@ -356,7 +374,7 @@ impl UpdateView {
         let buttons = h_flex()
             .justify_end()
             .gap(px(8.))
-            .child(
+            .children(self.has_primary(offer).then(|| {
                 Button::new(match offer {
                     Offer::Install(_) => "update-install",
                     Offer::Restart(_) => "update-restart",
@@ -369,8 +387,8 @@ impl UpdateView {
                 .when(!popover.can_save, |button| button.tooltip(close_text::CANNOT_SAVE))
                 .h(px(28.))
                 .min_w(px(72.))
-                .on_click(act),
-            )
+                .on_click(act)
+            }))
             .children(discard)
             .child(
                 Button::new("update-cancel")
@@ -420,7 +438,7 @@ impl UpdateView {
                     .child(div().text_color(rgb(theme::FG_MUTED)).child(self.facts(offer)))
                     .children(match offer {
                         Offer::Install(Build { version, notes, .. }) | Offer::Page(Release { version, notes, .. }) => {
-                            notes_rows(notes, what_follows(offer, version))
+                            notes_rows(notes, self.what_follows(offer, version))
                         }
                         Offer::Restart(_) => {
                             let unsaved = popover.unsaved.as_ref().map(|names| unsaved_row(names, window));
@@ -490,12 +508,6 @@ fn running(running: &points::Running) -> Running {
         points::Running::Background(name) => Running::Background(name.clone()),
         points::Running::Unknown => Running::Unknown,
     }
-}
-
-/// The line under the notes: what the primary button leaves to the user.
-fn what_follows(offer: &Offer, new: &Version) -> String {
-    let new = new.to_string();
-    if matches!(offer, Offer::Page(_)) { text::install_by_hand(&new) } else { text::install_keeps_running(&new) }
 }
 
 /// "What changed", the notes as a list that scrolls past 8 lines, and the line on what follows.

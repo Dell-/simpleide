@@ -1,8 +1,10 @@
-//! The menu of a panel's tab strip: on a tab the items that close tabs and, if it can be named, Rename…, then Split Right and Split Down,
+//! The menu of a panel's tab strip: on a tab the items that close tabs, Rename… if it can be named and the item's own row if it
+//! has one, then Split Right and Split Down,
 //! each enabled on its own, and the panel's moves.
 //! A secondary click anywhere on the strip opens it at the pointer, Shift+F10 on a focused tab or + at that control's
 //! bottom-left corner. Nothing else in the work area takes a click while it is open.
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::*;
 use layout::{Axis, ItemId, PanelId};
 use theme::menu::{Menu, MenuEvent, MenuRow, Opening, Outside};
@@ -11,13 +13,14 @@ use super::{Closing, GONE_REASON, NO_ROOM, NewAt, WorkArea, WorkAreaEvent};
 #[cfg(feature = "test-support")]
 use super::ListRow;
 
-const ITEMS: [(&str, Axis); 2] = [("Split Right", Axis::Row), ("Split Down", Axis::Column)];
-/// Moves the panel to an edge of the work area: (text, axis, first).
-const MOVES: [(&str, Axis, bool); 4] = [
-    ("Move Left", Axis::Row, true),
-    ("Move Right", Axis::Row, false),
-    ("Move Up", Axis::Column, true),
-    ("Move Down", Axis::Column, false),
+const ITEMS: [(&str, Lucide, Axis); 2] =
+    [("Split Right", Lucide::Columns2, Axis::Row), ("Split Down", Lucide::Rows2, Axis::Column)];
+/// Moves the panel to an edge of the work area: (text, icon, axis, first).
+const MOVES: [(&str, Lucide, Axis, bool); 4] = [
+    ("Move Left", Lucide::PanelLeft, Axis::Row, true),
+    ("Move Right", Lucide::PanelRight, Axis::Row, false),
+    ("Move Up", Lucide::PanelTop, Axis::Column, true),
+    ("Move Down", Lucide::PanelBottom, Axis::Column, false),
 ];
 
 /// Which tabs a closing item means, seen from the menu's tab.
@@ -81,7 +84,7 @@ impl WorkArea {
     }
 
     /// The menu's rows: a disabled one gives its reason.
-    fn menu_rows(&self, panel: PanelId, tab: Option<ItemId>) -> Vec<MenuRow> {
+    fn menu_rows(&self, panel: PanelId, tab: Option<ItemId>, cx: &App) -> Vec<MenuRow> {
         let closing = tab.into_iter().flat_map(|tab| {
             CLOSES.iter().map(move |(text, closes)| {
                 let row = MenuRow::new(*text);
@@ -89,12 +92,16 @@ impl WorkArea {
             })
         });
         let rename = tab.filter(|tab| self.can_rename(*tab)).map(|_| MenuRow::new(RENAME).starting_group());
+        let act = tab.and_then(|tab| self.tab_act(tab, cx)).map(|(act, icon)| {
+            let row = MenuRow::new(act).with_icon(icon);
+            if rename.is_none() { row.starting_group() } else { row }
+        });
         let hint = self.layout.panel(panel).is_some_and(|p| self.kinds.get(p.kind()).is_hint());
         let splits = ITEMS
             .iter()
             .enumerate()
-            .map(|(k, (text, axis))| {
-                let row = MenuRow::new(*text);
+            .map(|(k, (text, icon, axis))| {
+                let row = MenuRow::new(*text).with_icon(*icon);
                 let row = if k == 0 && tab.is_some() { row.starting_group() } else { row };
                 match () {
                     () if hint => row.disabled("Open a file from the tree."),
@@ -103,12 +110,16 @@ impl WorkArea {
                     () => row,
                 }
             })
-            .chain(MOVES.iter().enumerate().map(|(k, (text, _, _))| {
-                let row = MenuRow::new(*text);
+            .chain(MOVES.iter().enumerate().map(|(k, (text, icon, ..))| {
+                let row = MenuRow::new(*text).with_icon(*icon);
                 let row = if k == 0 { row.starting_group() } else { row };
                 if self.layout.all_panels().len() < 2 { row.disabled("Only one panel is open.") } else { row }
             }));
-        closing.chain(rename).chain(splits).collect()
+        closing.chain(rename).chain(act).chain(splits).collect()
+    }
+
+    fn tab_act(&self, tab: ItemId, cx: &App) -> Option<(&'static str, Lucide)> {
+        self.tabs.get(&tab)?.item.tab_act(cx)
     }
 
     pub(super) fn fits_split(&self, panel: PanelId, axis: Axis) -> bool {
@@ -147,7 +158,7 @@ impl WorkArea {
         let opening = if first { Opening::Keyboard } else { Opening::Pointer };
         let menu = cx.new(|cx| {
             Menu::new(
-                move |cx| rows_of.read_with(cx, |work, _| work.menu_rows(panel, tab)).unwrap_or_default(),
+                move |cx| rows_of.read_with(cx, |work, cx| work.menu_rows(panel, tab, cx)).unwrap_or_default(),
                 at,
                 opening,
                 // A secondary click on a strip is the backdrop's: it opens the menu there again.
@@ -246,14 +257,24 @@ impl WorkArea {
             }
             k -= 1;
         }
+        if let Some(tab) = tab.filter(|tab| self.tab_act(*tab, cx).is_some()) {
+            if k == 0 {
+                self.take_menu_down(window, cx);
+                if let Some(tab) = self.tabs.get_mut(&tab) {
+                    tab.item.use_tab_act(window, cx);
+                }
+                return cx.notify();
+            }
+            k -= 1;
+        }
         self.close_menu(false, cx);
-        if let Some((_, axis, first)) = k.checked_sub(ITEMS.len()).and_then(|m| MOVES.get(m)) {
+        if let Some((_, _, axis, first)) = k.checked_sub(ITEMS.len()).and_then(|m| MOVES.get(m)) {
             self.layout.move_to_edge(panel, *axis, *first);
             cx.notify();
             return;
         }
         let Some(kind) = self.layout.panel(panel).map(|panel| panel.kind()) else { return };
-        cx.emit(WorkAreaEvent::New(kind, NewAt::Split(panel, ITEMS[k].1)));
+        cx.emit(WorkAreaEvent::New(kind, NewAt::Split(panel, ITEMS[k].2)));
     }
 
     /// The panel whose strip is under the window point.

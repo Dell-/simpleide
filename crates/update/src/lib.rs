@@ -21,7 +21,7 @@ pub const STEP_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// How often the install and restart steps look at the child they wait for.
 pub(crate) const POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
-pub use install::Install;
+pub use install::{Install, is_homebrew, lasting_path};
 pub use install_build::{InstallError, install_build};
 pub use manifest::{Helper, Manifest, ManifestError, helper_version_line, is_helper_name};
 pub use os::{has_installer, start_detached};

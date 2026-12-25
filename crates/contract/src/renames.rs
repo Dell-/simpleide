@@ -25,16 +25,16 @@ pub fn moved(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
     Some(if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) })
 }
 
-/// Folders a part asked to open a terminal in, newest last; the window whose folder holds one opens
-/// it as a new terminal tab.
+/// Folders a part asked to open a terminal in, newest last, each with the line to type there, if any; the window whose
+/// folder holds one opens it as a new terminal tab.
 #[derive(Default)]
 pub struct TerminalHere {
-    pub log: Vec<PathBuf>,
+    pub log: Vec<(PathBuf, Option<String>)>,
 }
 
 impl Global for TerminalHere {}
 
-pub fn open_terminal_in(folder: PathBuf, cx: &mut App) {
+pub fn open_terminal_in(folder: PathBuf, line: Option<String>, cx: &mut App) {
     cx.default_global::<TerminalHere>();
-    cx.update_global::<TerminalHere, _>(|here, _| here.log.push(folder));
+    cx.update_global::<TerminalHere, _>(|here, _| here.log.push((folder, line)));
 }

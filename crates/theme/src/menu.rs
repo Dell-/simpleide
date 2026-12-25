@@ -51,6 +51,11 @@ impl MenuRow {
         Self { label: label.into(), icon: None, reason: None, children: Vec::new(), starts_group: false }
     }
 
+    pub fn with_icon(mut self, icon: Lucide) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
     pub fn disabled(mut self, reason: impl Into<SharedString>) -> Self {
         self.reason = Some(reason.into());
         self
