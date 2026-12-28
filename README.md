@@ -37,13 +37,38 @@ Questions, bugs and proposals: open an issue. Code: [how to contribute](CONTRIBU
 | System | State |
 |---|---|
 | Linux x86_64 | Released, with an installer and updates |
-| macOS (Apple silicon) | `brew install dell-/tap/simple-ide`; also released as an app and as an archive, not signed; the program from the archive updates itself in its folder, for the app this is not tried yet |
+| macOS (Apple silicon) | [With Homebrew](#install-on-macos); also released as an app and as an archive, not signed; the program from the archive updates itself in its folder, for the app this is not tried yet |
 | Windows x86_64 | Released as an archive, not signed, but not ready for use: the window was never tested, and terminals and deleting to the trash do not work yet |
 
 Linux needs a Vulkan driver, a Wayland or X11 session, fontconfig with a monospace font, libxkbcommon (and
 libxkbcommon-x11 on X11). Deleting to the trash uses `gio`.
 
 Every [release](https://github.com/Dell-/simpleide/releases/latest) holds an archive for each of the three, and the app for macOS, and says how to run it.
+
+## Install on macOS
+
+On a Mac with Apple silicon, with [Homebrew](https://brew.sh):
+
+```sh
+brew install dell-/tap/simple-ide
+simple-ide <folder>
+```
+
+To start it from its icon too, add the app to Applications once. If an older `Simple IDE.app` is there, move it to the
+Trash first:
+
+```sh
+ln -sfn "$(brew --prefix)/opt/simple-ide/Simple IDE.app" /Applications/
+```
+
+Update and uninstall:
+
+```sh
+brew update && brew upgrade dell-/tap/simple-ide
+
+rm "/Applications/Simple IDE.app"    # only if you added the icon
+brew uninstall simple-ide
+```
 
 ## Install on Linux
 
