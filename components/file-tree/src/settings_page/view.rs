@@ -2,7 +2,6 @@
 
 use contract::settings::SettingsLevel;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::{FocusableExt as _, Scrollbar, ScrollbarMode};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::switch::Switch;
@@ -12,29 +11,10 @@ use gpui_kit::*;
 
 use super::Page;
 use super::list::{Group, Kind, ListRow, Toggle};
+use crate::page_look::{self, NARROW, changed_bar, muted, outlined};
 
-pub(super) const NOT_FOUND: &str = "No setting matches the search.";
+const PICK: &str = "Pick in Tree";
 pub(super) const NOTHING_HIDDEN: &str = "Nothing is hidden.";
-/// Under it a row's note stands below its text, as the keys do on Keyboard Shortcuts.
-const NARROW: Pixels = px(800.);
-
-pub(super) fn muted(text: impl IntoElement) -> Div {
-    div().text_color(rgb(theme::FG_MUTED)).child(text)
-}
-
-/// With our focus outline instead of the kit's ring.
-fn outlined(focus: &FocusHandle, button: Button, window: &Window, cx: &App) -> Div {
-    div().relative().flex_none().child(button.focus_ring(false).track_focus(focus)).when(
-        theme::focus_visible(focus, window, cx),
-        |place| place.child(theme::focus_outline_at("tree-page-focus", theme::OUTLINE_OUTSIDE)),
-    )
-}
-
-/// Beside what the project has of its own.
-fn changed_bar() -> Div {
-    div().absolute().left(px(-10.)).top(px(4.)).bottom(px(4.)).w(px(3.)).bg(rgb(theme::ACCENT))
-}
-
 fn heading(text: impl IntoElement) -> Div {
     div().font_weight(FontWeight::SEMIBOLD).text_color(rgb(theme::FG_STRONG)).child(text)
 }
@@ -99,15 +79,8 @@ impl Page {
     ) -> Div {
         let id = SharedString::from(id);
         let focus = self.stop(id.clone(), cx);
-        let button = Button::new(id)
-            .ghost()
-            .icon(Icon::new(icon).size(px(14.)).text_color(rgb(theme::FG_MUTED)))
-            .accessibility_label(words.clone())
-            .tooltip(words)
-            .w(px(28.))
-            .h(px(28.))
-            .on_click(cx.listener(move |page, _, window, cx| act(page, window, cx)));
-        outlined(&focus, button, window, cx)
+        let click = cx.listener(move |page, _, window, cx| act(page, window, cx));
+        page_look::icon_button(id, icon, words, &focus, click, window, cx)
     }
 
     fn draw_row(
@@ -223,6 +196,16 @@ impl Page {
             .into_any_element()
     }
 
+    fn draw_pick(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let focus = self.stop("tree-list-pick", cx);
+        let button = Button::new("tree-list-pick").label(PICK).h(px(28.));
+        let button = match self.pick_from(cx) {
+            Ok(_) => button.on_click(cx.listener(|page, _, window, cx| page.pick_in_tree(window, cx))),
+            Err(why) => button.disabled(true).tooltip(format!("{PICK}: {why}")),
+        };
+        outlined(&focus, button, window, cx)
+    }
+
     fn draw_list(&mut self, groups: Vec<Group>, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut drawn = Vec::new();
         let searches = !self.typed.is_empty();
@@ -236,7 +219,8 @@ impl Page {
                     .label("Add…")
                     .h(px(28.))
                     .on_click(cx.listener(|page, _, window, cx| page.open_add(window, cx)));
-                outlined(&focus, button, window, cx)
+                let add = outlined(&focus, button, window, cx);
+                h_flex().flex_none().gap(px(6.)).child(self.draw_pick(window, cx)).child(add)
             });
             let head = h_flex().min_h(px(28.)).mt(px(16.)).mb(px(6.)).justify_between();
             drawn.push(head.child(heading(group.title)).children(add).into_any_element());
@@ -275,29 +259,8 @@ impl Render for Page {
         let groups = self.list_groups(cx);
         children.extend(self.draw_list(groups, window, cx));
         if children.is_empty() {
-            children.push(muted(NOT_FOUND).pt(px(60.)).flex().justify_center().into_any_element());
+            children.push(page_look::no_match());
         }
-        let pad = px(if window.viewport_size().width < NARROW { 14. } else { 20. });
-        let rows = div()
-            .id("tree-page")
-            .test_support()
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .px(pad)
-            .pb(px(16.))
-            .children(children);
-        let slider = Scrollbar::vertical(&self.scroll)
-            .mode(ScrollbarMode::Always)
-            .viewport_from_layout()
-            .styles(theme::slider_styles);
-        div()
-            .relative()
-            .size_full()
-            .text_size(px(13.))
-            .line_height(px(19.))
-            .text_color(rgb(theme::FG))
-            .child(rows)
-            .child(div().absolute().top_0().bottom_0().right_0().w(px(theme::SLIDER_WIDTH)).child(slider))
+        page_look::scrolled("tree-page", &self.scroll, children, window)
     }
 }

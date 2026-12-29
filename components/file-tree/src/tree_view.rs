@@ -2,7 +2,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
-use std::rc::Rc;
 use std::time::Duration;
 
 use contract::{FileRequest, Opening, Ports, WindowParts};
@@ -26,6 +25,7 @@ mod kept;
 mod marks;
 mod menu;
 mod open_marks;
+mod pick;
 mod row;
 mod sniff;
 mod status;
@@ -36,7 +36,7 @@ use menu::OpenMenu;
 use row::ROW_HEIGHT;
 use theme::menu::Opening as MenuOpening;
 
-use crate::agents::Agent;
+use crate::agents::Agents;
 use crate::hidden_files::HiddenFiles;
 
 /// The scrollbar sits in the right content inset, leaving space at the edge of the panel.
@@ -71,8 +71,9 @@ pub struct TreeView {
     /// `ports.folder_gone` tells the frame the open folder is gone; `ports.contributions` hold the folder menu.
     ports: Ports,
     menu: Option<OpenMenu>,
-    /// The agents installed when it was last looked, for the next menu.
-    agents: Rc<[Agent]>,
+    agents: Entity<Agents>,
+    /// The tree is a picker of what to hide, for the page of Settings.
+    picking: Option<pick::Picking>,
     creating: Option<create::Creating>,
     conflicts: Option<create::Conflicts>,
     /// Rows chosen with Ctrl / Shift (paths relative to the open folder) and where a Shift range starts.
@@ -115,6 +116,7 @@ impl TreeView {
     pub(crate) fn new(
         root: PathBuf,
         hidden: Entity<HiddenFiles>,
+        agents: Entity<Agents>,
         parts: WindowParts,
         ports: Ports,
         cx: &mut Context<Self>,
@@ -145,7 +147,8 @@ impl TreeView {
             open_marks: Default::default(),
             ports,
             menu: None,
-            agents: Rc::default(),
+            agents,
+            picking: None,
             creating: None,
             conflicts: None,
             marked: Vec::new(),
@@ -175,7 +178,7 @@ impl TreeView {
         cx.observe(&this.hidden.clone(), |this, _, cx| this.follow_hidden(cx)).detach();
         this.follow_hidden(cx);
         this.sync_watch();
-        this.look_for_agents(cx);
+        this.find_agents(cx);
         let (counted, counts) = unbounded();
         this.load(request, Some(counted), cx);
         cx.spawn(async move |this, cx| {
@@ -424,6 +427,9 @@ impl TreeView {
             return;
         }
         if modifiers.control || modifiers.alt || modifiers.platform || modifiers.shift {
+            return;
+        }
+        if self.picking.is_some() && self.pick_key(&event.keystroke.key, window, cx) {
             return;
         }
         let page = self.page() as isize;

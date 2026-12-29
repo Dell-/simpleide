@@ -28,7 +28,7 @@ pub const COMPONENT: Component = Component {
     id: "claude-ide",
     name: "Claude Code /ide",
     icon: IconName::FolderOpen,
-    written_for: 8,
+    written_for: 9,
     can_run: None,
     keeps: None,
     requires: &[],

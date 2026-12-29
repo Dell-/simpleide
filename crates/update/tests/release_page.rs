@@ -56,3 +56,30 @@ fn only_a_newer_release_is_offered_and_it_is_reported_once() {
     assert!(!updates.released(release("0.10.0")));
     assert_eq!(updates.state(), &UpdateState::Released(release("0.10.0")));
 }
+
+fn decoded(text: &str) -> String {
+    let mut bytes = text.bytes();
+    let mut out = Vec::new();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let hex = [bytes.next().unwrap(), bytes.next().unwrap()];
+            out.push(u8::from_str_radix(std::str::from_utf8(&hex).unwrap(), 16).unwrap());
+        } else {
+            out.push(byte);
+        }
+    }
+    String::from_utf8(out).unwrap()
+}
+
+// Breaks (bug): a label that gives the user a 404, a broken or cut issue, a text that adds a parameter of its own.
+#[test]
+fn new_issue_page_fills_in_the_title_and_the_text_and_nothing_else() {
+    let (title, body) = ("[Trash] Not built for Windows", "0.5.87+a b&x=1#y%z\nsecond é");
+    let page = update::new_issue_page(title, body);
+    assert!(page.starts_with("https://github.com/Dell-/simpleide/issues/new?title="), "{page}");
+    let query = page.split_once('?').unwrap().1;
+    assert!(query.chars().all(|c| c.is_ascii_alphanumeric() || "-._~%=&".contains(c)), "{query}");
+    let parameters: Vec<(&str, String)> =
+        query.split('&').map(|pair| pair.split_once('=').unwrap()).map(|(name, value)| (name, decoded(value))).collect();
+    assert_eq!(parameters, [("title", title.to_string()), ("body", body.to_string())]);
+}

@@ -446,7 +446,7 @@ pub(crate) fn bare_ports(cx: &mut gpui_kit::App) -> Ports {
         || 0,
         |_| contract::CivilTime { year: 1970, month: 1, day: 1, weekday: contract::Weekday::Thursday, hour: 0, minute: 0 },
     );
-    Ports { terminals: contract::Terminals::default(), open_file, notices, folder_gone: FolderGone::new(|_| {}), contributions: Contributions::new(Vec::new()), clock, open_files: cx.new(|_| Default::default()), launch: Arc::new(crate::frame::test_facts(&[])), side_files: SideFiles::new(Rc::new(NoSideFiles)) }
+    Ports { terminals: contract::Terminals::default(), open_file, notices, folder_gone: FolderGone::new(|_| {}), contributions: Contributions::new(Vec::new()), clock, open_files: cx.new(|_| Default::default()), launch: Arc::new(crate::frame::test_facts(&[])), side_files: SideFiles::new(Rc::new(NoSideFiles)), settings: contract::OpenSettings::new(|_, _, _| {}) }
 }
 
 impl Fixture {

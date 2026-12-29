@@ -117,7 +117,7 @@ pub const COMPONENT: Component = Component {
     name: "Terminal",
     // A stand-in: the descriptor's icon type is the component set of the kit (the strip's Terminal icon is a kind's).
     icon: IconName::FolderOpen,
-    written_for: 8,
+    written_for: 9,
     can_run: Some(|facts| launch_check::check(terminal::shell_path(), facts)),
     keeps: Some(terminal::protocol::PROTOCOL),
     requires: &[],

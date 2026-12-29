@@ -2,41 +2,48 @@
 
 use std::path::Path;
 
-/// Moves `path` to the desktop's trash; the error is the text to show.
+use crate::ops::Refused;
+
+/// Moves `path` to the desktop's trash.
 #[cfg(target_os = "linux")]
-pub fn to_trash(path: &Path) -> Result<(), String> {
+pub fn to_trash(path: &Path) -> Result<(), Refused> {
     let output = std::process::Command::new("gio")
         .arg("trash")
         .arg("--")
         .arg(path)
         .output()
-        .map_err(|error| format!("gio: {error}"))?;
-    if output.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&output.stderr).trim().to_string()) }
+        .map_err(|error| Refused::Failed(format!("gio: {error}")))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(Refused::Failed(String::from_utf8_lossy(&output.stderr).trim().to_string()))
+    }
 }
 
 /// Asks the system itself, which needs no permission to control the Finder.
 #[cfg(target_os = "macos")]
-pub fn to_trash(path: &Path) -> Result<(), String> {
+pub fn to_trash(path: &Path) -> Result<(), Refused> {
     use objc2_foundation::{NSFileManager, NSURL};
 
-    let url = NSURL::from_file_path(path).ok_or("The path cannot be given to the system.")?;
+    let url = NSURL::from_file_path(path)
+        .ok_or_else(|| Refused::Failed(String::from("The path cannot be given to the system.")))?;
     let moved = NSFileManager::defaultManager().trashItemAtURL_resultingItemURL_error(&url, None);
-    moved.map_err(|error| error.localizedDescription().to_string())
+    moved.map_err(|error| Refused::Failed(error.localizedDescription().to_string()))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub fn to_trash(_path: &Path) -> Result<(), String> {
-    Err(String::from("Moving to the trash is not available on this system yet."))
+pub fn to_trash(_path: &Path) -> Result<(), Refused> {
+    Err(Refused::NotHere(crate::ops::Lack::Trash))
 }
 
-pub(crate) fn copy_link(source: &Path, target: &Path) -> std::io::Result<()> {
+pub(crate) fn copy_link(source: &Path, target: &Path) -> Result<(), Refused> {
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(std::fs::read_link(source)?, target)
+        Ok(std::os::unix::fs::symlink(std::fs::read_link(source)?, target)?)
     }
     #[cfg(not(unix))]
     {
-        Err(std::io::Error::other("copying a link is not available on this system yet"))
+        Err(Refused::NotHere(crate::ops::Lack::LinkCopy))
     }
 }
 
@@ -47,6 +54,11 @@ pub const SYSTEM_HIDES: &str =
 /// What the name alone says of `is_system_hidden`; on Windows nothing.
 pub fn is_system_hidden_name(name: &str) -> bool {
     !cfg!(windows) && name.starts_with('.')
+}
+
+/// `is_system_hidden` of an entry that has a new name: on Windows the attribute stays.
+pub(crate) fn is_system_hidden_as(name: &str, before: bool) -> bool {
+    if cfg!(windows) { before } else { is_system_hidden_name(name) }
 }
 
 /// Whether two names that differ in letter case only are usually one file.

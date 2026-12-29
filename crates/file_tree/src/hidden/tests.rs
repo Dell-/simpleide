@@ -239,3 +239,32 @@ fn a_file_with_too_many_or_too_long_lines_is_no_list() {
     assert_eq!(HideList::too_much(&lines(1001, "a")).as_deref(), Some("it has more than 1000 lines"));
     assert!(HideList::too_much(&lines(1, &"a".repeat(1025))).is_some());
 }
+
+// Breaks (bug): a hidden folder comes back when it is renamed, what a rule says below it is lost, or a rule about another
+// entry whose name only starts the same goes along.
+#[test]
+fn the_paths_of_a_list_go_along_with_a_rename() {
+    let before = list(&["/docs/old", "/docs/old/a/x", "/docs/older", "old", "/docs/old/*.log"], &["/docs/old/b"], &[]);
+    let after = before.renamed(Path::new("docs/old"), Path::new("new")).unwrap();
+    let expected = list(&["/new", "/new/a/x", "/docs/older", "old", "/new/*.log"], &["/new/b"], &[]);
+    assert_eq!(after.lines(), expected.lines());
+    assert_eq!(before.renamed(Path::new("src"), Path::new("lib")), None);
+    assert_eq!(before.renamed(Path::new("docs/old/a/x/y"), Path::new("z")), None, "below the row's own path");
+}
+
+// Breaks (bug): what the user picks for every project stays as it was, for a row about its path goes before the name, or a
+// second click leaves a row behind.
+#[test]
+fn a_pick_for_every_project_is_a_name_and_a_second_one_takes_it_back() {
+    let old = Path::new("docs/old");
+    let rules = |global: HideList| HideRules::new(global, HideList::default());
+    let hidden = rules(list(&[], &["/docs/old"], &[])).everywhere(old, false, false).unwrap();
+    assert_eq!(hidden.lines(), list(&["old"], &[], &[]).lines());
+    let shown = rules(hidden).everywhere(old, false, true).unwrap();
+    assert_eq!(shown.lines(), HideList::default().lines());
+
+    let shown = rules(list(&["*.log"], &[], &[])).everywhere(Path::new("a.log"), false, true).unwrap();
+    assert_eq!(shown.lines(), list(&["*.log"], &["a.log"], &[]).lines(), "the pattern hides it still");
+    let own = HideRules::new(HideList::default(), list(&["old"], &[], &[]));
+    assert!(!own.global_alone().hides(old, false));
+}

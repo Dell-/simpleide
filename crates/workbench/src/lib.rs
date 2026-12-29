@@ -28,6 +28,7 @@ pub mod window_layout;
 pub use command_line::CommandLine;
 pub use folder::{Folder, FolderError, FolderErrorKind, OpenDecision, check_folder, resolve_cli_argument};
 pub use os::set_mode;
+pub use notices::{NotBuilt, NotHere, REPORT, TERMINAL_NOT_BUILT, not_built_here, not_here};
 pub use notices::{
     HostFault, Notice, Notices, RecentChoice, RuntimeFault, TerminalLaunchFault, TerminalStartFault, TitleBarText,
     display_path, folder_dialog_reason, no_folder_sentence, path_in, terminal_cannot_run,

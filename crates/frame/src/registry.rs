@@ -1,13 +1,14 @@
 //! The registry: the contributions of the started components, per point.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use component_set::{CannotRun, Catalogue, CatalogueError, Choices, Failures, Part, Resolution, State, resolve};
+use contract::points::TerminalService;
 use contract::{
     Component, Contributions, LaunchFacts, Point, RuntimeFault, RuntimeProblem, Start, check_composition,
 };
@@ -77,6 +78,10 @@ impl LaunchFacts for ExecutableLaunchFacts {
         self.vars.get(OsStr::new(name)).cloned()
     }
 
+    fn vars(&self) -> Vec<(OsString, OsString)> {
+        self.vars.iter().map(|(name, value)| (name.clone(), value.clone())).collect()
+    }
+
     fn app_home(&self) -> Result<PathBuf, String> {
         self.app_home.clone()
     }
@@ -107,6 +112,7 @@ struct Prepared {
     facts: Arc<dyn LaunchFacts>,
     components: Vec<Component>,
     failures: Failures,
+    not_built: HashSet<&'static str>,
     resolution: Resolution,
     initial_window_opened: Cell<bool>,
 }
@@ -124,6 +130,7 @@ impl Launch {
         let mut components = components.to_vec();
         components.sort_by_key(|component| component.id);
         let mut failures = Failures::new();
+        let mut not_built = HashSet::new();
         for component in &components {
             if choices.is_off(component.id) {
                 continue;
@@ -131,11 +138,14 @@ impl Launch {
             if let Some(check) = component.can_run
                 && let Err(failure) = check(facts.as_ref())
             {
+                if failure.not_on_this_system {
+                    not_built.insert(component.id);
+                }
                 failures.insert(component.id.into(), CannotRun { reason: failure.reason, fix: failure.fix });
             }
         }
         let resolution = resolve(&catalogue, choices, &failures);
-        Ok(Self(Rc::new(Prepared { facts, components, failures, resolution, initial_window_opened: Cell::new(false) })))
+        Ok(Self(Rc::new(Prepared { facts, components, failures, not_built, resolution, initial_window_opened: Cell::new(false) })))
     }
 
     pub(crate) fn app_home(&self) -> Option<std::path::PathBuf> {
@@ -152,11 +162,13 @@ impl Launch {
             }
         }
         let lacks_a_part = self.0.resolution.states().iter().any(|(_, state)| matches!(state, State::CannotRun(_)));
+        let terminals_not_built = self.0.components.iter().any(|component| self.says_no_terminals(component));
         let facts = self.0.facts.clone();
-        Registry { started, given: Contributions::new(start.into_contributions()), facts, lacks_a_part }
+        let given = Contributions::new(start.into_contributions());
+        Registry { started, given, facts, lacks_a_part, terminals_not_built }
     }
 
-    pub(crate) fn initial_notices(&self) -> Vec<Notice> {
+    pub(crate) fn initial_notices(&self) -> Vec<LaunchNotice> {
         if self.0.initial_window_opened.replace(true) {
             return Vec::new();
         }
@@ -165,10 +177,26 @@ impl Launch {
             .iter()
             .filter_map(|component| {
                 let failure = self.0.failures.get(component.id)?;
-                Some(Notice::cannot_run_component(component.name, &failure.reason, &failure.fix))
+                Some(if self.says_no_terminals(component) {
+                    LaunchNotice::NoTerminals
+                } else {
+                    let notice = Notice::cannot_run_component(component.name, &failure.reason, &failure.fix);
+                    LaunchNotice::CannotRun(notice)
+                })
             })
             .collect()
     }
+
+    fn says_no_terminals(&self, component: &Component) -> bool {
+        self.0.not_built.contains(component.id)
+            && component.contributes.iter().any(|contributes| contributes.point == TerminalService::ID)
+    }
+}
+
+pub(crate) enum LaunchNotice {
+    CannotRun(Notice),
+    /// Said as at a request for a terminal, with its report.
+    NoTerminals,
 }
 
 /// Built for process setup or a window; read-only afterwards.
@@ -178,6 +206,7 @@ pub struct Registry {
     given: Contributions,
     facts: Arc<dyn LaunchFacts>,
     lacks_a_part: bool,
+    terminals_not_built: bool,
 }
 
 impl Registry {
@@ -209,6 +238,10 @@ impl Registry {
     /// Whether a part of this build answered "cannot run" in this launch.
     pub(crate) fn lacks_a_part(&self) -> bool {
         self.lacks_a_part
+    }
+
+    pub(crate) fn terminals_not_built(&self) -> bool {
+        self.terminals_not_built
     }
 
     /// The contributions as the read-only value the window hands to every maker in `Ports`.

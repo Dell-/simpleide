@@ -3,7 +3,14 @@
 use std::ops::Range;
 use std::path::Path;
 
-use super::{Notice, display_path};
+use super::{NotBuilt, Notice, display_path};
+
+pub const TERMINAL_NOT_BUILT: NotBuilt<'static> = NotBuilt {
+    feature: "Terminal",
+    cannot: "open a terminal or an agent",
+    lacks: "has no terminals",
+    kept: "The rest of simple-ide works without them.",
+};
 
 /// Why the runtime folder, where the terminal host's socket goes, cannot be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

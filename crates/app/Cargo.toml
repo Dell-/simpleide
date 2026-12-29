@@ -81,7 +81,7 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 # kit pins, so that Cargo unifies the feature into its `gpui`. No test names `gpui::` for anything else.
 gpui = { version = "=0.3.0", features = ["bench-support"] }
 tempfile.workspace = true
-terminal = { path = "../terminal" }
+terminal = { path = "../terminal", features = ["test-support"] }
 layout = { path = "../layout" }
 theme = { path = "../theme", features = ["test-support"] }
 

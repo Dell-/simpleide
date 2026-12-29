@@ -1,7 +1,21 @@
 //! The tree's words (AR-6).
 
+use crate::ops::Lack;
+
 /// The tree area of an empty open folder.
 pub const EMPTY_FOLDER: [&str; 2] = ["This folder is empty.", "Files you create in the terminal appear here."];
+
+/// `[feature, cannot, lacks, kept]` of the notice that says `lack`.
+pub fn not_built(lack: Lack) -> [&'static str; 4] {
+    match lack {
+        Lack::Trash => {
+            ["Trash", "delete or replace", "cannot use the Recycle Bin", "Nothing was deleted or replaced."]
+        }
+        Lack::LinkCopy => {
+            ["Copying a link", "paste a symbolic link", "cannot copy such links", "The copy stopped at the link."]
+        }
+    }
+}
 
 /// The loading text, with the count as "4,210".
 pub fn reading_folder(count: usize) -> String {

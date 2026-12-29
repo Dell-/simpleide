@@ -5,7 +5,7 @@ use super::*;
 
 fn project() -> (tempfile::TempDir, PathBuf) {
     let (guard, folder) = files(&["a.txt", ".env", "Thumbs.db"]);
-    for name in [".git", ".github"] {
+    for name in [".git", ".github", ".side", ".idea", ".vscode"] {
         std::fs::create_dir(folder.join(name)).unwrap();
     }
     std::fs::write(folder.join(".git").join("config"), "x\n").unwrap();
@@ -22,7 +22,7 @@ fn the_eye_shows_the_hidden_entries_and_hides_them_again(cx: &mut TestAppContext
 
     app.click("toggle-hidden", cx);
     app.frame(cx);
-    assert_eq!(app.tree_names(cx), [".git", ".github", ".env", "a.txt", "Thumbs.db"]);
+    assert_eq!(app.tree_names(cx), [".git", ".github", ".idea", ".side", ".vscode", ".env", "a.txt", "Thumbs.db"]);
     assert!(app.shows(("hidden-mark", 0_usize), cx) && !app.shows(("hidden-mark", 1_usize), cx), "only a hidden row has the sign");
     assert_eq!(app.row_tooltip(".git", cx).as_deref(), Some("Hidden by .git (Global)"));
 

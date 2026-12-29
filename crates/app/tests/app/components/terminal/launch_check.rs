@@ -1,5 +1,6 @@
 //! Terminal checks at the launch whether it can run.
 
+use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -49,7 +50,11 @@ impl User {
     }
 
     fn facts(&self, runtime: &Path) -> ExecutableLaunchFacts {
-        let variables = [("HOME", self.root.as_os_str()), ("XDG_RUNTIME_DIR", runtime.as_os_str())];
+        let variables = [
+            ("HOME", self.root.as_os_str()),
+            ("XDG_RUNTIME_DIR", runtime.as_os_str()),
+            ("SHELL", OsStr::new("/nonexistent/no-shell")),
+        ];
         ExecutableLaunchFacts::injected(&self.root.join("helpers"), &variables)
     }
 }
@@ -170,6 +175,7 @@ fn terminal_starts_with_a_helper_and_a_runtime_folder(cx: &mut TestAppContext) {
 
 fn lines_of(answer: Result<(), CannotRun>) -> [String; 2] {
     let failure = answer.expect_err("Terminal cannot run");
+    assert!(!failure.not_on_this_system, "a broken install is not called 'not built'");
     let notice = workbench::Notice::cannot_run_component("Terminal", &failure.reason, &failure.fix);
     [notice.title, notice.detail]
 }
@@ -201,7 +207,10 @@ fn a_system_with_direct_shells_needs_no_host() {
 // Breaks (bug): a failed terminal at every folder on Windows.
 #[test]
 fn a_system_without_shells_says_so() {
-    let lines = lines_of(launch_check(ShellPath::None, &Reads::default()));
+    let failure = launch_check(ShellPath::None, &Reads::default()).expect_err("Terminal cannot run");
+    assert!(failure.not_on_this_system);
+    let notice = workbench::Notice::cannot_run_component("Terminal", &failure.reason, &failure.fix);
+    let lines = [notice.title, notice.detail];
     assert_eq!(
         lines,
         [

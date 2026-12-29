@@ -1,8 +1,10 @@
 //! User messages: one pattern, a stack of at most three, the same text once.
 
+mod not_here;
 mod terminal_host;
 
-pub use terminal_host::{HostFault, RuntimeFault, TerminalLaunchFault, TerminalStartFault, terminal_cannot_run};
+pub use not_here::{NotBuilt, NotHere, REPORT, not_built_here, not_here};
+pub use terminal_host::{HostFault, RuntimeFault, TerminalLaunchFault, TerminalStartFault, TERMINAL_NOT_BUILT, terminal_cannot_run};
 
 use std::ffi::OsStr;
 use std::ops::Range;

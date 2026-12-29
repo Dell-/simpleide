@@ -54,6 +54,8 @@ pub(crate) struct Said {
     pub(crate) made_in: MadeIn,
     /// None once it was taken back or failed.
     undo: Option<Change>,
+    /// What an act of the tree made and a rule hides, from the project's folder: offered to be always shown.
+    pub(crate) made: Vec<PathBuf>,
 }
 
 impl Said {
@@ -387,8 +389,26 @@ impl HiddenFiles {
         if change.before == change.after {
             return;
         }
-        self.said = Some(Said { text: text.into(), failed: false, made_in, undo: Some(change.clone()) });
+        self.said = Some(Said { text: text.into(), failed: false, made_in, undo: Some(change.clone()), made: Vec::new() });
         self.act(change, cx);
+    }
+
+    /// An act of the tree made what a rule hides at once.
+    pub(crate) fn tell_made(&mut self, text: String, made: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.said = Some(Said { text: text.into(), failed: false, made_in: MadeIn::Tree, undo: None, made });
+        cx.notify();
+    }
+
+    /// The project's rows go along with an entry that the tree renamed; the global ones are other projects' too and stay.
+    pub(crate) fn follow_rename(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
+        // Its Undo may be about the old path.
+        self.dismiss(cx);
+        if self.project_off().is_some() {
+            return;
+        }
+        let before = self.list(SettingsLevel::Project).clone();
+        let Some(after) = before.renamed(from, to) else { return };
+        self.act(Change { level: SettingsLevel::Project, before, after }, cx);
     }
 
     pub(crate) fn undo(&mut self, cx: &mut Context<Self>) {
@@ -495,7 +515,7 @@ impl HiddenFiles {
         // Under Settings a toast would lie behind the dimming.
         if self.said_in(MadeIn::Settings).is_some() {
             let text = format!("{title}: {detail}").into();
-            self.said = Some(Said { text, failed: true, made_in: MadeIn::Settings, undo: None });
+            self.said = Some(Said { text, failed: true, made_in: MadeIn::Settings, undo: None, made: Vec::new() });
         } else {
             self.said = None;
             post_error(&self.ports, title, detail, cx);

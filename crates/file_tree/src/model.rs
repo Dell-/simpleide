@@ -5,7 +5,7 @@ mod hiding;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use crate::{DiskChange, Entry, EntryKind, Hidden, HideRules, ListError, RelPath, sort_entries};
+use crate::{DiskChange, Entry, EntryKind, Hidden, HideRules, ListError, RelPath, os, sort_entries};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoadState {
@@ -350,6 +350,7 @@ impl FileTree {
             && let Some(folder) = self.folders.get_mut(dir)
         {
             entry.name = name.to_string_lossy().into_owned();
+            entry.system_hidden = os::is_system_hidden_as(&entry.name, entry.system_hidden);
             folder.children.push(entry);
             sort_entries(&mut folder.children);
         }

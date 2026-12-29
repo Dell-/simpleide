@@ -29,14 +29,6 @@ pub(super) struct Entry {
     pub states: Vec<String>,
 }
 
-pub(super) fn system_name(system: System) -> &'static str {
-    match system {
-        System::Macos => "macOS",
-        System::Windows => "Windows",
-        System::Linux => "Linux",
-    }
-}
-
 pub(super) enum Cell {
     Changeable(Vec<Key>),
     Fixed(&'static [Shown]),

@@ -9,6 +9,24 @@ use std::path::Path;
 use crate::os::copy_link;
 pub use crate::os::to_trash;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lack {
+    Trash,
+    LinkCopy,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    NotHere(Lack),
+    Failed(String),
+}
+
+impl From<Error> for Refused {
+    fn from(error: Error) -> Self {
+        Refused::Failed(error.to_string())
+    }
+}
+
 /// Fails when `target` exists.
 pub fn ensure_free(target: &Path) -> Result<()> {
     if target.symlink_metadata().is_ok() {
@@ -45,11 +63,11 @@ pub fn write_new(target: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// Copies a file, a link (as a link) or a folder with everything in it; a folder is not copied into itself.
-pub fn copy_tree(source: &Path, target: &Path) -> std::io::Result<()> {
+pub fn copy_tree(source: &Path, target: &Path) -> std::result::Result<(), Refused> {
     let meta = source.symlink_metadata()?;
     if meta.is_dir() {
         if target.starts_with(source) {
-            return Err(std::io::Error::other("a folder cannot be pasted into itself"));
+            return Err(std::io::Error::other("a folder cannot be pasted into itself").into());
         }
         fs::create_dir(target)?;
         for entry in fs::read_dir(source)? {
@@ -60,7 +78,7 @@ pub fn copy_tree(source: &Path, target: &Path) -> std::io::Result<()> {
     } else if meta.file_type().is_symlink() {
         copy_link(source, target)
     } else {
-        copy_file(source, target)
+        Ok(copy_file(source, target)?)
     }
 }
 
@@ -74,14 +92,14 @@ fn copy_file(source: &Path, target: &Path) -> std::io::Result<()> {
 
 /// Replaces `target` with a copy of `source`. The copy is made first, beside the old one, so a copy that fails leaves the
 /// old one in place; then the old one goes to the trash and the copy takes its name.
-pub fn replace(source: &Path, target: &Path) -> std::result::Result<(), String> {
+pub fn replace(source: &Path, target: &Path) -> std::result::Result<(), Refused> {
     if source.starts_with(target) {
-        return Err(String::from("the copied item is inside the one it would replace"));
+        return Err(Refused::Failed(String::from("the copied item is inside the one it would replace")));
     }
     let name = target.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
     let copy = target.with_file_name(format!(".{name}.{stamp:x}.new"));
-    let made = copy_tree(source, &copy).map_err(|error| error.to_string()).and_then(|()| to_trash(target));
+    let made = copy_tree(source, &copy).and_then(|()| to_trash(target));
     if let Err(error) = made {
         if copy.symlink_metadata().is_ok() {
             let _ = if copy.is_dir() { fs::remove_dir_all(&copy) } else { fs::remove_file(&copy) };
@@ -89,5 +107,38 @@ pub fn replace(source: &Path, target: &Path) -> std::result::Result<(), String> 
         return Err(error);
     }
     fs::rename(&copy, target)
-        .map_err(|error| format!("{error}; the old one is in the trash and the copy is kept as {}", copy.display()))
+        .map_err(|error| {
+            Refused::Failed(format!("{error}; the old one is in the trash and the copy is kept as {}", copy.display()))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_with_a_link_is_copied_with_the_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+        fs::create_dir(&from).unwrap();
+        std::os::unix::fs::symlink("elsewhere", from.join("link")).unwrap();
+        assert_eq!(copy_tree(&from, &to), Ok(()));
+        assert_eq!(fs::read_link(to.join("link")).unwrap(), Path::new("elsewhere"));
+    }
+
+    #[test]
+    fn a_refused_copy_keeps_todays_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("from");
+        fs::create_dir(&from).unwrap();
+        assert_eq!(
+            copy_tree(&from, &from.join("inside")),
+            Err(Refused::Failed("a folder cannot be pasted into itself".into()))
+        );
+        fs::write(dir.path().join("a"), "a").unwrap();
+        fs::write(dir.path().join("b"), "b").unwrap();
+        let taken = fs::OpenOptions::new().write(true).create_new(true).open(dir.path().join("b")).unwrap_err();
+        assert_eq!(copy_tree(&dir.path().join("a"), &dir.path().join("b")), Err(Refused::Failed(taken.to_string())));
+    }
 }

@@ -5,7 +5,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 use workbench::shortcuts::Level;
 
-use super::{Page, model};
+use super::Page;
 use crate::shortcuts::Shortcuts;
 
 const EVERY_PROJECT: &str = "Used in every project, unless the project has a key of its own.";
@@ -32,7 +32,7 @@ pub(super) fn grey_line(shortcuts: &Shortcuts, side: Level, refused: Refused, co
         return usual(EVERY_PROJECT.to_owned());
     }
     let project = shortcuts.project_name();
-    let system = model::system_name(shortcuts.system());
+    let system = shortcuts.system().name();
     match refused {
         Refused::Own if compact => fault("Arrived shortcuts are not used.".to_owned()),
         Refused::Own => {

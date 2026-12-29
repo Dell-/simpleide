@@ -37,7 +37,7 @@ impl TreeView {
             row.path.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/")
         });
         let hidden = (row.hidden == Hidden::Listed).then(|| self.hidden_by(&row.path)).flatten();
-        let lines: Vec<_> = path.into_iter().chain(link_text(row)).chain(state).chain(hidden).collect();
+        let lines: Vec<_> = path.into_iter().chain(link_text(row)).chain(state).chain(hidden).chain(self.pick_off_words(row)).collect();
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
@@ -45,7 +45,8 @@ impl TreeView {
     /// has been laid out; before that nothing is cut.
     fn label_is_cut(&self, row: &Row, has_tab: bool, window: &Window) -> bool {
         let Some(size) = self.scroll.0.borrow().last_item_size else { return false };
-        let icons = usize::from(row.target.is_some()) + usize::from(row.hidden == Hidden::Listed) + usize::from(has_tab);
+        let ends = if self.picking.is_some() { 1 } else { usize::from(row.hidden == Hidden::Listed) + usize::from(has_tab) };
+        let icons = usize::from(row.target.is_some()) + ends;
         let ends = icons as f32 * (GAP + END_ICON + END_MARGIN);
         let room = size.item.width - px(2. * theme::SIDEBAR_CONTENT_INSET + name_x(row.depth) + ends);
         let style = window.text_style();
@@ -101,8 +102,16 @@ impl TreeView {
         };
         #[cfg(feature = "test-support")]
         self.mark_lookups.set(self.mark_lookups.get() + 1);
-        let open_mark = has_tab.then(|| end_icon(("open-mark", index), Lucide::Bookmark, theme::FG_STRONG));
-        let hidden_mark = (row.hidden == Hidden::Listed)
+        let picking = self.picking.is_some();
+        let open_mark = (has_tab && !picking).then(|| end_icon(("open-mark", index), Lucide::Bookmark, theme::FG_STRONG));
+        // In a picker each row has its eye.
+        let pick_mark = (picking && !message).then(|| {
+            let icon = if hidden { Lucide::EyeOff } else { Lucide::Eye };
+            let faint = self.pick_off(row).is_some();
+            let mark = end_icon(("pick-mark", index), icon, theme::FG_MUTED);
+            div().flex_none().when(faint, |place| place.opacity(HIDDEN_ICONS)).child(mark)
+        });
+        let hidden_mark = (row.hidden == Hidden::Listed && !picking)
             .then(|| end_icon(("hidden-mark", index), Lucide::EyeOff, theme::FG_MUTED));
         let lane = SharedString::from(format!("row-lane-{index}"));
         let card = h_flex()
@@ -134,6 +143,7 @@ impl TreeView {
             .children(link)
             .children(hidden_mark)
             .children(open_mark)
+            .children(pick_mark)
             .when(outlined == Some(index), |d| d.child(theme::focus_outline(("focus-row", index))))
             .when(shown, |d| d.child(shown_bar(index)));
         // The row answers across the whole side bar, also beside its card.
@@ -165,7 +175,10 @@ impl TreeView {
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 // As for a key: a reveal still waiting is over. The click may ask for one of its own.
                 this.revealing = None;
-                if !std::mem::take(&mut this.swallow_click) && !this.mark(index, event.modifiers(), cx) {
+                if this.picking.is_some() {
+                    this.swallow_click = false;
+                    this.pick_click(index, event, window, cx);
+                } else if !std::mem::take(&mut this.swallow_click) && !this.mark(index, event.modifiers(), cx) {
                     this.click(index, event.click_count(), window, cx);
                 }
             }))
@@ -244,6 +257,11 @@ fn shown_bar(index: usize) -> impl IntoElement {
         .bottom_0()
         .w(px(BAR))
         .bg(rgb(theme::FG_STRONG))
+}
+
+/// Where the icon of a row at `depth` starts, from the row's left edge.
+pub(super) fn icon_x(depth: usize) -> f32 {
+    ROW_INSET + INDENT * depth as f32
 }
 
 /// Where the name of a row at `depth` starts, from the row's left edge.

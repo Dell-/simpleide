@@ -81,12 +81,35 @@ impl Rule {
         (Self::parse(&rule.to_string()).as_ref() == Ok(&rule)).then_some(rule)
     }
 
+    /// The rule for everything of this name; none for a name that `parse` would not give back.
+    pub fn of_name(name: &str) -> Option<Self> {
+        let rule = Self(Shape::Name(name.to_owned()));
+        (Self::parse(&rule.to_string()).as_ref() == Ok(&rule)).then_some(rule)
+    }
+
     /// The one entry it is about, from the project's folder; none for a name, a pattern, and a path that leaves the folder:
     /// on Windows `C:\x` and `\\server\share` are other places, and looking there would call a server that a project names.
     pub fn path(&self) -> Option<&Path> {
         let Shape::Path(path) = &self.0 else { return None };
         let path = Path::new(path);
         path.components().all(|part| matches!(part, Component::Normal(_))).then_some(path)
+    }
+
+    /// The rule once `from` is `to`: a path that is `from` or lies below it goes along. None when it stays as it is, a name
+    /// always does, and when the new path cannot be written as a rule.
+    pub(super) fn renamed(&self, from: &str, to: &str) -> Option<Self> {
+        let shape = match &self.0 {
+            Shape::Path(path) => Shape::Path(moved(path, from, to)?),
+            // Whole folders in front of the first star.
+            Shape::PathPattern(pieces) => {
+                let (folders, rest) = pieces[0].rsplit_once('/')?;
+                let first = format!("{}/{rest}", moved(folders, from, to)?);
+                Shape::PathPattern([&[first], &pieces[1..]].concat())
+            }
+            Shape::Name(_) | Shape::NamePattern(_) => return None,
+        };
+        let rule = Self(shape);
+        (Self::parse(&rule.to_string()).as_ref() == Ok(&rule)).then_some(rule)
     }
 
     /// As it is shown: a sign that cannot be seen, or that turns the text, is written out.
@@ -164,6 +187,12 @@ fn pieces(text: &str) -> Vec<String> {
         after_star = star;
     }
     pieces
+}
+
+fn moved(path: &str, from: &str, to: &str) -> Option<String> {
+    let mut parts = path.split('/');
+    let below = from.split('/').all(|part| parts.next().is_some_and(|own| folded(own) == folded(part)));
+    below.then(|| std::iter::once(to).chain(parts).collect::<Vec<_>>().join("/"))
 }
 
 /// The path with `/` between its parts on every system; none for the open folder itself and for a name that is no text.

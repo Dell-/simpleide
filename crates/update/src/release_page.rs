@@ -26,6 +26,20 @@ impl Release {
     }
 }
 
+/// The page of a new issue of the repository with these texts filled in; nothing is sent until the user submits it.
+pub fn new_issue_page(title: &str, body: &str) -> String {
+    format!("https://github.com/{REPOSITORY}/issues/new?title={}&body={}", encoded(title), encoded(body))
+}
+
+fn encoded(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => char::from(byte).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
 /// The newest release on GitHub; `download` as for `fetch_release`. Every failure is a quiet `None`.
 pub fn latest_release(download: impl Fn(Option<&Version>, &str, &Path) -> bool) -> Option<Release> {
     let started = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_nanos());

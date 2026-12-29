@@ -19,6 +19,7 @@ file-tree-points = { path = "points" }
 file_tree.workspace = true
 terminal = { path = "../../crates/terminal" }
 theme.workspace = true
+update = { path = "../../crates/update" }
 gpui-kit.workspace = true
 log.workspace = true
 workbench = { path = "../../crates/workbench" }

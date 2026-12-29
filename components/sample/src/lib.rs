@@ -20,7 +20,7 @@ pub const COMPONENT: Component = Component {
     id: "sample",
     name: "Sample",
     icon: IconName::FolderOpen,
-    written_for: 8,
+    written_for: 9,
     can_run: None,
     keeps: None,
     requires: &[],

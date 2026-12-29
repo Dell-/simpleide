@@ -8,6 +8,17 @@ use std::path::{Path, PathBuf};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 use crate::places::RuntimeDirError;
+use crate::shortcuts::System;
+
+impl System {
+    pub const HERE: System = if cfg!(target_os = "macos") {
+        System::Macos
+    } else if cfg!(windows) {
+        System::Windows
+    } else {
+        System::Linux
+    };
+}
 
 /// The environment variable that names the user's home.
 pub(crate) const HOME_VARIABLE: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };

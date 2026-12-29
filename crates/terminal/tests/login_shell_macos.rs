@@ -7,6 +7,7 @@ mod temp_home;
 use std::time::{Duration, Instant};
 
 use temp_home::temp_home_env;
+use terminal::lookup::{AskedPath, BOUND, path_of_shell};
 use terminal::{Palette, Rgb, Session, SessionConfig, Size};
 
 /// Bug: programs that the user's `.zprofile` puts on the `PATH` (Homebrew's) are not found, and text is not UTF-8.
@@ -20,6 +21,7 @@ fn a_shell_reads_the_login_files_and_knows_utf_8() {
     std::fs::write(dir.path().join(".zprofile"), "export PATH=/from/zprofile:$PATH\n").unwrap();
     let mut env: Vec<_> = temp_home_env(dir.path()).into_iter().collect();
     env.push(("ZDOTDIR".into(), dir.path().display().to_string()));
+    let asked: Vec<_> = env.iter().map(|(name, value): &(String, String)| (name.into(), value.into())).collect();
     let grey = Rgb(0x80, 0x80, 0x80);
     let config = SessionConfig {
         shell: "/bin/zsh".into(),
@@ -36,9 +38,13 @@ fn a_shell_reads_the_login_files_and_knows_utf_8() {
     loop {
         let text = session.frame().text.iter().map(|run| run.text.to_string()).collect::<Vec<_>>().join("\n");
         if text.contains("got:/from/zprofile:UTF-8") {
-            return;
+            break;
         }
         assert!(started.elapsed() < Duration::from_secs(20), "{text}");
         std::thread::sleep(Duration::from_millis(50));
     }
+    // Here and not in a test of its own: the variables removed above allow this process no other test.
+    let answer = path_of_shell("/bin/zsh", &asked, BOUND);
+    let AskedPath::Answered(path) = answer else { panic!("{answer:?}") };
+    assert!(std::env::split_paths(&path).any(|folder| folder == std::path::Path::new("/from/zprofile")), "{path:?}");
 }

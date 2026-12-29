@@ -43,8 +43,7 @@ fn project(folder: &Path) -> (Vec<String>, usize) {
         }
     }
     folders.sort_by_key(|path| (path.matches('/').count(), path.clone()));
-    // The folder the tree is kept in has a row too.
-    (folders, rows + 1)
+    (folders, rows)
 }
 
 /// The header of the kept file is the tree's own, so one folder is expanded by hand and the rest written under it.

@@ -8,7 +8,22 @@ use super::*;
 
 const PROJECT: &str = "settings-side-project";
 const GLOBAL: &str = "settings-side-global";
-const INITIAL: [&str; 6] = [".DS_Store", ".git", ".hg", ".jj", ".svn", "Thumbs.db"];
+const INITIAL: [&str; 14] = [
+    ".cursor",
+    ".DS_Store",
+    ".fleet",
+    ".git",
+    ".hg",
+    ".idea",
+    ".jj",
+    ".side",
+    ".svn",
+    ".vs",
+    ".vscode",
+    ".windsurf",
+    ".zed",
+    "Thumbs.db",
+];
 
 struct Edited {
     app: Fixture,
@@ -44,6 +59,20 @@ impl Edited {
 
     fn click(&self, id: &'static str, cx: &mut TestAppContext) {
         self.app.click(id, cx);
+        self.app.frame(cx);
+    }
+
+    /// Turns the wheel over the list; below zero goes down.
+    fn scroll(&self, by: f32, cx: &mut TestAppContext) {
+        let turn = gpui_kit::ScrollEvent {
+            position: gpui_kit::point(px(800.), px(450.)),
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(by))),
+            ..Default::default()
+        };
+        cx.update_window(self.app.window.into(), |_, window, cx| {
+            window.dispatch_event(gpui_kit::PlatformInput::Scroll(turn), cx);
+        })
+        .unwrap();
         self.app.frame(cx);
     }
 
@@ -102,7 +131,9 @@ fn a_name_goes_off_the_global_list_for_good_and_undo_brings_it_back(cx: &mut Tes
     edited.click("settings-undo", cx);
     assert_eq!(edited.names(cx), ["target", "a.log"]);
     edited.click("tree-list-own-.git", cx);
-    edited.wait_lines(&edited.global(), &["hide = .DS_Store", "hide = .hg", "hide = .jj", "hide = .svn", "hide = Thumbs.db"], cx);
+    let mut left: Vec<String> = INITIAL.iter().filter(|name| **name != ".git").map(|name| format!("hide = {name}")).collect();
+    left.sort();
+    edited.wait_lines(&edited.global(), &left.iter().map(String::as_str).collect::<Vec<_>>(), cx);
     assert!(!edited.own().exists(), "the project is left alone");
 
     let Edited { app, home, folder, _guard } = edited;
@@ -167,6 +198,7 @@ fn a_project_removes_a_global_name_for_itself_alone(cx: &mut TestAppContext) {
     let before = std::fs::read(edited.global()).unwrap();
 
     edited.click(PROJECT, cx);
+    edited.scroll(-2000., cx);
     edited.click("tree-list-global-target", cx);
     edited.wait_lines(&edited.own(), &["removed = target"], cx);
     assert_eq!(edited.names(cx), ["target", "a.log"]);
@@ -178,6 +210,7 @@ fn a_project_removes_a_global_name_for_itself_alone(cx: &mut TestAppContext) {
     edited.click(GLOBAL, cx);
     assert!(edited.list(cx).contains(&format!("target | removed in {name}")), "{:?}", edited.list(cx));
     edited.click(PROJECT, cx);
+    edited.scroll(-2000., cx);
     edited.click("tree-list-global-target", cx);
     edited.wait_lines(&edited.own(), &[], cx);
     assert_eq!(edited.names(cx), ["a.log"]);
@@ -228,7 +261,9 @@ fn a_removed_global_rule_added_as_hidden_goes_before_no_own_exception(cx: &mut T
     let edited = Edited::open(cx);
     edited.add("target", cx);
     edited.click(PROJECT, cx);
+    edited.scroll(-2000., cx);
     edited.click("tree-list-global-target", cx);
+    edited.scroll(2000., cx);
     edited.click("tree-list-add", cx);
     edited.app.type_into_bar("target", cx);
     edited.click("tree-add-shown", cx);

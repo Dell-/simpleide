@@ -3,20 +3,6 @@
 use std::io;
 use std::path::Path;
 
-use workbench::shortcuts::System;
-
-/// The keys of the window itself are the app's there; elsewhere the system has them.
-pub const MACOS: bool = cfg!(target_os = "macos");
-
-/// Whose default keys are bound.
-pub const SYSTEM: System = if MACOS {
-    System::Macos
-} else if cfg!(target_os = "windows") {
-    System::Windows
-} else {
-    System::Linux
-};
-
 /// `own_exe` (captured at start: after an update the system names the running file differently) with the
 /// folder; a thread collects its exit so it never stays a zombie.
 pub fn start_instance(own_exe: &Path, folder: &Path) -> io::Result<()> {

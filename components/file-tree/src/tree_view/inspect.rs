@@ -2,9 +2,24 @@
 
 use super::row::label;
 use super::*;
+use crate::agents::{KNOWN, Row};
 use crate::file_icon::Choice;
 
 impl TreeView {
+    /// The id, the step and the typed word of each agent found.
+    pub fn agent_rows(&self, cx: &App) -> Vec<(&'static str, terminal::lookup::Step, String)> {
+        let rows = KNOWN.iter().zip(self.agents.read(cx).rows());
+        rows.filter_map(|(known, row)| match row {
+            Row::Found(found) => Some((known.id, found.step, found.command.clone())),
+            Row::NotFound | Row::Given { .. } | Row::GivenUnusable { .. } => None,
+        })
+        .collect()
+    }
+
+    pub fn agent_shell(&self, cx: &App) -> String {
+        format!("{:?}", self.agents.read(cx).shell())
+    }
+
     pub fn names(&self) -> Vec<String> {
         self.rows.iter().filter(|row| row.message.is_none()).map(|row| row.name.clone()).collect()
     }
@@ -46,6 +61,13 @@ impl TreeView {
     /// What the line about the last Hide says.
     pub fn hidden_line_text(&self, cx: &App) -> Option<String> {
         self.hidden.read(cx).said_in(crate::hidden_files::MadeIn::Tree).map(|said| said.text.to_string())
+    }
+
+    /// What a paste does when `path` (relative to the open folder) stands on the disk.
+    pub fn say_made(&mut self, path: &str, cx: &mut Context<Self>) {
+        let path = self.root.join(path);
+        let dir = path.parent().expect("a folder").to_path_buf();
+        self.tell_if_hidden(&path, &mut super::hidden::Made::new(&dir, "made"), cx);
     }
 
     /// The tooltip of the row with this name.

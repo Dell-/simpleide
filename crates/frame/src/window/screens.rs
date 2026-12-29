@@ -36,6 +36,8 @@ impl AppWindow {
                     .bg(rgb(theme::BG_CHROME))
                     .child(
                         h_flex()
+                            // The part's element may lie over the whole header while it asks for something.
+                            .relative()
                             .h(px(40.))
                             .flex_none()
                             .px(px(theme::SIDEBAR_CONTENT_INSET))

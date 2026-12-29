@@ -10,7 +10,7 @@ mod shortcuts;
 
 use std::collections::HashMap;
 
-use contract::settings::BottomLine;
+use contract::settings::{BottomLine, SettingsLevel};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::actions::Cancel;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -103,6 +103,17 @@ pub(crate) fn open(over: Over, window: &mut Window, cx: &mut App) {
             .child(inside(&shown, &close, window, cx).h(height - px(2.)))
     });
     settings.update(cx, |settings, cx| settings.focus_search(window, cx));
+}
+
+/// `open` at a component's page and its side.
+pub(crate) fn open_at(over: Over, page: &str, level: SettingsLevel, window: &mut Window, cx: &mut App) {
+    if is_open(window, cx) || !over.kinds.iter().any(|kind| kind.id == page) {
+        return;
+    }
+    open(over, window, cx);
+    if let Some(settings) = opened(window, cx) {
+        settings.update(cx, |settings, cx| settings.go_to(page, level, window, cx));
+    }
 }
 
 fn close_button(focus: &FocusHandle, window: &Window, cx: &App) -> Div {

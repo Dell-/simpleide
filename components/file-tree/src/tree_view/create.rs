@@ -1,8 +1,10 @@
 //! New File and New Folder from the tree's menu: a name typed in a bar over the tree; `/` in it
 //! makes the folders on the way.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 use contract::{FileRequest, Opening};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -10,8 +12,9 @@ use gpui_kit::*;
 
 use super::TreeView;
 use file_tree::{DiskChange, ops};
+use super::hidden::Made;
 use super::sniff::{kind_of, uuid_v4};
-use crate::notice::post_error;
+use crate::notice::{post_error, post_refused};
 
 #[derive(Clone, Copy)]
 enum Answer {
@@ -94,8 +97,9 @@ impl TreeView {
                     this.paste_image(image, dir, window, cx);
                     return;
                 }
+                let made = this.made_by_paste(&dir, cx);
                 for (source, target) in free {
-                    copy_in_background(source, target, ports.clone(), cx);
+                    copy_in_background(source, target, ports.clone(), made.clone(), cx);
                 }
                 if !queue.is_empty() {
                     let single = queue.len() == 1;
@@ -147,6 +151,7 @@ impl TreeView {
             cx.spawn_in(window, async move |this, cx| {
                 let names = task.await;
                 let _ = this.update_in(cx, |this, window, cx| {
+                    let made = this.made_by_paste(&dir, cx);
                     for (source, free) in names {
                         if single {
                             this.start_bar(dir.clone(), false, None, Some(source), window, cx);
@@ -154,7 +159,7 @@ impl TreeView {
                                 creating.input.update(cx, |input, cx| input.set_value(free, window, cx));
                             }
                         } else {
-                            copy_in_background(source, dir.join(free), ports.clone(), cx);
+                            copy_in_background(source, dir.join(free), ports.clone(), made.clone(), cx);
                         }
                     }
                 });
@@ -168,7 +173,8 @@ impl TreeView {
     }
 
     pub(super) fn conflict_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let conflicts = self.conflicts.as_ref()?;
+        // A picker pastes nothing: the question waits until Done.
+        let conflicts = self.conflicts.as_ref().filter(|_| self.picks().is_none())?;
         let name = conflicts.queue.front()?.file_name()?.to_string_lossy().into_owned();
         let more = conflicts.queue.len() > 1;
         let button = |id: &'static str, text: &'static str, answer: Answer, all: bool, cx: &mut Context<Self>| {
@@ -270,6 +276,8 @@ impl TreeView {
         }
         let target = creating.dir.join(relative);
         let ports = self.ports.clone();
+        let tree = cx.weak_entity();
+        let pasted = self.made_by_paste(&creating.dir, cx);
         if let Some(bytes) = creating.bytes {
             off_ui(
                 cx,
@@ -277,8 +285,9 @@ impl TreeView {
                     let target = target.clone();
                     move || ops::write_new(&target, bytes.as_slice())
                 },
-                move |written, cx| {
-                    if let Err(error) = written {
+                move |written, cx| match written {
+                    Ok(()) => pasted.tell(&target, cx),
+                    Err(error) => {
                         post_error(&ports, format!("Cannot paste as {}", target.display()), error.to_string(), cx);
                     }
                 },
@@ -291,13 +300,12 @@ impl TreeView {
                 cx,
                 move || ops::ensure_free(&work_target).map_err(|error| error.to_string()),
                 move |free, cx| match free {
-                    Ok(()) => copy_in_background(source, target, ports, cx),
+                    Ok(()) => copy_in_background(source, target, ports, pasted, cx),
                     Err(error) => post_error(&ports, format!("Cannot paste as {}", target.display()), error, cx),
                 },
             );
             return;
         }
-        let tree = cx.weak_entity();
         if let Some(source) = creating.rename {
             if source == target {
                 return;
@@ -329,7 +337,11 @@ impl TreeView {
             },
             move |made, cx| match made {
                 Ok(()) => {
-                    tree.update(cx, |this, cx| this.show_made(&target, cx)).ok();
+                    let shown = tree.update(cx, |this, cx| {
+                        this.show_made(&target, cx);
+                        this.tell_if_hidden(&target, &mut Made::new(&creating.dir, "made"), cx);
+                    });
+                    shown.ok();
                     if !folder {
                         let request = FileRequest { path: target, at: None, opening: Opening::Keep };
                         (ports.open_file)(request, cx);
@@ -345,8 +357,20 @@ impl TreeView {
 
     fn follow_rename(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
         let (Some(old), Some(new)) = (self.relative(from), self.relative(to)) else { return };
+        let was_hidden = self.tree.hides_any_part(&old);
+        let heir = self.tree.heir(|path| path.starts_with(&old));
         for request in self.tree.renamed(&old, &new) {
             self.load(request, None, cx);
+        }
+        self.hidden.update(cx, |hidden, cx| hidden.follow_rename(&old, &new, cx));
+        // Now, not when the observer runs: what follows asks whether the new name is hidden.
+        self.follow_hidden(cx);
+        if !was_hidden {
+            let dir = from.parent().unwrap_or(from);
+            self.tell_if_hidden(to, &mut Made::new(dir, "renamed"), cx);
+            if let Some(heir) = heir.filter(|_| !self.tree.shows_hidden() && self.tree.hides_any_part(&new)) {
+                self.tree.select(&heir);
+            }
         }
         self.sync_watch();
         self.changed(None, cx);
@@ -354,6 +378,10 @@ impl TreeView {
         if old.parent() != new.parent() {
             self.show_made(to, cx);
         }
+    }
+
+    fn made_by_paste(&self, dir: &Path, cx: &mut Context<Self>) -> Pasted {
+        Pasted { tree: cx.weak_entity(), made: Rc::new(RefCell::new(Made::new(dir, "made"))) }
     }
 
     /// Selects what an act of the tree made, alone, opening the folders on the way.
@@ -420,15 +448,30 @@ fn free_name(dir: &Path, name: &str, handed: &Handed) -> String {
         .unwrap_or_else(|| name.to_string())
 }
 
-fn copy_in_background(source: PathBuf, target: PathBuf, ports: contract::Ports, cx: &mut App) {
+/// What one paste makes, told of together.
+#[derive(Clone)]
+struct Pasted {
+    tree: WeakEntity<TreeView>,
+    made: Rc<RefCell<Made>>,
+}
+
+impl Pasted {
+    fn tell(&self, target: &Path, cx: &mut App) {
+        self.tree.update(cx, |tree, cx| tree.tell_if_hidden(target, &mut self.made.borrow_mut(), cx)).ok();
+    }
+}
+
+fn copy_in_background(source: PathBuf, target: PathBuf, ports: contract::Ports, pasted: Pasted, cx: &mut App) {
     let task = cx.background_spawn({
         let (source, target) = (source.clone(), target.clone());
-        async move { ops::copy_tree(&source, &target).map_err(|error| error.to_string()) }
+        async move { ops::copy_tree(&source, &target) }
     });
     cx.spawn(async move |cx| {
-        if let Err(error) = task.await {
-            cx.update(|cx| post_error(&ports, format!("Cannot paste {}", source.display()), error, cx));
-        }
+        let copied = task.await;
+        cx.update(|cx| match copied {
+            Ok(_) => pasted.tell(&target, cx),
+            Err(refused) => post_refused(&ports, format!("Cannot paste {}", source.display()), refused, cx),
+        });
     })
     .detach();
 }
@@ -470,8 +513,8 @@ fn replace_in_background(source: PathBuf, target: PathBuf, ports: contract::Port
         async move { ops::replace(&source, &target) }
     });
     cx.spawn(async move |cx| {
-        if let Err(error) = task.await {
-            cx.update(|cx| post_error(&ports, format!("Cannot replace with {}", source.display()), error, cx));
+        if let Err(refused) = task.await {
+            cx.update(|cx| post_refused(&ports, format!("Cannot replace with {}", source.display()), refused, cx));
         }
     })
     .detach();

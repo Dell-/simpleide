@@ -11,7 +11,7 @@ const LINE: &str = "tree-hidden-line";
 fn project() -> (tempfile::TempDir, PathBuf) {
     let (guard, folder) = dir();
     std::fs::create_dir_all(folder.join("docs/old")).unwrap();
-    // Else its row comes with the first write and moves the others under the pointer.
+    // Else its row comes with the first write and, with the hidden ones shown, moves the others under the pointer.
     std::fs::create_dir(folder.join(".side")).unwrap();
     for name in ["docs/old/x.txt", "docs/new.txt", "a.txt", "b.txt", "c.txt"] {
         std::fs::write(folder.join(name), "").unwrap();
@@ -36,7 +36,7 @@ impl Hiding {
         let (_guard, folder) = project();
         let home = tempfile::tempdir().unwrap();
         let app = window(cx, home.path(), &folder);
-        app.wait_for_files("listing", cx, |a, cx| a.tree_names(cx).len() == 5);
+        app.wait_for_files("listing", cx, |a, cx| a.tree_names(cx).len() == 4);
         Self { app, home, folder, _guard }
     }
 
@@ -179,14 +179,14 @@ fn the_list_lasts_and_a_foreign_one_waits_for_the_answer(cx: &mut TestAppContext
     close(app, cx);
 
     let second = window(cx, home.path(), &folder);
-    second.wait_for_files("the kept list", cx, |a, cx| a.tree_names(cx) == [".side", "docs", "b.txt", "c.txt"]);
+    second.wait_for_files("the kept list", cx, |a, cx| a.tree_names(cx) == ["docs", "b.txt", "c.txt"]);
     close(second, cx);
 
     std::fs::write(folder.join(".side/hidden"), "# x\nformat = 1\nhide = *.txt\n").unwrap();
     let refused = home.path().join(".simple-ide");
     crate::frame::answer_side(&refused, &folder, Answer::Defaults);
     let third = window(cx, home.path(), &folder);
-    third.wait_for_files("nothing of it acts", cx, |a, cx| a.tree_names(cx) == [".side", "docs", "a.txt", "b.txt", "c.txt"]);
+    third.wait_for_files("nothing of it acts", cx, |a, cx| a.tree_names(cx) == ["docs", "a.txt", "b.txt", "c.txt"]);
     third.use_row_menu("b.txt", "Hide", cx);
     third.wait_for_files("the refused file is replaced", cx, |_, _| lines(&folder.join(".side/hidden")) == ["hide = /b.txt"]);
 }
@@ -278,7 +278,7 @@ fn lines_of_a_newer_version_stay_in_the_file(cx: &mut TestAppContext) {
     std::fs::write(&file, "# x\nformat = 1\nnested = on\n").unwrap();
     crate::frame::answer_side(&home.path().join(".simple-ide"), &folder, Answer::Accept);
     let app = window(cx, home.path(), &folder);
-    app.wait_for_files("listing", cx, |a, cx| a.tree_names(cx).len() == 5);
+    app.wait_for_files("listing", cx, |a, cx| a.tree_names(cx).len() == 4);
     app.use_row_menu("a.txt", "Hide", cx);
     app.wait_for_files("both lines", cx, |_, _| {
         let lines = lines(&file);
@@ -295,4 +295,92 @@ fn a_hide_is_saved_though_another_project_is_opened_at_once(cx: &mut TestAppCont
     hiding.app.use_row_menu("b.txt", "Hide", cx);
     hiding.app.take(&other, ::frame::test_support::Origin::ByUser, cx);
     hiding.wait_file(&["hide = /a.txt", "hide = /b.txt"], cx);
+}
+
+// Breaks (bug): a new file of a hidden name is made and nothing says why it is not among the others, or the way to show it
+// changes the user's own list.
+#[gpui_kit::test]
+fn a_new_file_that_a_rule_hides_is_told_of_and_can_always_be_shown(cx: &mut TestAppContext) {
+    let hiding = Hiding::open(cx);
+    let app = &hiding.app;
+    app.use_row_menu("a.txt", "New File...", cx);
+    app.name_bar("Thumbs.db", cx);
+    app.wait_until("the line", cx, |app, cx| app.shows(LINE, cx));
+    assert_eq!(hiding.said(cx).as_deref(), Some("“Thumbs.db” is made, and hidden by the rule Thumbs.db."));
+    app.click("tree-hidden-always", cx);
+    hiding.wait_file(&["show = /Thumbs.db"], cx);
+    assert_eq!(hiding.said(cx).as_deref(), Some("“Thumbs.db” is always shown in this project."));
+    assert!(!hiding.global().exists());
+}
+
+// Breaks (bug): what is pasted vanishes without a word, or of several entries the last one alone is told of.
+#[gpui_kit::test]
+fn pasted_entries_that_a_rule_hides_are_told_of_together(cx: &mut TestAppContext) {
+    let hiding = Hiding::open(cx);
+    let app = &hiding.app;
+    let (_other, other) = dir();
+    for name in ["Thumbs.db", ".DS_Store", "seen.txt"] {
+        std::fs::write(other.join(name), "").unwrap();
+    }
+    let paths = [other.join("Thumbs.db"), other.join(".DS_Store"), other.join("seen.txt")];
+    let text: Vec<_> = paths.iter().map(|path| path.display().to_string()).collect();
+    cx.write_to_clipboard(ClipboardItem::new_string(text.join("\n")));
+    app.use_row_menu("a.txt", "Paste", cx);
+    app.wait_for_files("both", cx, |_, cx| {
+        hiding.said(cx).as_deref() == Some("2 entries are made, and hidden.")
+            && hiding.names(cx) == ["docs", "a.txt", "b.txt", "c.txt", "seen.txt"]
+    });
+    app.click("tree-hidden-always", cx);
+    hiding.wait_file(&["show = /.DS_Store", "show = /Thumbs.db"], cx);
+}
+
+// Breaks (bug): a renamed file is gone without a word, and the highlight with it.
+#[gpui_kit::test]
+fn a_new_name_that_a_rule_hides_is_told_of_and_the_highlight_goes_on(cx: &mut TestAppContext) {
+    let hiding = Hiding::open(cx);
+    let app = &hiding.app;
+    app.click_row_with("a.txt", Modifiers::default(), cx);
+    app.use_row_menu("a.txt", "Rename...", cx);
+    app.name_bar("Thumbs.db", cx);
+    app.wait_until("the line", cx, |app, cx| app.shows(LINE, cx));
+    assert_eq!(hiding.said(cx).as_deref(), Some("“Thumbs.db” is renamed, and hidden by the rule Thumbs.db."));
+    assert_eq!(hiding.names(cx), ["docs", "b.txt", "c.txt"]);
+    assert_eq!(app.selected(cx).as_deref(), Some("b.txt"));
+}
+
+// Breaks (bug): a hidden entry comes back when it, or a folder above it, gets another name; its row stays behind.
+#[gpui_kit::test]
+fn the_projects_row_goes_along_with_a_rename(cx: &mut TestAppContext) {
+    let hiding = Hiding::open(cx);
+    let app = &hiding.app;
+    app.use_row_menu("b.txt", "Hide", cx);
+    hiding.wait_file(&["hide = /b.txt"], cx);
+    hiding.eye(cx);
+    app.use_row_menu("b.txt", "Rename...", cx);
+    app.name_bar("z.txt", cx);
+    hiding.wait_file(&["hide = /z.txt"], cx);
+    assert!(!app.shows(LINE, cx), "it was hidden before: nothing new, and the old Undo is about the old path");
+    hiding.eye(cx);
+    app.wait_for_files("still hidden", cx, |_, cx| hiding.names(cx) == ["docs", "a.txt", "c.txt"]);
+}
+
+// Breaks (bug): a file that is always shown is said to be hidden under its new name, and the highlight leaves it.
+#[gpui_kit::test]
+fn an_always_shown_file_stays_shown_and_selected_under_its_new_name(cx: &mut TestAppContext) {
+    let (_guard, folder) = project();
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join(".simple-ide")).unwrap();
+    std::fs::write(home.path().join(".simple-ide/hidden"), "format = 1\nhide = *.txt\n").unwrap();
+    let file = folder.join(".side/hidden");
+    std::fs::write(&file, "# x\nformat = 1\nshow = /a.txt\n").unwrap();
+    crate::frame::answer_side(&home.path().join(".simple-ide"), &folder, Answer::Accept);
+    let app = window(cx, home.path(), &folder);
+    app.wait_for_files("listing", cx, |a, cx| a.tree_names(cx) == [".side", "docs", "a.txt"]);
+    app.click_row_with("a.txt", Modifiers::default(), cx);
+    app.use_row_menu("a.txt", "Rename...", cx);
+    app.name_bar("z.txt", cx);
+    app.wait_for_files("the row", cx, |_, _| lines(&file) == ["show = /z.txt"]);
+    assert_eq!(app.tree_names(cx), [".side", "docs", "z.txt"]);
+    assert!(!app.shows(LINE, cx));
+    assert_eq!(app.selected(cx).as_deref(), Some("z.txt"));
 }

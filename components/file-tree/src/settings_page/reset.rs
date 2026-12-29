@@ -8,7 +8,7 @@ use gpui_kit::component::{WindowExt as _, v_flex};
 use gpui_kit::*;
 
 use super::Page;
-use super::view::muted;
+use crate::page_look::muted;
 
 /// Held by the question's `Dialog` alone, so it is gone once that closes.
 pub(super) struct Question {

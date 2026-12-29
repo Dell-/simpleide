@@ -64,7 +64,7 @@ pub const COMPONENT: Component = Component {
     id: "editor",
     name: "Editor",
     icon: IconName::FolderOpen,
-    written_for: 8,
+    written_for: 9,
     can_run: None,
     keeps: None,
     requires: &[],

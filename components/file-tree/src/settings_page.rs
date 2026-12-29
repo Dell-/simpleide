@@ -13,6 +13,7 @@ use std::rc::Rc;
 use contract::settings::{
     BottomLine, Levels, PageHost, PageLine, PageState, Refused, SettingsLevel, SettingsPage, SettingsPageKind,
 };
+use contract::WindowParts;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::*;
@@ -36,7 +37,7 @@ const FULL_FROM: Pixels = px(992.);
 fn make(host: &PageHost, _window: &mut Window, cx: &mut App) -> Rc<dyn SettingsPage> {
     let hidden = crate::hidden_files(&host.parts, &host.ports, cx);
     let undo = host.undo.clone();
-    let page = cx.new(|cx| Page::new(hidden, undo, cx));
+    let page = cx.new(|cx| Page::new(hidden, host.parts.clone(), undo, cx));
     #[cfg(feature = "test-support")]
     test_support::remember(&page, cx);
     Rc::new(FileTreePage(page))
@@ -44,6 +45,8 @@ fn make(host: &PageHost, _window: &mut Window, cx: &mut App) -> Rc<dyn SettingsP
 
 pub(crate) struct Page {
     hidden: Entity<HiddenFiles>,
+    /// Where the window's tree is, for Pick in Tree.
+    parts: WindowParts,
     level: SettingsLevel,
     project: SharedString,
     /// The text of the search in lower case.
@@ -59,10 +62,11 @@ pub(crate) struct Page {
 }
 
 impl Page {
-    fn new(hidden: Entity<HiddenFiles>, undo: FocusHandle, cx: &mut Context<Self>) -> Self {
+    fn new(hidden: Entity<HiddenFiles>, parts: WindowParts, undo: FocusHandle, cx: &mut Context<Self>) -> Self {
         cx.observe(&hidden, |_, _, cx| cx.notify()).detach();
         Self {
             hidden,
+            parts,
             level: SettingsLevel::Global,
             project: SharedString::default(),
             typed: String::new(),

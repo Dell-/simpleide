@@ -9,7 +9,7 @@ use super::*;
 
 const GKIND: Component = part("gone", |start| start.contribute::<ItemKind>(kind("gkind")));
 const CANNOT_RUN: Component = Component {
-    can_run: Some(|_| Err(contract::CannotRun { reason: "its helper is missing".into(), fix: "Install it.".into() })),
+    can_run: Some(|_| Err(contract::CannotRun { reason: "its helper is missing".into(), fix: "Install it.".into(), not_on_this_system: false })),
     ..GKIND
 };
 const WITH_GKIND: &[Component] = &[RKIND, GKIND];

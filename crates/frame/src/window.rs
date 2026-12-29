@@ -19,7 +19,7 @@ use crate::kinds::Kinds;
 use crate::project_list::{Chosen, Emptied, ProjectList};
 use crate::recent::checks::{CheckEvent, Checker};
 use crate::recent::{LocalTime, Origin, ProjectsSetup, Recent, RecentEvent};
-use crate::registry::{Launch, Registry};
+use crate::registry::{Launch, LaunchNotice, Registry};
 use crate::shortcuts::Shortcuts;
 use crate::work_area::{NewAt, WorkArea, WorkAreaEvent};
 use close_guard::Leave;
@@ -45,6 +45,7 @@ mod ports;
 mod screens;
 mod side_line;
 mod start_screen;
+mod terminal_here;
 pub(crate) use files::hand_over;
 pub(crate) use popup::POPUP_WIDTH;
 pub(crate) use screens::outlined_button;
@@ -135,7 +136,7 @@ pub struct AppWindow {
     /// What the command-line folder counts as.
     origin: Origin,
     first_frame_stamped: bool,
-    launch_notices: Vec<Notice>,
+    launch_notices: Vec<LaunchNotice>,
     home: Option<PathBuf>,
     open_focus: OpenFocus,
     /// Where Open Project… was drawn last: its popup stands under it.
@@ -219,31 +220,11 @@ impl AppWindow {
             open_files,
             launch: registry.shared_facts(),
             side_files: Self::side_files_port(this.clone()),
+            settings: Self::settings_port(this.clone(), window.window_handle()),
         };
         let title_elements =
             registry.of::<TitleBarElement>().iter().map(|make| make(&parts, &ports, restart.clone(), cx)).collect();
-        cx.observe_global::<contract::renames::TerminalHere>(|this: &mut Self, cx| {
-            let asked = cx.global::<contract::renames::TerminalHere>().log.last().cloned();
-            let Some((folder, line)) = asked else { return };
-            if this.folder.is_gone() || !this.folder.path().is_some_and(|open| folder.starts_with(open)) {
-                return;
-            }
-            let kinds = this.kinds.clone();
-            let Some(kind) = kinds.all().iter().find(|kind| kind.opens_with_folder).map(|kind| kind.id) else { return };
-            let target = this.work.read(cx).first_panel_of(kind).map_or(NewAt::Open, NewAt::Tab);
-            let made = this.add_item(kind, folder, target, None, cx);
-            let shell = made.and_then(|item| this.work.read(cx).terminal_of(item));
-            if let (Some(shell), Some(line)) = (shell, line) {
-                let terminals = this.ports.terminals.clone();
-                // The port reads this window. The terminal keeps the line until its shell is there.
-                cx.defer(move |cx| {
-                    if terminals.paste(&shell, &line, cx).is_ok() {
-                        let _ = terminals.enter(&shell, cx);
-                    }
-                });
-            }
-        })
-        .detach();
+        Self::watch_terminal_here(cx);
         let home = registry.facts().var("HOME").map(PathBuf::from);
         let keys = key_files::KeyFiles::new(projects.places.clone());
         let recent = cx.new(|_| Recent::new(projects.places, projects.list_read_in_run, projects.clock, home.clone()));
@@ -528,7 +509,10 @@ impl Render for AppWindow {
                 cx.defer(move |cx| {
                     let _ = this.update(cx, |this, cx| {
                         for notice in notices {
-                            this.notices.push(notice);
+                            match notice {
+                                LaunchNotice::CannotRun(notice) => _ = this.notices.push(notice),
+                                LaunchNotice::NoTerminals => this.tell_no_terminals(),
+                            }
                         }
                         cx.notify();
                     });

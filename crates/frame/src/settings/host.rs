@@ -209,6 +209,12 @@ impl Settings {
         cx.notify();
     }
 
+    pub(super) fn go_to(&mut self, page: &str, level: SettingsLevel, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.pages.iter().position(|open| open.id == page) else { return };
+        self.choose(at, window, cx);
+        self.choose_level(level, window, cx);
+    }
+
     pub(super) fn choose_level(&mut self, level: SettingsLevel, window: &mut Window, cx: &mut Context<Self>) {
         let is_open = matches!(Shortcuts::of(cx).read(cx).project(), ProjectSide::Of(_));
         if self.level == level || level == SettingsLevel::Project && !is_open {

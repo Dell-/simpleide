@@ -580,7 +580,7 @@ workspace_crates() {
 # MC-9: a deny list. A component's direct dependencies include no component, `frame`, `simple-ide` or
 # `component_set`; a points crate depends on `contract` only; `frame` depends on no component or points crate and its
 # source names no component id or component crate; `contract` and `theme` depend on no workspace crate; every
-# `*-component` dependency of `simple-ide` is in COMPONENTS; `test-support` of `frame` or a component is enabled only in
+# `*-component` dependency of `simple-ide` is in COMPONENTS; `test-support` of any crate that has it is enabled only in
 # simple-ide's `[dev-dependencies]`; the root members name no component, only globs.
 mc9() {
   local manifest p name dep ids id hit lib
@@ -646,11 +646,14 @@ mc9() {
   done < <(awk '/^members *=/ { in_members = 1 } in_members && /"components\/[^"*]+"/ { print NR ":" $0 } in_members && /\]/ { in_members = 0 }' Cargo.toml)
 }
 
-# `test-support` of `frame` or of a component crate on a dependency line of any manifest but simple-ide's
-# `[dev-dependencies]`, or forwarded by a feature.
+# `test-support` of any crate that has the feature on a dependency line of any manifest but simple-ide's
+# `[dev-dependencies]`, or forwarded by a feature; a crate's own `test-support` may forward that of a crate below it.
 mc9_test_support() {
   local manifest names
   names="frame $(component_packages | tr '\n' ' ')"
+  for manifest in crates/*/Cargo.toml; do
+    grep -qE '^test-support *=' "$manifest" && names+=" $(package_name "$manifest")"
+  done
   for manifest in Cargo.toml crates/*/Cargo.toml components/*/Cargo.toml components/*/points/Cargo.toml; do
     [[ -f "$manifest" ]] || continue
     while IFS= read -r hit; do fail 9 "$hit"; done < <(awk -v names="$names" -v app="$([[ "$manifest" == crates/app/Cargo.toml ]] && echo 1 || echo 0)" -v file="$manifest" '
@@ -662,6 +665,8 @@ mc9_test_support() {
         feature_line = sect == "[features]" && /(frame|-component)\/test-support/
         key = $1; sub(/[ =].*/, "", key)
         names_it = (table != "" && (table in named)) || (key in named)
+        if (sect == "[features]" && key != "test-support" && !feature_line)
+          for (name in named) if (index($0, "\"" name "/test-support\"")) print file ":" NR ": the feature " key " forwards test-support of " name
         if (feature_line && !app) print file ":" NR ": a feature forwards test-support of the frame or a component"
         if (dependency_section && /test-support/ && names_it && !(app && sect == "[dev-dependencies]"))
           print file ":" NR ": test-support of " (table != "" ? table : key) " outside simple-ide dev-dependencies"

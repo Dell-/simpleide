@@ -3,6 +3,7 @@
 
 use super::*;
 
+use std::ffi::OsStr;
 use component_set::Choices;
 use contract::points::{ItemKind, NewItem};
 use contract::{
@@ -322,4 +323,17 @@ fn a_component_that_keeps_the_ports_launch_has_the_launchs_own_facts(cx: &mut Te
     let kept = KEPT.with_borrow_mut(std::mem::take);
     assert_eq!(kept.len(), 1, "the test kind opened one item");
     assert!(Arc::ptr_eq(&kept[0], &source));
+}
+
+// Breaks (bug): the question to the shell misses variables, or the process's own environment leaks into the facts of
+// a test.
+#[test]
+fn facts_give_exactly_the_variables_they_were_made_of() {
+    use ::frame::registry::ExecutableLaunchFacts;
+
+    let variables = [("HOME", OsStr::new("/h")), ("SHELL", OsStr::new("/s")), ("TOKEN", OsStr::new("t"))];
+    let mut given = ExecutableLaunchFacts::injected(Path::new(""), &variables).vars();
+    given.sort();
+    assert_eq!(given, variables.map(|(name, value)| (name.into(), value.to_os_string())));
+    assert!(ExecutableLaunchFacts::new(None).vars().is_empty());
 }

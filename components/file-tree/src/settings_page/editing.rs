@@ -2,12 +2,15 @@
 
 use contract::settings::SettingsLevel;
 use file_tree::{HideList, HideRow, Rule, RuleFault};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 
 use super::Page;
 use super::list::{EVERYTHING, Kind, ListRow, SYSTEM};
+use crate::TreeWindow;
 use crate::hidden_files::MadeIn;
+use crate::tree_view::TreeView;
 
 /// The open row of Add….
 pub(super) struct Adding {
@@ -91,6 +94,23 @@ impl Page {
         self.adding = Some(Adding { input, shown: false, refused: None, _events: events });
         self.scroll.set_offset(Point::default());
         cx.notify();
+    }
+
+    /// The tree that Pick in Tree would use, or why it cannot be used.
+    pub(super) fn pick_from(&self, cx: &App) -> Result<Entity<TreeView>, &'static str> {
+        let tree = self.parts.get::<TreeWindow>().tree.borrow().as_ref().and_then(WeakEntity::upgrade);
+        let tree = tree.ok_or("no project is open")?;
+        let is_off = self.is_project() && self.hidden.read(cx).project_off().is_some();
+        if is_off { Err("the project's settings are not in use") } else { Ok(tree) }
+    }
+
+    /// Settings closes, and the tree brings it back when the user is done.
+    pub(super) fn pick_in_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(tree) = self.pick_from(cx) else { return };
+        let level = self.level;
+        window.close_dialog(cx);
+        // Behind the closing, which gives the focus back to what had it.
+        window.defer(cx, move |window, cx| tree.update(cx, |tree, cx| tree.start_pick(level, window, cx)));
     }
 
     /// What the typed text means, or why it cannot be a row.

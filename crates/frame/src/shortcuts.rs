@@ -109,7 +109,7 @@ impl Shortcuts {
         let tables =
             PerSystem { macos: table(System::Macos), windows: table(System::Windows), linux: table(System::Linux) };
         let Merged { sections, places, more, left_out } = merged;
-        let (system, layout) = (crate::os::SYSTEM, Layout::default());
+        let (system, layout) = (workbench::shortcuts::System::HERE, Layout::default());
         let (kept, levels) = (Vec::new(), Levels::default());
         Self {
             tables,

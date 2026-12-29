@@ -7,7 +7,7 @@ use file_tree::ops;
 use gpui_kit::*;
 
 use super::TreeView;
-use crate::notice::post_error;
+use crate::notice::post_refused;
 
 actions!(file_tree, [Rename, Delete, CopyFiles, PasteFiles]);
 
@@ -98,7 +98,7 @@ impl TreeView {
 
     fn row_of_key(&mut self) -> Option<(PathBuf, bool)> {
         self.revealing = None;
-        if self.creating.is_some() || self.menu.is_some() {
+        if self.creating.is_some() || self.menu.is_some() || self.picking.is_some() {
             return None;
         }
         let row = self.rows.iter().find(|row| row.selected && row.message.is_none())?;
@@ -156,8 +156,8 @@ impl TreeView {
                 Ok(()) => _ = this.trashing.insert(path.clone(), true),
                 Err(_) => _ = this.trashing.remove(&path),
             });
-            if let Err(error) = moved {
-                cx.update(|cx| post_error(&ports, format!("Cannot move {} to the trash", path.display()), error, cx));
+            if let Err(refused) = moved {
+                cx.update(|cx| post_refused(&ports, format!("Cannot move {} to the trash", path.display()), refused, cx));
             }
         })
         .detach();

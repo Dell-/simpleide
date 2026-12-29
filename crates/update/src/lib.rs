@@ -26,7 +26,7 @@ pub use install_build::{InstallError, install_build};
 pub use manifest::{Helper, Manifest, ManifestError, helper_version_line, is_helper_name};
 pub use os::{has_installer, start_detached};
 pub use release::{download_from_github, fetch_release, release_manifest_name};
-pub use release_page::{Release, latest_release};
+pub use release_page::{Release, latest_release, new_issue_page};
 pub use restart::{PutBack, RestartCause, RestartError, restart};
 pub use restart_file::RestartRequest;
 pub use scan::{Build, Scan, ScanProblem, Stamp, scan, updates_manifest_name};

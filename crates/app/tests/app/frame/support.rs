@@ -245,6 +245,10 @@ pub(crate) fn test_facts(variables: &[(&str, &OsStr)]) -> ::frame::registry::Exe
         all.push(("XDG_STATE_HOME", state.as_os_str()));
     }
     all.extend_from_slice(variables);
+    // The File tree asks the shell of `SHELL` for its `PATH`: a test that names none gets one that cannot be started.
+    if !variables.iter().any(|(name, _)| *name == "SHELL") {
+        all.push(("SHELL", OsStr::new("/nonexistent/no-shell")));
+    }
     let facts =
         ::frame::registry::ExecutableLaunchFacts::injected(Path::new(HOST).parent().expect("the host's folder"), &all);
     match variables.iter().find(|(name, _)| *name == "HOME").map(|(_, home)| Path::new(home)) {
@@ -673,5 +677,6 @@ pub(crate) fn need_helper(facts: &dyn contract::LaunchFacts, name: &str) -> Resu
     Err(contract::CannotRun {
         reason: "its helper is missing".into(),
         fix: "Install the helper, then restart.".into(),
+        not_on_this_system: false,
     })
 }

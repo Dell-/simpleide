@@ -3,7 +3,8 @@
 use gpui_kit::{App, Entity, Global, WeakEntity};
 
 use super::Page;
-use super::view::{NOT_FOUND, NOTHING_HIDDEN};
+use super::view::NOTHING_HIDDEN;
+use crate::page_look::NO_MATCH;
 
 /// The page made last, in whichever window.
 struct LastPage(WeakEntity<Page>);
@@ -38,7 +39,7 @@ pub fn page_lines(cx: &App) -> Option<Vec<String>> {
     if is_empty && page.typed.is_empty() {
         lines.push(NOTHING_HIDDEN.to_owned());
     } else if lines.is_empty() {
-        lines.push(NOT_FOUND.to_owned());
+        lines.push(NO_MATCH.to_owned());
     }
     if let Some(why) = page.adding.as_ref().and_then(|adding| adding.refused.as_ref()) {
         lines.push(format!("refused: {why}"));

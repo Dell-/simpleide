@@ -41,22 +41,35 @@ pub fn shell_path() -> ShellPath {
 /// Call only at the start of the program, before another thread or an owner of a descriptor exists.
 pub unsafe fn close_inherited_descriptors() {
     #[cfg(unix)]
-    {
-        use rustix::fd::AsRawFd;
-        use rustix::fs::{Dir, Mode, OFlags, open};
-
-        // Linux and macOS both list a program's own descriptors here.
-        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-        let Ok(mut listing) = open("/dev/fd", flags, Mode::empty()).and_then(Dir::new) else { return };
-        let Ok(own) = listing.fd().map(|fd| fd.as_raw_fd()) else { return };
-        // Closed after the listing: closing changes it.
-        let names = listing.by_ref().filter_map(|entry| entry.ok()?.file_name().to_str().ok()?.parse::<i32>().ok());
-        let inherited: Vec<i32> = names.filter(|fd| *fd > 2 && *fd != own).collect();
-        for fd in inherited {
-            // SAFETY: nothing of this program owns it yet, says the caller.
-            unsafe { rustix::io::close(fd) };
-        }
+    for fd in inherited_descriptors() {
+        // SAFETY: nothing of this program owns it yet, says the caller.
+        unsafe { rustix::io::close(fd) };
     }
+}
+
+/// The form of `close_inherited_descriptors` for a process that has threads and may need one of them itself
+/// (`WAYLAND_SOCKET`): they stay open here and close in whatever it starts from now on.
+#[cfg(unix)]
+pub(crate) fn keep_inherited_descriptors_from_children() {
+    for fd in inherited_descriptors() {
+        // SAFETY: only its flag is set; a number closed meanwhile is answered with an error.
+        let fd = unsafe { rustix::fd::BorrowedFd::borrow_raw(fd) };
+        let _ = rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC);
+    }
+}
+
+#[cfg(unix)]
+fn inherited_descriptors() -> Vec<i32> {
+    use rustix::fd::AsRawFd;
+    use rustix::fs::{Dir, Mode, OFlags, open};
+
+    // Linux and macOS both list a program's own descriptors here.
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let Ok(mut listing) = open("/dev/fd", flags, Mode::empty()).and_then(Dir::new) else { return Vec::new() };
+    let Ok(own) = listing.fd().map(|fd| fd.as_raw_fd()) else { return Vec::new() };
+    // Collected before the caller acts: closing changes the listing.
+    let names = listing.by_ref().filter_map(|entry| entry.ok()?.file_name().to_str().ok()?.parse::<i32>().ok());
+    names.filter(|fd| *fd > 2 && *fd != own).collect()
 }
 
 pub(crate) fn helper_problem(path: &Path) -> Option<HelperProblem> {

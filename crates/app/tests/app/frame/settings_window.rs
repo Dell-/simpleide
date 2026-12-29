@@ -245,7 +245,7 @@ fn the_controls_are_the_x_the_search_field_and_the_left_entries(cx: &mut TestApp
     let expected: Vec<_> = [("Button", "Close"), ("TextInput", "Search…")].into_iter().chain(buttons).collect();
     assert_eq!(controls, expected);
     assert!(entries.iter().all(|id| id.starts_with("Name(\"settings-nav-")), "{entries:?}");
-    assert_eq!(entries.first(), Some(&"Name(\"settings-nav-page-shortcuts\")"));
+    assert_eq!(entries.first(), Some(&"Name(\"settings-nav-page-agents\")"));
     assert!(entries.len() > 1, "the groups: {entries:?}");
 }
 

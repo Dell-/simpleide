@@ -61,6 +61,8 @@ impl Default for Start {
 pub struct CannotRun {
     pub reason: String,
     pub fix: String,
+    /// The part is not built for the system it runs on.
+    pub not_on_this_system: bool,
 }
 
 /// Why this launch has no runtime folder to use.
@@ -86,6 +88,10 @@ pub trait LaunchFacts: Send + Sync {
     /// Read an OS string from the captured environment.
     fn var(&self, _name: &str) -> Option<OsString> {
         None
+    }
+    /// The whole captured environment, secrets too: not to be logged or kept. None by default.
+    fn vars(&self) -> Vec<(OsString, OsString)> {
+        Vec::new()
     }
     /// The prepared, absolute application home or the reason it is unavailable.
     fn app_home(&self) -> Result<PathBuf, String> {

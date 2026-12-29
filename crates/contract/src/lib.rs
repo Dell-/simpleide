@@ -15,8 +15,8 @@ mod work_item;
 pub use launch::{CannotRun, LaunchCheck, LaunchFacts, RuntimeFault, RuntimeProblem, Start};
 pub use notice::{Notice, NoticeAction, NoticeKey, NoticeRun, PostNotice, Tone};
 pub use ports::{
-    AddMode, CivilTime, Clock, Contributions, ItemKey, NoRoom, Placement, PlacementHost, Ports, SideChoice, SideChosen,
-    SideFiles, SideFilesHost, Weekday,
+    AddMode, CivilTime, Clock, Contributions, ItemKey, NoRoom, OpenSettings, Placement, PlacementHost, Ports, SideChoice,
+    SideChosen, SideFiles, SideFilesHost, Weekday,
 };
 
 pub use terminals::*;
@@ -33,7 +33,7 @@ pub use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::Task;
 
 /// The contract's version; raised only by a change an existing component must react to.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 
 /// Where a point lives: the host (`"frame"` or a component's id) and a kebab-case name, unique per host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -8,11 +8,14 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::*;
 use theme::menu::{Menu, MenuEvent, MenuRow, Opening as MenuOpening, Outside};
 
-/// The row with a level of the installed agents; there only when there is one.
+/// The row with a level of the installed agents.
 const AGENTS: &str = "Open with Agent";
+/// The level's one row when none is installed.
+const NO_AGENT: &str = "No agent found";
+/// Why an agent is off: the user's path for it cannot start one.
+const NO_PROGRAM: &str = "no program at its path";
 /// One of the two is there: Always Show on entries that are hidden and shown by the eye.
 const HIDE: &str = "Hide";
-const ALWAYS_SHOW: &str = "Always Show";
 /// The tree's own rows, above the contributions', in groups: make, open, copy, paths, change.
 const OWN: [&str; 13] = [
     "New File...",
@@ -44,16 +47,27 @@ fn icon(row: &str) -> Option<Lucide> {
     }
 }
 
-fn own(agents: &[Agent], hide: HideAct) -> impl Iterator<Item = &'static str> {
+fn own(hide: HideAct) -> impl Iterator<Item = &'static str> {
     let left_out = if hide.shows { HIDE } else { ALWAYS_SHOW };
-    OWN.into_iter().filter(move |text| (*text != AGENTS || !agents.is_empty()) && *text != left_out)
+    OWN.into_iter().filter(move |text| *text != left_out)
+}
+
+fn agent_rows(agents: &[Agent]) -> Vec<MenuRow> {
+    if agents.is_empty() {
+        return vec![MenuRow::new(NO_AGENT).disabled("")];
+    }
+    let row = |agent: &Agent| {
+        let row = MenuRow::new(agent.name);
+        if agent.command.is_some() { row } else { row.disabled(NO_PROGRAM) }
+    };
+    agents.iter().map(row).collect()
 }
 
 fn own_rows(root: bool, agents: &[Agent], hide: HideAct) -> Vec<MenuRow> {
-    own(agents, hide)
+    own(hide)
         .map(|text| {
             let row = MenuRow { icon: icon(text), ..MenuRow::new(text) };
-            let row = if text == AGENTS { row.with_children(agents.iter().map(|agent| MenuRow::new(agent.name)).collect()) } else { row };
+            let row = if text == AGENTS { row.with_children(agent_rows(agents)) } else { row };
             let row = if GROUP_STARTS.contains(&text) { row.starting_group() } else { row };
             if let (HIDE | ALWAYS_SHOW, Some(reason)) = (text, hide.off) {
                 return row.disabled(reason);
@@ -64,9 +78,9 @@ fn own_rows(root: bool, agents: &[Agent], hide: HideAct) -> Vec<MenuRow> {
 }
 
 use super::TreeView;
-use super::hidden::HideAct;
+use super::hidden::{ALWAYS_SHOW, HideAct};
 use super::row::{ROW_HEIGHT, name_x};
-use crate::agents::{self, Agent};
+use crate::agents::{self, Agent, Shell};
 use crate::folder_menu;
 
 /// The folder menu while it is open, including its folder path.
@@ -85,14 +99,14 @@ pub(super) struct OpenMenu {
 }
 
 impl TreeView {
-    pub(super) fn look_for_agents(&self, cx: &mut Context<Self>) {
-        let launch = self.ports.launch.clone();
-        let found = cx.background_spawn(async move { agents::installed(|name| launch.var(name)) });
-        cx.spawn(async move |this, cx| {
-            let found = found.await;
-            let _ = this.update(cx, |this, _| this.agents = found.into());
-        })
-        .detach();
+    /// The shell is asked once for a window, not for each project opened in it.
+    pub(super) fn find_agents(&self, cx: &mut Context<Self>) {
+        self.agents.update(cx, |agents, cx| {
+            agents.look(cx);
+            if agents.shell() == Shell::NotAskedYet {
+                agents.ask_shell(cx);
+            }
+        });
     }
 
     /// Opens the menu of the row at `index` (the open folder itself when none) with its top-left at `at`, instead of
@@ -105,6 +119,9 @@ impl TreeView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.picking.is_some() {
+            return;
+        }
         let (is_folder, path, _name) = match index {
             Some(index) => {
                 let Some(row) = self.rows.get(index).filter(|row| row.message.is_none()) else { return };
@@ -128,10 +145,10 @@ impl TreeView {
         let (rows_of, parts_of, ports_of) = (folder, self.parts.clone(), self.ports.clone());
         let this = cx.weak_entity();
         // The rows stay in their places while the menu is open: a program installed now is in the next one.
-        let agents = self.agents.clone();
+        let agents: Rc<[Agent]> = agents::offered(self.agents.read(cx).rows()).into();
         let hide = self.hide_act(&path, cx);
         let shown = agents.clone();
-        self.look_for_agents(cx);
+        self.agents.update(cx, |agents, cx| agents.look(cx));
         let menu = cx.new(|cx| {
             Menu::new(
                 move |cx| {
@@ -197,7 +214,7 @@ impl TreeView {
         }
         cx.notify();
         self.hidden.update(cx, |hidden, cx| hidden.dismiss(cx));
-        if let Some(own) = path.first().and_then(|first| own(&open.agents, open.hide).nth(*first)) {
+        if let Some(own) = path.first().and_then(|first| own(open.hide).nth(*first)) {
             let name = folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             let root = open.path.as_os_str().is_empty();
             let dir = self.folder_of(&open.path, open.folder);
@@ -209,8 +226,9 @@ impl TreeView {
                 "Paste" => self.paste(dir, window, cx),
                 "Open in Terminal" => contract::renames::open_terminal_in(dir, None, cx),
                 AGENTS => {
-                    if let Some(agent) = path.get(1).and_then(|place| open.agents.get(*place)) {
-                        contract::renames::open_terminal_in(dir, Some(agent.command.clone()), cx);
+                    let agent = path.get(1).and_then(|place| open.agents.get(*place));
+                    if let Some(command) = agent.and_then(|agent| agent.command.clone()) {
+                        contract::renames::open_terminal_in(dir, Some(command), cx);
                     }
                 }
                 HIDE | ALWAYS_SHOW => self.hide_or_show(&open.path, cx),
@@ -224,7 +242,7 @@ impl TreeView {
             return;
         }
         let mut path = path.to_vec();
-        path[0] -= own(&open.agents, open.hide).count();
+        path[0] -= own(open.hide).count();
         let path = path.as_slice();
         let is_folder = open.folder;
         let given = folder_menu::of(is_folder, &self.ports);

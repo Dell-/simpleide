@@ -13,8 +13,24 @@ use rule::{Shape, matches};
 
 const MOST_LINES: usize = 1000;
 const LONGEST_LINE: usize = 1024;
-/// VS Code's default (`files.exclude`), the same on every system: a project's own dot names stay visible.
-const INITIAL: [&str; 6] = [".git", ".svn", ".hg", ".jj", ".DS_Store", "Thumbs.db"];
+/// VS Code's default (`files.exclude`), then the folders where editors keep a project's settings, this program's first. The
+/// same on every system: a project's other dot names stay visible.
+const INITIAL: [&str; 14] = [
+    ".git",
+    ".svn",
+    ".hg",
+    ".jj",
+    ".DS_Store",
+    "Thumbs.db",
+    ".side",
+    ".idea",
+    ".vscode",
+    ".vs",
+    ".zed",
+    ".fleet",
+    ".cursor",
+    ".windsurf",
+];
 
 /// Why a row is drawn as a hidden one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +155,25 @@ impl HideList {
         list
     }
 
+    /// The list once the entry `from` is `to`: the rows about it and about what lies below it go along. None when it has no
+    /// such row.
+    pub fn renamed(&self, from: &Path, to: &Path) -> Option<Self> {
+        let (from, to) = (rule::slashed(from)?, rule::slashed(to)?);
+        let moved: Vec<_> =
+            self.rows.iter().filter_map(|row| Some((row, row.rule.renamed(&from, &to)?))).collect();
+        if moved.is_empty() {
+            return None;
+        }
+        let mut list = self.clone();
+        for (row, _) in &moved {
+            list.drop_rule(&row.rule);
+        }
+        for (row, rule) in moved {
+            list.put(HideRow { rule, shown: row.shown });
+        }
+        Some(list)
+    }
+
     pub fn row(&self, rule: &Rule) -> Option<&HideRow> {
         self.rows.iter().find(|row| row.rule.same(rule))
     }
@@ -249,6 +284,27 @@ impl HideRules {
     /// The project's list once this one entry is shown. A global row is never touched.
     pub fn showing(&self, path: &Path, by_system: bool) -> Option<HideList> {
         self.with(path, by_system, true)
+    }
+
+    /// The global list alone, as a project with no list of its own has it.
+    pub fn global_alone(&self) -> Self {
+        Self::new(self.global.clone(), HideList::default())
+    }
+
+    /// The global list once what is named as this entry is hidden, or shown, in every project; none when the name cannot
+    /// be kept. The project's list is left out of the question.
+    pub fn everywhere(&self, path: &Path, by_system: bool, shown: bool) -> Option<HideList> {
+        let rule = Rule::of_name(path.file_name()?.to_str()?)?;
+        let mut global = self.global.clone();
+        global.drop_rule(&rule);
+        // A row about this one path would go before the name.
+        if let Some(path) = Rule::of_path(path) {
+            global.drop_rule(&path);
+        }
+        if Self::new(global.clone(), HideList::default()).hides(path, by_system) == shown {
+            global.add(rule, shown);
+        }
+        Some(global)
     }
 
     fn with(&self, path: &Path, by_system: bool, shown: bool) -> Option<HideList> {

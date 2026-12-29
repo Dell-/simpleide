@@ -7,6 +7,7 @@ mod folder_menu;
 mod header;
 mod hidden_files;
 mod notice;
+mod page_look;
 mod settings_page;
 mod shortcuts;
 mod tree_view;
@@ -23,14 +24,54 @@ use gpui_kit::{App, AppContext as _, Entity, WeakEntity};
 use workbench::places::Places;
 use workbench::private_file;
 
+use agents::Agents;
 use hidden_files::HiddenFiles;
 use tree_view::TreeView;
 
 /// The read-only queries of the tree's view, for the behaviour tests.
 #[cfg(feature = "test-support")]
 pub mod test_support {
+    pub use crate::notice::refused_notice;
+    pub use file_tree::ops::{Lack, Refused};
     pub use crate::settings_page::test_support::page_lines;
     pub use crate::tree_view::TreeView;
+
+    /// The places of `system` the open row names, for each agent of the table.
+    pub fn shown_places(system: terminal::lookup::System) -> Vec<Vec<String>> {
+        let places = crate::agents::KNOWN.iter().map(|known| known.places(system));
+        places.map(|places| places.into_iter().map(|(place, _)| place).collect()).collect()
+    }
+
+    pub fn known() -> Vec<(&'static str, &'static str, &'static [terminal::lookup::Program])> {
+        crate::agents::KNOWN.iter().map(|known| (known.id, known.name, known.programs)).collect()
+    }
+
+    /// Asks the shell of `launch` in a holder of its own. What is returned reads where the question stood and which
+    /// agents were found, when it was asked and at each change since.
+    pub fn asked_shell(
+        launch: std::sync::Arc<dyn contract::LaunchFacts>,
+        cx: &mut gpui_kit::App,
+    ) -> impl Fn() -> Vec<(String, Vec<&'static str>)> + use<> {
+        use crate::agents::{Agents, KNOWN, Row};
+        use gpui_kit::{AppContext as _, Entity};
+
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let note = |agents: &Agents| {
+            let rows = KNOWN.iter().zip(agents.rows());
+            let found = rows.filter(|(_, row)| **row != Row::NotFound).map(|(known, _)| known.id).collect();
+            (format!("{:?}", agents.shell()), found)
+        };
+        let agents = cx.new(|_| Agents::new(launch));
+        let noted = seen.clone();
+        cx.observe(&agents, move |agents: Entity<Agents>, cx| noted.borrow_mut().push(note(agents.read(cx)))).detach();
+        agents.update(cx, |agents, cx| agents.ask_shell(cx));
+        seen.borrow_mut().push(note(agents.read(cx)));
+        // The holder lives as long as its reader.
+        move || {
+            let _ = &agents;
+            seen.borrow().clone()
+        }
+    }
 }
 
 /// The descriptor the composition list names.
@@ -38,7 +79,7 @@ pub const COMPONENT: Component = Component {
     id: "file-tree",
     name: "File tree",
     icon: IconName::FolderOpen,
-    written_for: 8,
+    written_for: 9,
     can_run: None,
     keeps: None,
     requires: &[],
@@ -52,6 +93,7 @@ pub const COMPONENT: Component = Component {
         Contributes { point: FolderOpened::ID, what: "Open folder: the tree expands what was expanded" },
         Contributes { point: Shortcuts::ID, what: "Settings: the tree's keys" },
         Contributes { point: SettingsPages::ID, what: "Settings: what the tree hides" },
+        Contributes { point: SettingsPages::ID, what: "Settings: the coding agents and their programs" },
     ],
     start,
 };
@@ -59,6 +101,7 @@ pub const COMPONENT: Component = Component {
 fn start(start: &mut Start) {
     start.contribute::<Shortcuts>(shortcuts::SET);
     start.contribute::<SettingsPages>(settings_page::KIND);
+    start.contribute::<SettingsPages>(agents::KIND);
     start.contribute::<SideView>(side_view);
     start.contribute::<SideHeaderElement>(header::element);
     start.contribute::<RevealFile>(reveal);
@@ -88,6 +131,7 @@ struct TreeWindow {
     /// Whether that file is on screen now.
     on_screen: Cell<bool>,
     hidden: OnceCell<Entity<HiddenFiles>>,
+    agents: OnceCell<Entity<Agents>>,
 }
 
 /// The window's hidden lists, one holder for the tree and the page of Settings; made at the first call.
@@ -95,10 +139,16 @@ fn hidden_files(parts: &WindowParts, ports: &Ports, cx: &mut App) -> Entity<Hidd
     parts.get::<TreeWindow>().hidden.get_or_init(|| cx.new(|cx| HiddenFiles::new(ports, cx))).clone()
 }
 
+/// The window's agents, one holder for the tree and the page of Settings; made at the first call.
+fn agents(parts: &WindowParts, ports: &Ports, cx: &mut App) -> Entity<Agents> {
+    parts.get::<TreeWindow>().agents.get_or_init(|| cx.new(|_| Agents::new(ports.launch.clone()))).clone()
+}
+
 fn side_view(folder: &Path, parts: &WindowParts, ports: Ports, cx: &mut App) -> SideViewMade {
     let hidden = hidden_files(parts, &ports, cx);
     hidden.update(cx, |hidden, cx| hidden.leave_project(cx));
-    let tree = cx.new(|cx| TreeView::new(folder.to_path_buf(), hidden, parts.clone(), ports, cx));
+    let agents = agents(parts, &ports, cx);
+    let tree = cx.new(|cx| TreeView::new(folder.to_path_buf(), hidden, agents, parts.clone(), ports, cx));
     *parts.get::<TreeWindow>().tree.borrow_mut() = Some(tree.downgrade());
     let focus = tree.read(cx).focus();
     SideViewMade { view: tree.into(), focus }

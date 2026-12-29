@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use gpui_kit::{App, Entity};
 
+use crate::settings::SettingsLevel;
 use crate::{FolderGone, LaunchFacts, OpenFile, Point, PointId, PostNotice, WorkItem};
 
 /// The weekday of a civil time.
@@ -96,6 +97,26 @@ pub struct Ports {
     pub open_files: Entity<HashSet<PathBuf>>,
     pub launch: Arc<dyn LaunchFacts>,
     pub side_files: SideFiles,
+    pub settings: OpenSettings,
+}
+
+type OpenAt = dyn Fn(&'static str, SettingsLevel, &mut App);
+
+/// Opens the window's Settings at a page, for a part that led the user out of it and brings them back.
+#[derive(Clone)]
+pub struct OpenSettings(Rc<OpenAt>);
+
+impl OpenSettings {
+    /// Only the frame makes one.
+    pub fn new(open: impl Fn(&'static str, SettingsLevel, &mut App) + 'static) -> Self {
+        Self(Rc::new(open))
+    }
+
+    /// Deferred. `page` is the `SettingsPageKind::id`; `Project` holds while a project is open. Settings that is open
+    /// already, or a page that is not there: nothing.
+    pub fn open(&self, page: &'static str, level: SettingsLevel, cx: &mut App) {
+        (self.0)(page, level, cx);
+    }
 }
 
 /// What the user chose for a part's file of `.side` that was changed outside while the project was open.

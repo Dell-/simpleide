@@ -1,4 +1,4 @@
-Contract version: 8
+Contract version: 9
 
 # Writing a component for simple-ide
 
@@ -26,13 +26,13 @@ and the guide is stale (AR-15, MC-11).
   `[package]`, `[lib]` (`test = false`, `doctest = false`) and dependency lines of `components/sample/Cargo.toml`
   (MC-10).
 
-## 3. The contract (version 8)
+## 3. The contract (version 9)
 
 The contract is the crate `crates/contract`; its version is `contract::VERSION`, raised by a change
 an existing component must react to.
 
 - **The descriptor**: a `pub const COMPONENT: contract::Component` that the crate publishes. Its fields: `id`; `name` (its name in words); `icon` (the kit's `IconName`);
-  `written_for` (write the number, `7` for this version, as the sample does; the conformance module fails on a
+  `written_for` (write the number, `9` for this version, as the sample does; the conformance module fails on a
   difference, and MC-11 refuses the constant `VERSION` in the sample); `keeps` (the
   version of what the component keeps alive across an update, so that the manifest can name it: `None` unless it has
   such a thing; Terminal names its host's protocol); `requires` and `replaces` (section 4); `contributes` (section 5); `start`.
@@ -40,14 +40,18 @@ an existing component must react to.
   `&dyn contract::LaunchFacts` before GPUI starts. It may inspect file metadata. It starts no process, opens no connection, reads no file
   contents, writes nothing and uses no GPUI. Ask the launch facts for an ordinary helper filename. An empty path
   means unavailable. Stop before lookup and do not use it as a base or try the working directory or search path.
-  Return `CannotRun { reason, fix }` to explain the failed prerequisite and how the user can fix it. Write
+  Return `CannotRun { reason, fix, not_on_this_system }` to explain the failed prerequisite and how the user can fix
+  it. `not_on_this_system` is `true` only where the part is not built for the system it runs on; for a part that gives
+  `TerminalService` the window then shows, at the launch and at a request for a terminal, its own notice with a button
+  that reports it, in place of `reason` and `fix`. Write
   `reason` to complete “{name} cannot run: {reason}.” and `fix` as the instruction the user sees verbatim.
   Conformance calls the check before `start` with the test frame's injected absolute helper directory. Supply any
   helpers the query expects in that test directory. A failed check reports its reason and fix without calling
   `start`.
 - **`start`**: `fn(&mut Start)`; it gives the component's contributions with `Start::contribute::<P>(value)` and does
   nothing else at launch. Read injected launch facts through `Start::facts()`
-  for the app home, the runtime folder and environment values. The registry calls it only when the component is on, so an
+  for the app home, the runtime folder and environment values: `var` gives one, `vars` the whole captured
+  environment, which holds secrets and is neither logged nor kept. The registry calls it only when the component is on, so an
   off component has no view, thread, watch or process.
 - **An item kind**: contribute `contract::points::ItemKind` (id, name, icon, least panel size, `home`, `new_item`,
   `restore`, panel actions, `opens_with_folder`, `single_panel`). `new_item` is `NewItem::Open(open)`:
@@ -79,7 +83,8 @@ an existing component must react to.
   it), `folder_gone`, `contributions` (`Contributions`), `clock` (`Clock`) and `open_files` (an entity holding the paths of the files
   that have a tab in this window, as their tabs spell them; only the frame writes it; a part observes it, as the File tree
   does for its bookmarks), `launch` (`Arc<dyn LaunchFacts>`, the facts of this launch, for a part that needs them after
-  `start` or off the UI thread) and `side_files` (`SideFiles`, for a part with a file in the project's `.side`, section 7).
+  `start` or off the UI thread), `side_files` (`SideFiles`, for a part with a file in the project's `.side`, section 7) and
+  `settings` (`OpenSettings`: `open(page, level)` opens Settings at a page, for a part whose page led the user out of it).
   No component builds a `Ports`.
 - **Messages**: a `contract::Notice` is plain values (title, detail, the paths in them, `tone`, `actions`); the frame
   maps it to its own notice. `tone` picks the toast's icon; each of `actions` is a
@@ -117,7 +122,7 @@ an existing component must react to.
   points.
 - The frame's points today: `ItemKind`, `SideView` (one place; its maker is `fn(&Path, &WindowParts, Ports, &mut App) ->
   SideViewMade { view, focus }`), `SideHeaderElement` (one place; `fn(&WindowParts, &mut App) -> AnyView`, 28 x 28 buttons in the
-  side bar's header, made right after the side view), `TitleBarElement`, `NoFolderPhrase`, `WindowClose`, `Shortcuts`,
+  side bar's header, made right after the side view; while it asks for something it may lie over the whole header), `TitleBarElement`, `NoFolderPhrase`, `WindowClose`, `Shortcuts`,
   `FileOpener`, `RevealFile`, `SettingsPages`. `FileOpener::open` is
   `fn(FileRequest, &WindowParts, Ports, Placement, &mut App)`, so an opener posts its toasts through `ports.notices`
   (the router calls it for every `OpenFile` request and the request answers `Routed::Editor`); the `Placement` puts the opener's
@@ -297,7 +302,7 @@ shows at the next opening does nothing at `Read`.
 `components/sample` is the worked example, built exactly as above:
 
 1. `Cargo.toml` as in section 2.
-2. `COMPONENT` with `written_for: 7`, `can_run: None`, no `requires`, no `replaces`, one `Contributes` for `ItemKind` (section 3).
+2. `COMPONENT` with `written_for: 9`, `can_run: None`, no `requires`, no `replaces`, one `Contributes` for `ItemKind` (section 3).
 3. `start` gives one `ItemKind` (id `sample`, `home`, `NewItem::Open`) whose `open` takes `Ports` and returns a `WorkItem` with a plain view (section 3).
 4. A second contribution is one more `Contributes` and one more `start.contribute::<P>(..)` (section 5).
 5. It is in the conformance `BUILD` and a dev-dependency of `simple-ide`, not in `COMPONENTS` (section 8).
@@ -361,3 +366,6 @@ Its second contribution is one `file_tree_points::FolderMenu` entry (section 5):
 - **Version 8**: write `written_for: 8`. `SideChoice` has a third value, `Read`: a `match` on it gets an arm, which does nothing
   for a file that shows at the next opening (section 7).
 - **Version 8, added**: `Ports.side_files.settled` (section 7); nothing to change.
+- **Version 9**: write `written_for: 9`. `CannotRun` has `not_on_this_system`; a part with a launch check writes
+  `not_on_this_system: false`, unless it is not built for this system (section 3).
+- **Version 9, added**: `Ports.settings` (this section); nothing to change.

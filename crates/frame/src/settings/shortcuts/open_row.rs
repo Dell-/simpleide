@@ -432,7 +432,7 @@ impl Page {
     }
 
     fn stops(&self) -> String {
-        let system = model::system_name(self.model.system);
+        let system = self.model.system.name();
         format!("Esc stops. A key that {system} keeps for itself does not arrive here.")
     }
 

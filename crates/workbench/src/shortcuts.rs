@@ -23,6 +23,14 @@ pub enum System {
 }
 
 impl System {
+    pub fn name(self) -> &'static str {
+        match self {
+            System::Linux => "Linux",
+            System::Macos => "macOS",
+            System::Windows => "Windows",
+        }
+    }
+
     pub fn prefix(self) -> &'static str {
         match self {
             System::Linux => "linux",

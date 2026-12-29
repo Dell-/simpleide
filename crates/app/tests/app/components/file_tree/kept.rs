@@ -9,8 +9,7 @@ use super::*;
 
 const TREE: &[Component] = &[file_tree_component::COMPONENT];
 
-/// With the folder the tree is kept in, which is there once it was written.
-const EXPANDED: [&str; 5] = [".side", "a", "b", "c.txt", "z.txt"];
+const EXPANDED: [&str; 4] = ["a", "b", "c.txt", "z.txt"];
 
 fn project() -> (tempfile::TempDir, PathBuf) {
     let (guard, folder) = dir();
@@ -44,8 +43,8 @@ fn kept(folder: &Path) -> Vec<String> {
 fn expand_two_levels(app: &Fixture, folder: &Path, cx: &mut TestAppContext) {
     app.wait_for_files("listing", cx, |a, cx| a.tree_names(cx) == ["a", "z.txt"]);
     app.tree_row(0, cx);
-    app.wait_for_files("a", cx, |a, cx| a.tree_names(cx) == [".side", "a", "b", "z.txt"]);
-    app.tree_row(2, cx);
+    app.wait_for_files("a", cx, |a, cx| a.tree_names(cx) == ["a", "b", "z.txt"]);
+    app.tree_row(1, cx);
     app.wait_for_files("b", cx, |a, cx| a.tree_names(cx) == EXPANDED);
     app.wait_for_files("kept", cx, |_, _| kept(folder) == ["a", "a/b"]);
 }
@@ -90,7 +89,7 @@ fn a_window_closed_half_way_leaves_the_file_as_it_was(cx: &mut TestAppContext) {
 
     let app = window(cx, state.path(), &other);
     cx.update(|cx| app.app.update(cx, |app, cx| app.open_checked(folder.clone(), Origin::ByUser, cx)));
-    while app.tree_names(cx) != [".side", "a", "b", "z.txt"] {
+    while app.tree_names(cx) != ["a", "b", "z.txt"] {
         assert!(cx.executor().tick(), "the first level never came alone");
     }
     close(app, cx);
@@ -106,11 +105,11 @@ fn a_collapse_is_kept_too(cx: &mut TestAppContext) {
     let state = state_with_two_levels(cx, &folder);
     let second = window(cx, state.path(), &folder);
     second.wait_for_files("brought back", cx, |a, cx| a.tree_names(cx) == EXPANDED);
-    second.tree_row(2, cx);
+    second.tree_row(1, cx);
     second.wait_for_files("kept", cx, |_, _| kept(&folder) == ["a"]);
     close(second, cx);
     let third = window(cx, state.path(), &folder);
-    third.wait_for_files("brought back", cx, |a, cx| a.tree_names(cx) == [".side", "a", "b", "z.txt"]);
+    third.wait_for_files("brought back", cx, |a, cx| a.tree_names(cx) == ["a", "b", "z.txt"]);
 }
 
 // Breaks (bug): every listing writes the file again.
@@ -123,7 +122,7 @@ fn the_same_folders_are_not_written_again(cx: &mut TestAppContext) {
     let second = window(cx, state.path(), &folder);
     second.wait_for_files("brought back", cx, |a, cx| a.tree_names(cx) == EXPANDED);
     std::fs::write(folder.join("a/b/d.txt"), "").unwrap();
-    second.wait_for_files("listed again", cx, |a, cx| a.tree_names(cx).len() == 6);
+    second.wait_for_files("listed again", cx, |a, cx| a.tree_names(cx).len() == 5);
     assert_eq!(std::fs::metadata(&file).unwrap().ino(), before);
 }
 
@@ -135,7 +134,7 @@ fn the_tree_works_when_its_folders_cannot_be_kept(cx: &mut TestAppContext) {
     std::os::unix::fs::symlink(&other, folder.join(".side")).unwrap();
     accept(state.path(), &folder);
     let app = window(cx, state.path(), &folder);
-    app.wait_for_files("listing", cx, |a, cx| a.tree_names(cx).len() == 3);
+    app.wait_for_files("listing", cx, |a, cx| a.tree_names(cx).len() == 2);
     let row = app.tree_names(cx).iter().position(|name| name == "a").unwrap();
     app.tree_row(row, cx);
     app.wait_for_files("a", cx, |a, cx| a.tree_names(cx).contains(&"b".to_string()));
@@ -154,6 +153,6 @@ fn the_folders_an_older_build_kept_come_back(cx: &mut TestAppContext) {
     std::fs::create_dir_all(older.parent().unwrap()).unwrap();
     std::fs::write(&older, "simple-ide tree 1\na\na/b\n").unwrap();
     let app = window(cx, state.path(), &folder);
-    app.wait_for_files("brought back", cx, |a, cx| a.tree_names(cx) == EXPANDED[1..]);
+    app.wait_for_files("brought back", cx, |a, cx| a.tree_names(cx) == EXPANDED);
     assert!(!folder.join(".side").exists(), "nothing was changed");
 }

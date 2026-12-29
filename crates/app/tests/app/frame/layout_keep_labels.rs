@@ -95,7 +95,7 @@ impl Fixture {
         self.settle_layout(cx);
     }
 
-    pub(super) fn tabs_by_panel(&self, cx: &mut TestAppContext) -> Vec<Vec<String>> {
+    pub(crate) fn tabs_by_panel(&self, cx: &mut TestAppContext) -> Vec<Vec<String>> {
         self.panels(cx).into_iter().map(|panel| panel.tabs).collect()
     }
 

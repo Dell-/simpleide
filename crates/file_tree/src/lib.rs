@@ -19,7 +19,9 @@ pub use os::{SYSTEM_HIDES, is_system_hidden_name};
 pub use model::{FileTree, LoadOutcome, LoadRequest, LoadState, Message, Reveal, Row};
 pub use reading::Reading;
 use sort::sort_entries;
-pub use text::{EMPTY_FOLDER, broken_link_tooltip, cannot_read, link_tooltip, only_hidden, reading_folder};
+pub use text::{
+    EMPTY_FOLDER, broken_link_tooltip, cannot_read, link_tooltip, not_built, only_hidden, reading_folder,
+};
 
 use std::path::PathBuf;
 

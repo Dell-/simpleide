@@ -9,7 +9,7 @@ use std::rc::{Rc, Weak};
 use contract::points::{BusyProbe, ImpactRow};
 use contract::points::{FileOpener, RevealFile, TerminalService};
 use contract::{
-    Clock, DispatchPermit, FileRequest, NoticeAction, NoticeKey, OpenedTerminal, Placement, PostNotice, RestartFacts,
+    Clock, DispatchPermit, FileRequest, NoticeAction, NoticeKey, OpenSettings, OpenedTerminal, Placement, PostNotice, RestartFacts,
     Routed, Saved, Tone,
     SideChosen, SideFiles, SideFilesHost, TerminalError, TerminalFacts, TerminalOpening, TerminalReader, TerminalRoutes,
     TerminalTarget, TerminalsHost, WindowParts,
@@ -23,6 +23,7 @@ use crate::notices_view::{NoticeMarks, toasts};
 use crate::recent::{ProjectsSetup, contract_civil};
 use crate::registry::Registry;
 use crate::route::route;
+use crate::settings;
 
 /// Each call is deferred: a part may make it while the window's own update runs.
 struct WindowSideFiles(WeakEntity<AppWindow>);
@@ -55,6 +56,20 @@ impl SideFilesHost for WindowSideFiles {
 impl AppWindow {
     pub(super) fn side_files_port(this: WeakEntity<Self>) -> SideFiles {
         SideFiles::new(Rc::new(WindowSideFiles(this)))
+    }
+
+    /// Deferred: a part calls it while the window's own update runs.
+    pub(super) fn settings_port(this: WeakEntity<Self>, handle: AnyWindowHandle) -> OpenSettings {
+        OpenSettings::new(move |page, level, cx| {
+            let this = this.clone();
+            cx.defer(move |cx| {
+                _ = handle.update(cx, |_, window, cx| {
+                    if let Ok(over) = this.update(cx, |this, cx| this.under_settings(cx)) {
+                        settings::open_at(over, page, level, window, cx);
+                    }
+                });
+            });
+        })
     }
 
     /// What a restart asks of the window: the folder the new window opens, what closing the items would end
@@ -149,9 +164,13 @@ impl AppWindow {
     }
 
     pub(super) fn warn_with(&mut self, notice: workbench::Notice, actions: Vec<NoticeAction>) {
+        self.post_own(notice, Tone::Warning, actions);
+    }
+
+    pub(super) fn post_own(&mut self, notice: workbench::Notice, tone: Tone, actions: Vec<NoticeAction>) {
         let id = self.notices.push(notice);
         // The ports count their keys up from 0: no part can take this one down.
-        self.marks.push(NoticeMarks { key: NoticeKey(u64::MAX), id, tone: Tone::Warning, actions });
+        self.marks.push(NoticeMarks { key: NoticeKey(u64::MAX), id, tone, actions });
     }
 
     fn forget_unshown_marks(&mut self) {

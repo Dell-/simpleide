@@ -60,13 +60,13 @@ pub mod test_support {
     ) {
         contract::probe::install(probe, cx);
         let launch = crate::registry::Launch::prepare(components, choices, std::sync::Arc::new(facts));
-        crate::init(cx, launch.ok(), crate::os::SYSTEM);
+        crate::init(cx, launch.ok(), workbench::shortcuts::System::HERE);
     }
 
     /// Run process setup from the same launch used by the windows.
     pub fn init_prepared(cx: &mut gpui_kit::App, probe: Option<std::path::PathBuf>, launch: &crate::registry::Launch) {
         contract::probe::install(probe, cx);
-        crate::init(cx, Some(launch.clone()), crate::os::SYSTEM);
+        crate::init(cx, Some(launch.clone()), workbench::shortcuts::System::HERE);
     }
 
     /// `init_prepared` as `system` binds its keys.
@@ -161,7 +161,7 @@ pub fn run(
         let gpui_start = contract::probe::install(probe, cx);
         contract::probe::record("before_gpui_probe", gpui_start.duration_since(launch_start), cx);
         contract::probe::record("launch_prepare", prepare_time, cx);
-        init(cx, Some(launch), os::SYSTEM);
+        init(cx, Some(launch), workbench::shortcuts::System::HERE);
         let options = WindowOptions {
             window_bounds: Some(start_bounds(request.as_ref(), cx)),
             // Matches StartupWMClass in the desktop entry (tools/install/linux.sh), so the dock groups the window.

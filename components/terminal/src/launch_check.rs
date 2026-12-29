@@ -45,5 +45,6 @@ pub(crate) fn runtime_fault(problem: &RuntimeProblem) -> RuntimeFault<'_> {
 fn cannot_run(fault: TerminalLaunchFault, facts: &dyn LaunchFacts) -> CannotRun {
     let home = facts.var("HOME").map(PathBuf::from);
     let (reason, fix) = terminal_cannot_run(fault, home.as_deref());
-    CannotRun { reason, fix }
+    let not_on_this_system = fault == TerminalLaunchFault::NotOnThisSystem;
+    CannotRun { reason, fix, not_on_this_system }
 }

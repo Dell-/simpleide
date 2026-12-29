@@ -14,10 +14,11 @@ use theme::menu::ShownRow;
 use super::*;
 
 /// The rows the tree itself puts above the contributions' in every menu.
-pub(super) const OWN: [&str; 11] = [
+pub(super) const OWN: [&str; 12] = [
     "New File...",
     "New Folder...",
     "Open in Terminal",
+    "Open with Agent",
     "Copy",
     "Paste",
     "Copy Name",
@@ -183,7 +184,7 @@ fn one_act() -> [Vec<MenuEntry>; 2] {
 
 /// The middle of the first level's row `k`, for a menu which opened with its top-left at `at`.
 pub(super) fn own_row_point(at: (f32, f32), k: usize) -> (f32, f32) {
-    let lines = [2, 3, 5, 8, 9, OWN.len()].iter().filter(|first| **first <= k).count();
+    let lines = [2, 4, 6, 9, 10, OWN.len()].iter().filter(|first| **first <= k).count();
     (at.0 + 30., at.1 + 18. + 28. * k as f32 + 9. * lines as f32)
 }
 
@@ -322,10 +323,10 @@ fn a_line_parts_the_groups_of_the_menu_and_nothing_parts_the_rows_of_one(cx: &mu
     let mut gap = |above: &'static str, below: &'static str| {
         f32::from(app.bounds_of(below, cx).top()) - f32::from(app.bounds_of(above, cx).bottom())
     };
-    for (above, below) in [("new-folder", "open-in-terminal"), ("open-in-terminal", "copy"), ("paste", "copy-name"), ("copy-relative-path", "hide"), ("hide", "rename")] {
+    for (above, below) in [("new-folder", "open-in-terminal"), ("open-with-agent", "copy"), ("paste", "copy-name"), ("copy-relative-path", "hide"), ("hide", "rename")] {
         assert_eq!(gap(above, below), 9., "{above} | {below}");
     }
-    for (above, below) in [("new-file", "new-folder"), ("copy", "paste"), ("rename", "delete")] {
+    for (above, below) in [("new-file", "new-folder"), ("open-in-terminal", "open-with-agent"), ("copy", "paste"), ("rename", "delete")] {
         assert_eq!(gap(above, below), 0., "{above}, {below}");
     }
 }

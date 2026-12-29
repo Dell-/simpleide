@@ -4,6 +4,37 @@ What a user sees change, newest first.
 
 ## Unreleased
 
+## 0.6.0
+- New since 0.5.87, the last public version: a page "Agents" in Settings shows where each coding agent was found and takes a path of your own; "Pick in Tree" hides files and folders by a click in the tree; and the file tree hides the folders where editors keep their settings.
+
+## 0.5.95
+- On the page "Agents" of Settings the line that explains the page is no longer cut in a small window, and the headings stay apart from the rows when you scroll.
+- "Open with Agent" starts the agent by its whole path until your shell has said what its `PATH` is, or when it does not say, so a file of the same name in the project is never started by mistake. An alias of that name is not used then.
+
+## 0.5.94
+- On the page "Agents" of Settings you can now give an agent's path yourself: click its row, type the path or choose the file with "Browse…", and save. "Reset to Default" goes back to what is found by itself, and "Undo" takes either change back.
+
+## 0.5.93
+- "Pick in Tree" on the File Tree page of Settings: click files and folders in the tree itself to hide them or show them again, in this project or in every one, then press Done to come back to Settings.
+
+## 0.5.92
+- Settings has a page "Agents": for each coding agent it shows the program that "Open with Agent" starts and where it was found, or "Not found". The page only shows this; nothing can be changed there yet.
+
+## 0.5.91
+- On Linux and macOS "Open with Agent" also finds the agents on the `PATH` of your shell, so it offers the same ones whether the app was started from the desktop or from a terminal. It says "No agent found" when there are none. Cursor is also found under its newer name `grok`, and as `agent` in Cursor's own folder.
+
+## 0.5.90
+- On a system where simple-ide has no terminals, cannot use the trash or cannot copy a link yet, trying one says so, with a "Report on GitHub" button that opens a new issue for you to submit. Until now a click on "Open in Terminal" did nothing.
+- On Windows "Open with Agent" finds agents installed in more of the usual folders. Starting one needs a terminal, which simple-ide does not have on Windows yet.
+
+## 0.5.89
+- The file tree hides the folders where editors keep a project's settings: `.side`, `.idea`, `.vscode`, `.vs`, `.zed`, `.fleet`, `.cursor` and `.windsurf`. The eye button shows them, and the page "File Tree" of Settings takes a name off the list. If you changed the Global list before, add the new names there with "Add…"; "Reset All to Defaults…" adds them too, but takes your own names off.
+- The file tree tells you when a file you make, paste or rename there is hidden at once: the line under the tree names the rule and offers "Always Show".
+- A file or folder you hid in a project stays hidden after you rename it, or a folder above it, in the file tree.
+
+## 0.5.88
+- "Open with Agent" finds agents installed in more of the usual folders on Linux and macOS, for example Codex installed through nvs, or a program from pnpm, fnm, mise or asdf.
+
 ## 0.5.87
 - You decide what the file tree hides: "Hide" in the menu of a file or a folder hides it in this project, with "Undo" under the tree, and "Always Show" brings one back.
 - Settings has a page "File Tree": add and remove hidden names, paths and patterns like `*.log`, for every project or for the open one. The first six names can be removed too, and one project can show what the others hide. There you can also show everything, or hide what your system hides. A list that arrives with someone else's project hides nothing before you accept it.

@@ -5,7 +5,10 @@ use std::ffi::OsString;
 mod host;
 mod login;
 mod program;
+mod shell_env;
 pub use host::{MACOS, close_inherited_descriptors, shell_path};
+#[cfg(unix)]
+pub(crate) use host::keep_inherited_descriptors_from_children;
 pub(crate) use host::{
     RuntimeFault, check_runtime, file_identity, helper_problem, is_own_socket, on_stop_signals, path_bytes,
     path_from_bytes, peer, peer_closed, socket_fits, stop_listening,
@@ -24,14 +27,15 @@ pub(crate) fn shell_or_default(shell_var: Option<OsString>) -> String {
 }
 
 pub(crate) use login::{missing_lang, shell_arguments};
-pub(crate) use program::{program_in, shell_word};
+pub(crate) use program::running_system;
+pub(crate) use shell_env::ask_path;
 #[cfg(unix)]
 pub(crate) use unix::{
-    Listener, Process, Stream, ask_shell, exit_status, is_executable, make_blocking, own_uid, spawn_detached,
+    Listener, Process, Stream, exit_status, is_executable, make_blocking, own_uid, spawn_detached,
 };
 #[cfg(not(unix))]
 pub(crate) use unsupported::{
-    Listener, Process, Stream, ask_shell, exit_status, is_executable, make_blocking, own_uid, spawn_detached,
+    Listener, Process, Stream, exit_status, is_executable, make_blocking, own_uid, spawn_detached,
 };
 
 #[cfg(unix)]
@@ -64,61 +68,6 @@ mod unix {
     pub(crate) fn is_executable(path: &Path) -> bool {
         use std::os::unix::fs::PermissionsExt;
         std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-    }
-
-    /// How often the question's end is looked for.
-    #[cfg(target_os = "linux")]
-    const ASK_POLL: Duration = Duration::from_millis(5);
-
-    /// Asks `shell` (started as the terminal starts it: `env` over the process's own) whether `command -v -- <name>`
-    /// finds the name: in its own session, because a shell in a group of its own with a controlling
-    /// terminal is stopped by SIGTTIN; input closed, output discarded; the whole group ended at `bound`, because
-    /// ending the shell alone leaves its children. Linux only.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn ask_shell(
-        shell: &str,
-        env: &[(String, String)],
-        name: &str,
-        bound: Duration,
-    ) -> crate::lookup::Lookup {
-        use crate::lookup::Lookup;
-        let mut command = Command::new(shell);
-        command
-            .args(["-i", "-c"])
-            .arg(format!("command -v -- {name}"))
-            .envs(env.iter().map(|(variable, value)| (variable, value)))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        // SAFETY: `setsid` is async-signal-safe and uses no memory of the parent.
-        unsafe { command.pre_exec(|| setsid().map(|_| ()).map_err(io::Error::from)) };
-        let Ok(mut child) = command.spawn() else { return Lookup::NoAnswer };
-        let group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
-        let deadline = std::time::Instant::now() + bound;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Some(status),
-                Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(ASK_POLL),
-                _ => break None,
-            }
-        };
-        // Whatever the start file left running goes with the group; an error means nothing is left.
-        if let Some(group) = group {
-            let _ = kill_process_group(group, Signal::KILL);
-        }
-        if status.is_none() {
-            let _ = child.wait();
-        }
-        match status.and_then(|status| status.code()) {
-            Some(0) => Lookup::Found,
-            Some(_) => Lookup::NotFound,
-            None => Lookup::NoAnswer,
-        }
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    pub(crate) fn ask_shell(_: &str, _: &[(String, String)], _: &str, _: Duration) -> crate::lookup::Lookup {
-        crate::lookup::Lookup::NoAnswer
     }
 
     /// Starts `helper --runtime <runtime>` detached from the caller: its own session, so the window's terminal
@@ -264,14 +213,15 @@ mod unix {
     }
 
     #[cfg(target_os = "linux")]
-    struct Stat {
+    pub(super) struct Stat {
         parent: u32,
+        pub(super) session: u32,
         started: u64,
     }
 
-    /// The parent pid and the start time in `<root>/<pid>/stat`: fields after the name, which may itself hold spaces.
+    /// The parent pid, the session and the start time in `<root>/<pid>/stat`: fields after the name, which may itself hold spaces.
     #[cfg(target_os = "linux")]
-    fn stat_fields(root: &Path, pid: u32) -> Option<Stat> {
+    pub(super) fn stat_fields(root: &Path, pid: u32) -> Option<Stat> {
         parse_stat(&std::fs::read_to_string(root.join(pid.to_string()).join("stat")).ok()?)
     }
 
@@ -279,8 +229,9 @@ mod unix {
     fn parse_stat(stat: &str) -> Option<Stat> {
         let mut fields = stat.rsplit(')').next()?.split_whitespace();
         let parent = fields.nth(1)?.parse().ok()?;
-        let started = fields.nth(17)?.parse().ok()?;
-        Some(Stat { parent, started })
+        let session = fields.nth(1)?.parse().ok()?;
+        let started = fields.nth(15)?.parse().ok()?;
+        Some(Stat { parent, session, started })
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -448,10 +399,6 @@ mod unsupported {
 
     pub(crate) fn is_executable(path: &Path) -> bool {
         path.is_file()
-    }
-
-    pub(crate) fn ask_shell(_: &str, _: &[(String, String)], _: &str, _: Duration) -> crate::lookup::Lookup {
-        crate::lookup::Lookup::NoAnswer
     }
 
     pub(crate) fn spawn_detached(_: &Path, _: &Path, _: &[(String, String)]) -> io::Result<Child> {
