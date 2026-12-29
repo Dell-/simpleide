@@ -121,12 +121,17 @@ impl TerminalTab {
         cx.notify();
     }
 
-    /// Around the terminal while an agent waits for it: seen when a program draws under the badge. The pointer goes through.
-    pub(super) fn frame(&self) -> Option<Div> {
-        let shown = self.user_has_it() && self.is_asked_for();
+    /// An agent may type in it now: the user has not taken it.
+    pub(crate) fn agents_have_it(&self) -> bool {
+        !self.has_no_shell() && self.control.as_ref().is_some_and(|control| !control.taken)
+    }
+
+    /// Around the terminal while the agents have it. The pointer goes through.
+    pub(super) fn frame(&self) -> Option<impl IntoElement + use<>> {
+        let shown = self.agents_have_it();
         // Over the panel's padding (8 and 4 px), so that it cuts no letter.
         let frame = || div().absolute().left(px(-8.)).top(px(-4.)).right_0().bottom_0();
-        shown.then(|| frame().border_2().border_color(rgb(theme::WARNING)))
+        shown.then(|| frame().id("terminal-agents-frame").test_support().border_1().border_color(rgb(theme::WARNING)))
     }
 
     pub(super) fn badge(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -145,8 +150,9 @@ impl TerminalTab {
             false
         });
         let words = if asked { "An agent asks for this terminal" } else { "You have this terminal" };
-        let (fill, ink) = if asked { (theme::BADGE_BG, theme::BADGE_FG) } else { (theme::ACCENT, theme::FG_STRONG) };
-        let mark = div().font_weight(FontWeight::BOLD).child("!");
+        let (fill, ink) =
+            if asked { (theme::BADGE_BG, theme::BADGE_FG) } else { (theme::PRIMARY_BUTTON, theme::FG_STRONG) };
+        let mark = div().font_weight(FontWeight::BOLD).child(if asked { "?" } else { "!" });
         let robot = Icon::new(IconName::Bot).size(px(16.)).text_color(rgb(ink));
         let open = *open.read(cx);
         let look = ButtonCustomVariant::new(cx)

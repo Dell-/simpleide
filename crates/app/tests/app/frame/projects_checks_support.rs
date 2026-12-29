@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use workbench::FolderError;
 
 /// The muted colour of a row's name and path (fg.muted), a literal of the look.
-pub(crate) const MUTED: u32 = 0x9d9d9d;
+pub(crate) const MUTED: u32 = 0x9da0a8;
 
 /// Makes the folders `names` under `root`, writes the list file with them (the first name the top row) and returns the
 /// paths in that order.

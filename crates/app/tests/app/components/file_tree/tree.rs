@@ -85,12 +85,47 @@ fn link_rows_have_tooltips_with_the_target(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_header_name_has_the_full_path_as_its_tooltip(cx: &mut TestAppContext) {
+fn the_header_shows_the_full_path_on_hover_and_aligns_with_the_rows(cx: &mut TestAppContext) {
     let (_guard, folder) = dir();
+    std::fs::write(folder.join("a.txt"), "").unwrap();
     let app = open(cx, Some(&folder));
+    app.wait_for_files("listing", cx, |a, cx| a.tree_names(cx) == ["a.txt"]);
     let tooltip = cx.update(|cx| app.app.read(cx).header_tooltip());
     assert_eq!(tooltip, folder.display().to_string());
-    assert!(app.shows("header-name", cx), "the tooltip belongs to the header's name");
+    let header = app.bounds_of("header-name", cx);
+    let tree = app.bounds_of("tree", cx);
+    let row = app.bounds_of(("row", 0usize), cx);
+    assert_eq!(header.left(), tree.left() + px(12.));
+    assert_eq!(row.left(), header.left());
+    assert_eq!(row.right(), tree.right() - px(12.));
+    assert_eq!(row.top(), tree.top() + px(5.));
+}
+
+// Breaks (bug): a press beside a row's card does nothing, or its right click opens the menu of the open folder; in a
+// full tree no place is left for that menu.
+#[gpui_kit::test]
+fn a_row_answers_across_the_side_bar_and_the_strip_under_a_full_tree_is_the_open_folders(cx: &mut TestAppContext) {
+    let (_guard, folder) = tree_with_a_folder_and_a_file();
+    let app = open(cx, Some(&folder));
+    app.wait_for_files("listing", cx, |a, cx| a.tree_names(cx) == ["d", "z.txt"]);
+    for (index, dx) in [(1usize, -6.), (0, 6.)] {
+        let row = app.bounds_of(("row", index), cx);
+        let x = if dx < 0. { row.left() } else { row.right() } + px(dx);
+        let at = (f32::from(x), f32::from(row.center().y));
+        app.left_at(at, cx);
+        let name = app.tree_names(cx)[index].clone();
+        assert_eq!(app.tree(cx, TreeView::selected), Some(name.clone()));
+        app.right_at(at, cx);
+        assert_eq!(app.menu_row(cx), Some(name));
+        app.press_key("escape", cx);
+    }
+    drop(app);
+
+    let (_guard, app, _) = overflowing_tree(cx);
+    let tree = app.bounds_of("tree", cx);
+    app.right_at((f32::from(tree.center().x), f32::from(tree.bottom()) - 20.), cx);
+    let names = app.tree_names(cx);
+    assert!(app.menu_is_open(cx) && app.menu_row(cx).is_none_or(|row| !names.contains(&row)), "the open folder's menu");
 }
 
 #[gpui_kit::test]
@@ -277,31 +312,27 @@ fn a_cut_link_label_keeps_its_icon_in_the_row_and_the_tooltip_has_the_path_then_
     assert!(icon.right() <= row.right(), "the icon stays in the row: {icon:?} {row:?}");
 }
 
-const LANE: f32 = 14.;
+const LANE: f32 = 12.;
 
-/// A folder with a link and a broken link first, then (once the list is shown) 60 files that make it overflow.
-/// Returns the row's right edge while the tree has no slider: the tree's full width.
+/// A folder with two link rows and enough files to overflow the tree.
 fn overflowing_tree(cx: &mut TestAppContext) -> (tempfile::TempDir, Fixture, f32) {
     let (guard, folder) = dir();
     std::fs::write(folder.join("real.txt"), "").unwrap();
     std::os::unix::fs::symlink("real.txt", folder.join("a-good")).unwrap();
     std::os::unix::fs::symlink("gone.txt", folder.join("a-bad")).unwrap();
-    let app = open(cx, Some(&folder));
-    app.wait_for_files("listing", cx, |a, cx| a.tree_names(cx).len() == 3);
-    app.frame(cx);
-    assert!(!app.tree(cx, TreeView::overflows));
-    let full = app.bounds_of(("row", 0usize), cx).right().into();
     for i in 0..60 {
         std::fs::write(folder.join(format!("f{i:02}.txt")), "").unwrap();
     }
+    let app = open(cx, Some(&folder));
     app.wait_for_files("many", cx, |a, cx| a.tree_names(cx).len() == 63);
     app.frame(cx);
     assert!(app.tree(cx, TreeView::overflows));
+    let full = app.bounds_of("tree", cx).right().into();
     (guard, app, full)
 }
 
 // Break (bug): the selection fill / outline, the hover fill and a link's icon run under the slider
-// (the tree's slider has a 14 px lane of its own). A row paints its own fill, so its bounds are the paint.
+// (the tree's slider has a lane of its own). A row paints its own fill, so its bounds are the paint.
 #[gpui_kit::test]
 fn with_a_slider_no_row_pixel_and_no_link_icon_lies_in_the_lane(cx: &mut TestAppContext) {
     let (_guard, app, full) = overflowing_tree(cx);
@@ -322,7 +353,7 @@ fn with_a_slider_no_row_pixel_and_no_link_icon_lies_in_the_lane(cx: &mut TestApp
 #[gpui_kit::test]
 fn the_painted_thumb_lies_in_the_trees_lane(cx: &mut TestAppContext) {
     let (_guard, app, full) = overflowing_tree(cx);
-    for x in [full - 9.5, full - 0.5] {
+    for x in [full - 11.5, full - 2.5] {
         assert!(app.shows(("row", 0usize), cx), "the list starts at its top");
         let mut pointer = VisualTestContext::from_window(app.window.into(), cx);
         let grab = point(px(x), px(100.));

@@ -455,14 +455,14 @@ fn a_binary_file_of_1_mib_gets_no_tab_and_leaves_the_preview(cx: &mut TestAppCon
 fn a_restored_large_file_has_its_tab_while_it_is_read(cx: &mut TestAppContext) {
     scratch();
     let (_guard, folder) = big_files(&["big.txt"]);
-    let first = open_list(cx, ALL, Some(&folder));
+    let first = crate::frame::open_keeping(cx, ALL, Some(&folder));
     first.wait_for_files("listing", cx, |a, cx| !a.tree_names(cx).is_empty());
     first.keep_file(&folder.join("big.txt"), cx);
     first.wait_for_editor_text(&lines_of(MIB), cx);
     first.frame(cx);
 
     let hold = hold_opens(cx);
-    let second = open_list(cx, ALL, Some(&folder));
+    let second = crate::frame::open_keeping(cx, ALL, Some(&folder));
     second.wait_until("the kept tab", cx, |a, cx| {
         cx.executor().advance_clock(std::time::Duration::from_millis(100));
         a.all_tabs(cx).contains(&"big.txt".to_string())

@@ -145,7 +145,7 @@ fn a_click_on_the_pill_opens_the_popover_under_it_with_install_update_focused(cx
 fn enter_and_space_on_the_focused_pill_open_it_and_closing_returns_the_focus_to_the_pill(cx: &mut TestAppContext) {
     let (_d, _install, _f, app) = waiting(cx);
     app.blur(cx);
-    app.keys("tab tab", cx);
+    app.keys("tab tab tab", cx);
     app.frame(cx);
     assert!(app.pill_focused(cx), "the pill is the next tab stop after Open Project…");
     assert!(app.shows("focus-update-pill", cx), "the pill shows the focus outline");
@@ -171,6 +171,30 @@ fn a_popover_opened_with_the_mouse_gives_the_focus_back_to_the_terminal(cx: &mut
     assert!(app.drawn_with_focus(cx));
     app.frame(cx);
     assert!(app.terminal_focused(cx));
+}
+
+// Breaks (bug): the popover stays over the window while a window key takes the focus away, or the keyboard goes back
+// to where it was before the popover and not where the key puts it.
+#[gpui_kit::test]
+fn a_window_key_closes_the_popover_and_keeps_the_focus_where_it_puts_it(cx: &mut TestAppContext) {
+    let (_d, _install, _f, app) = waiting(cx);
+    app.open_popover(cx);
+    app.keys("ctrl-~", cx);
+    app.wait_for_shells(cx);
+    app.frame(cx);
+    app.frame(cx);
+    assert_eq!(app.popover(cx), None);
+    assert_eq!((app.tabs(cx), app.active_tab(cx)), (vec!["sh 1".into(), "sh 2".into()], Some("sh 2".into())));
+    assert!(app.terminal_focused(cx), "the new terminal keeps the keyboard");
+    app.run("echo typed > from-sh", cx);
+    let file = app.folder(cx).unwrap().join("from-sh");
+    app.wait_until("the new shell to get the keys", cx, |_, _| file.exists());
+
+    app.open_popover(cx);
+    app.keys("ctrl-`", cx);
+    app.frame(cx);
+    assert_eq!(app.popover(cx), None);
+    assert!(app.shown_panels(cx).is_empty(), "as after Escape: the terminal had the keyboard and is hidden");
 }
 
 /// Opens the popover, closes it the way `close` says and checks that nothing else happened.
@@ -248,6 +272,11 @@ fn install_update_shows_installing_ignores_escape_and_ends_in_restart_to_update_
     app.click("open-project", cx);
     assert!(app.popover(cx).is_some(), "a click outside does not close it while installing");
     assert!(app.popup_open(cx), "the rest of the window keeps working: no backdrop takes the click");
+    app.keys("ctrl-~", cx);
+    app.wait_for_shells(cx);
+    app.frame(cx);
+    assert!(app.popover(cx).is_some(), "a window key does not close it while installing");
+    assert_eq!(app.tabs(cx), ["sh 1", "sh 2"], "and the key acts");
     app.wait_within(Duration::from_secs(5), "Restart to Update", cx, |this, cx| {
         this.pill(cx).as_deref() == Some("Restart to Update")
     });

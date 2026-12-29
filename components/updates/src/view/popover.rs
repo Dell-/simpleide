@@ -92,6 +92,7 @@ impl UpdateView {
 
     fn show_popover(&mut self, offer: Offer, facts: Option<RestartFacts>, window: &mut Window, cx: &mut Context<Self>) {
         let restart = matches!(offer, Offer::Restart(_));
+        theme::menu::closes_with_the_menus(cx.weak_entity(), Self::close_for_a_window_key, window, cx);
         let restore = window.focused(cx);
         let (primary, cancel) = (cx.focus_handle(), cx.focus_handle());
         // Install Update and Open Release Page end nothing, so Enter right after the click does them; Restart ends
@@ -131,6 +132,20 @@ impl UpdateView {
             return;
         }
         self.drop_popover(cx);
+    }
+
+    fn close_for_a_window_key(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.close_popover(cx);
+        if self.popover.as_ref().is_some_and(|popover| popover.saving) {
+            return false;
+        }
+        // At once, also from a popover that a step keeps open: the key's act moves the focus next, which a later
+        // restore would take back.
+        let back = self.refocus.take().or_else(|| self.popover.as_mut().and_then(|popover| popover.restore.take()));
+        if let Some(handle) = back {
+            window.focus(&handle, cx);
+        }
+        true
     }
 
     pub(super) fn drop_popover(&mut self, cx: &mut Context<Self>) {

@@ -2,7 +2,7 @@
 
 use super::*;
 
-mod app_setup_keys;
+mod process_keys;
 mod busy_answer;
 mod context_menu;
 mod file_links;
@@ -26,8 +26,10 @@ mod hosted_private;
 mod hosted_world;
 #[cfg(all(target_os = "linux", feature = "terminal"))]
 mod launch_check;
+mod key_acts;
 mod panel_list;
 mod restart_confirm;
+mod shortcuts;
 mod split_menu;
 mod start_failed;
 pub(super) mod starting;

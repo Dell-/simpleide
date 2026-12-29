@@ -27,12 +27,12 @@ pub use event::SessionEvent;
 pub use file_link::{FileName, Unanswered};
 pub use input::{
     Key, Modifiers, MouseAction, MouseEncoding, MouseEvent, MouseTracking, PointerButton, encode_key, encode_mouse,
-    encode_paste, encode_typed,
+    encode_paste, encode_typed, mac_key,
 };
 pub use link::{HostLink, LinkError, OPEN_LIMIT, StartFault};
 pub use names::TerminalNames;
 pub use opener::{Gone, Opener, Ticket};
-pub use os::{default_shell, shell_path};
+pub use os::{MACOS, default_shell, shell_path};
 pub use screen::{BackgroundRun, Cursor, CursorShape, Frame, Palette, Rgb, Scroll, Span, Style, TextRun};
 pub use session::{ForegroundProbe, Session, SessionConfig, StartError, TextReader};
 pub use title::session_name;

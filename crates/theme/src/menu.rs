@@ -13,9 +13,11 @@ use gpui_kit::*;
 use crate::popup::{self, next_enabled};
 
 mod place;
+mod registry;
 
 use place::place_child;
 pub use place::{Level, Rect, child_level, first_level};
+pub use registry::{close_all, closes_with_the_menus};
 
 /// At most this many levels open at once.
 pub const MAX_DEPTH: usize = 3;
@@ -155,6 +157,11 @@ impl Menu {
         let restore = window.focused(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let close = |menu: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            menu.close(window, cx);
+            true
+        };
+        closes_with_the_menus(cx.weak_entity(), close, window, cx);
         let deactivated = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.close(window, cx);
@@ -378,7 +385,7 @@ impl Menu {
             .text_size(px(13.))
             .text_color(rgb(crate::FG))
             .when(open, |line| line.bg(rgb(crate::LIST_INACTIVE)))
-            .when(highlighted, |line| line.bg(rgb(crate::ACCENT)).text_color(rgb(crate::FG_STRONG)))
+            .when(highlighted, |line| line.bg(rgb(crate::PRIMARY_BUTTON)).text_color(rgb(crate::FG_STRONG)))
             .child(
                 h_flex()
                     .flex_none()

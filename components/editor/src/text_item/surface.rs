@@ -22,6 +22,7 @@ pub(super) fn editor(state: &Entity<EditorState>, readonly: bool, cx: &mut Conte
         // Only the smallest size has no padding above the first row.
         .with_size(Size::XSmall)
         .text_size(px(theme::EDITOR_TEXT_SIZE))
+        .text_color(rgb(theme::EDITOR_FG))
         .line_height(px(theme::EDITOR_LINE_HEIGHT))
         .on_paste(move |item, _, cx| {
             if let Some(text) = item.text() {

@@ -10,6 +10,8 @@ pub const COMPONENTS: &[contract::Component] = &[
     editor_component::COMPONENT,
     #[cfg(feature = "file-tree")]
     file_tree_component::COMPONENT,
+    #[cfg(feature = "git")]
+    git_component::COMPONENT,
     #[cfg(feature = "terminal")]
     terminal_component::COMPONENT,
     #[cfg(feature = "updates")]

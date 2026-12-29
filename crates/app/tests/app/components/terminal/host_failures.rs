@@ -11,7 +11,7 @@ use ::terminal::protocol::{Message, NotStartedReason, PROTOCOL, decode, encode};
 use super::hosted::User;
 use super::starting::{Gate, advance, close_takes};
 use super::*;
-use crate::frame::app_setup::window_only;
+use crate::frame::process_init::window_only;
 use crate::warnings::warnings;
 
 pub(super) const HOST: &str = env!("CARGO_BIN_EXE_simple-ide-terminal-host");

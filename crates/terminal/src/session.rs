@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::OnResize;
@@ -70,6 +70,7 @@ pub struct Session {
     ended: Cell<bool>,
     size: Cell<Size>,
     log_cut: bool,
+    title: String,
 }
 
 /// Where the shell runs: here, or in the window's host.
@@ -201,13 +202,21 @@ impl Session {
                 (Backend::Hosted(Arc::new(hosted)), input)
             }
         };
-        Ok(Session { screen, input, shell, ended: Cell::new(false), size: Cell::new(config.size), log_cut: false })
+        Ok(Session {
+            screen,
+            input,
+            shell,
+            ended: Cell::new(false),
+            size: Cell::new(config.size),
+            log_cut: false,
+            title: String::new(),
+        })
     }
 
     /// A terminal for a shell the host already has (`HostLink::adopt` listed it): its kept output is on the screen
-    /// when this returns, with no answer and no event for it, and what follows is live. The whole call ends by
-    /// `deadline`; after a failure the link still knows the session and it can be attached again. It reads and shows
-    /// megabytes, so it belongs off the UI thread. `on_event` is called on the PTY thread.
+    /// when this returns, with no answer and no event for it (its last title is `title()`), and what follows is live.
+    /// The whole call ends by `deadline`; after a failure the link still knows the session and it can be attached
+    /// again. It reads and shows megabytes, so it belongs off the UI thread. `on_event` is called on the PTY thread.
     pub fn attach(
         link: &Arc<HostLink>,
         session: u32,
@@ -216,10 +225,25 @@ impl Session {
         on_event: impl Fn(SessionEvent) + Send + Sync + 'static,
     ) -> io::Result<Session> {
         let (data, listed, pid) = link.open_listed(session, deadline)?;
-        // The listener answers nothing before `run_loop` gives it the loop, so the replay is muted.
-        let listener = Listener { on_event: Arc::new(on_event), pty: Arc::new(OnceLock::new()), palette };
+        let pty = Arc::new(OnceLock::new());
+        let live = pty.clone();
+        let title = Arc::new(Mutex::new(String::new()));
+        let named = title.clone();
+        // During replay the grid sets its title and other state, but only the live loop may notify the window.
+        let listener = Listener {
+            on_event: Arc::new(move |event| {
+                if live.get().is_some() {
+                    on_event(event);
+                } else if let SessionEvent::Title(title) = event {
+                    *named.lock().unwrap_or_else(PoisonError::into_inner) = title;
+                }
+            }),
+            pty,
+            palette,
+        };
         let screen = Screen::new(usize::from(listed.size.cols), usize::from(listed.size.lines), listener.clone());
         let unfinished = replay::show(&screen, &data, &listed.parts, listed.size, deadline)?;
+        let title = std::mem::take(&mut *title.lock().unwrap_or_else(PoisonError::into_inner));
         let mut pty = link.terminal(session, data)?;
         pty.read_first(unfinished);
         let input = run_loop(&screen, &listener, pty, true)?;
@@ -230,12 +254,19 @@ impl Session {
             ended: Cell::new(false),
             size: Cell::new(listed.size),
             log_cut: listed.log_cut,
+            title,
         })
     }
 
     /// The host no longer had the oldest output of this session when it was attached.
     pub fn log_cut(&self) -> bool {
         self.log_cut
+    }
+
+    /// The name the program had given the terminal in the kept output; empty when it gave none or took it back.
+    /// A title event heard since `attach` is newer and wins.
+    pub fn title(&self) -> &str {
+        &self.title
     }
 
     pub fn size(&self) -> Size {

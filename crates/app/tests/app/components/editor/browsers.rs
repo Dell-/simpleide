@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 use ::frame::registry::Launch;
 
 use super::*;
-use crate::frame::app_setup::window_only;
+use crate::frame::process_init::window_only;
 
 struct Planted(PathBuf);
 

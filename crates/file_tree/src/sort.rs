@@ -58,7 +58,7 @@ mod tests {
     use crate::EntryKind::*;
 
     fn entry(name: &str, kind: crate::EntryKind) -> Entry {
-        Entry { name: name.into(), kind, target: None }
+        Entry { name: name.into(), kind, target: None, system_hidden: false }
     }
 
     fn names(entries: &[Entry]) -> Vec<&str> {

@@ -8,7 +8,7 @@ use super::host_failures::{Broken, HOST, host_toast};
 use super::host_hangs::signal;
 use super::starting::advance;
 use super::*;
-use crate::frame::app_setup::window_only;
+use crate::frame::process_init::window_only;
 
 const TABS: [&str; 2] = ["sh 1", "sh 2"];
 const LOST: &str =

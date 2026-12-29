@@ -1,10 +1,16 @@
 //! A private file of the user's: how it is written, and where older builds kept one for each opened folder.
 
 use std::ffi::OsString;
+use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::set_mode;
+
+/// The pause between two tries for a lock.
+const LOCK_RETRY: Duration = Duration::from_millis(5);
 
 /// `$XDG_STATE_HOME/simple-ide/<kind>` (`~/.local/state` without the variable), on every system: not `Places`, which
 /// has no state folder outside Linux. Only an absolute variable counts.
@@ -35,11 +41,11 @@ fn make_private_folder(file: &Path) -> io::Result<()> {
     set_mode(folder, 0o700)
 }
 
-pub fn write_file(file: &Path, text: &str) -> io::Result<()> {
+pub(crate) fn write_file(file: &Path, text: impl AsRef<[u8]>) -> io::Result<()> {
     make_private_folder(file)?;
     // A name per process: another window of the folder must not rename this one's half-written file.
     let temporary = file.with_extension(format!("{}.new", std::process::id()));
-    let written = write_new(&temporary, text)
+    let written = write_new(&temporary, text.as_ref())
         .and_then(|()| set_mode(&temporary, 0o600))
         .and_then(|()| std::fs::rename(&temporary, file));
     if written.is_err() {
@@ -50,10 +56,48 @@ pub fn write_file(file: &Path, text: &str) -> io::Result<()> {
 }
 
 /// Writes a file made here: a link left under `path` is removed, never followed.
-fn write_new(path: &Path, text: &str) -> io::Result<()> {
+fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     match std::fs::remove_file(path) {
         Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    std::fs::File::create_new(path)?.write_all(text.as_bytes())
+    let mut file = std::fs::File::create_new(path)?;
+    file.write_all(bytes)?;
+    // Before the rename: after a crash the name must not stand for a file with no content.
+    file.sync_all()
+}
+
+/// The exclusive lock on the file at `path`, made when missing and held until the returned handle drops. `Ok(None)`:
+/// not free before `deadline`. A link is refused: opening it would make its target.
+pub(crate) fn lock(path: &Path, deadline: Instant) -> io::Result<Option<File>> {
+    if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink()) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let file = File::options().create(true).write(true).truncate(false).open(path)?;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => thread::sleep(LOCK_RETRY),
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Error(error)) => return Err(error),
+        }
+    }
+}
+
+/// Renames the unreadable `file` to `<name>.unreadable-<Unix seconds>`, never over an existing name; returns it.
+pub(crate) fn move_aside(file: &Path) -> io::Result<PathBuf> {
+    let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
+    let mut base = file.file_name().unwrap_or_default().to_os_string();
+    base.push(format!(".unreadable-{seconds}"));
+    let mut kept = file.with_file_name(&base);
+    for copy in 2.. {
+        if fs::symlink_metadata(&kept).is_err() {
+            break;
+        }
+        let mut name = base.clone();
+        name.push(format!("-{copy}"));
+        kept = file.with_file_name(name);
+    }
+    fs::rename(file, &kept)?;
+    Ok(kept)
 }

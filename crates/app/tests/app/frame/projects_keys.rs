@@ -1,14 +1,14 @@
 //! The keys and the focus of the start screen's list. Every key is pressed
 //! the way the window receives it (the keymap and the focus decide); what is asserted is what the window then shows
-//! or does. The colours are the theme's, as literals: list.sel 0x04395e, list.sel.inactive 0x37373d.
+//! or does. The colours are the theme's, as literals: list.sel 0x273555, list.sel.inactive 0x33353a.
 
 use super::projects_list_support::*;
 use crate::temp_home::temp_home_env;
 use super::*;
 use ::frame::test_support::Origin;
 
-const SEL: u32 = 0x04395e;
-const SEL_INACTIVE: u32 = 0x37373d;
+const SEL: u32 = 0x273555;
+const SEL_INACTIVE: u32 = 0x33353a;
 
 /// Five real folders `proj0`..`proj4` (proj0 the most recent) recorded in a list file; `seen` records what is checked.
 struct Five {
@@ -231,9 +231,9 @@ fn escape_clears_the_field_and_does_nothing_else(cx: &mut TestAppContext) {
     assert_eq!(*five.seen.lock().unwrap(), showing, "and checks and opens nothing");
 }
 
-// Break (bug): the pill is no longer the first stop of the window, or it is inserted among the list's stops.
+// Break (bug): the pill is no longer the next stop after the gear, or it is inserted among the list's stops.
 #[gpui_kit::test]
-fn with_the_update_pill_shown_it_stays_the_first_stop_and_the_list_stops_follow(cx: &mut TestAppContext) {
+fn with_the_update_pill_shown_it_stays_before_the_list_stops(cx: &mut TestAppContext) {
     use crate::components::updates::update_pill::{installed, publish, setup};
     let (_install_guard, install) = installed();
     publish(&install, "0.3.1");
@@ -263,7 +263,9 @@ fn with_the_update_pill_shown_it_stays_the_first_stop_and_the_list_stops_follow(
     app.wait_for_pill("Update to 0.3.1", cx);
     app.blur(cx);
     app.key("tab", cx);
-    assert!(app.shows("focus-update-pill", cx), "the pill is the first stop");
+    assert!(app.shows("focus-settings-gear", cx), "the gear is the first stop");
+    app.key("tab", cx);
+    assert!(app.shows("focus-update-pill", cx), "then the pill");
     app.key("tab", cx);
     assert!(app.field_focused(cx), "then the field");
     app.key("tab", cx);
@@ -316,6 +318,8 @@ fn late_rows_leave_the_focus_on_open_folder_highlight_inactive_and_tab_reaches_t
     // Rows are present, so the remove button is a Tab stop.
     app.key("tab", cx);
     assert_eq!(app.remove_focus(cx), Some(0), "Tab: Open Folder… -> the highlighted row's remove button");
+    app.key("tab", cx);
+    assert!(app.shows("focus-settings-gear", cx), "round again, the gear");
     app.key("tab", cx);
     assert!(app.field_focused(cx), "Tab reaches the field");
     assert_eq!(app.fill(cx), Some(SEL));

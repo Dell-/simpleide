@@ -1,4 +1,4 @@
-//! The icon of a file's row: a contribution of `FileIcon`, else the one of a known file type.
+//! The icon of a file's row: a contribution of `FileIcon`, else the one of a known file type, else a plain sheet.
 
 use std::sync::{Arc, LazyLock};
 
@@ -35,6 +35,12 @@ pub(crate) fn choose(row: &Row, ports: &Ports) -> Option<Choice> {
         .collect();
     let picked = highlight::pick(&row.name, &candidates).map(|index| Choice::Contributed(contributed[index].icon));
     picked.or_else(|| file_type(&row.name).map(Choice::Known))
+}
+
+/// For a file of no known type and a broken link.
+pub(crate) fn plain(index: usize, size: f32) -> Div {
+    let icon = Icon::new(Lucide::File).w(px(size)).h(px(size));
+    div().child(div().id(("plain-file-icon", index)).test_support().child(icon))
 }
 
 pub(crate) fn element(index: usize, choice: Choice, size: f32) -> Div {

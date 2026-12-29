@@ -107,5 +107,8 @@ fn a_toasts_close_button_is_not_a_tab_stop_and_has_no_focus_ring(cx: &mut TestAp
     assert!(app.open_folder_button_has_focus(cx));
     app.keys("tab", cx);
     app.frame(cx);
-    assert!(app.open_folder_button_has_focus(cx), "the toast close is never focused");
+    assert!(app.shows("focus-settings-gear", cx), "the toast close is never focused");
+    app.keys("tab", cx);
+    app.frame(cx);
+    assert!(app.open_folder_button_has_focus(cx), "and the two buttons are the only stops");
 }

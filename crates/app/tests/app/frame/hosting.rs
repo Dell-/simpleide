@@ -233,8 +233,8 @@ fn a_second_kind_beside_terminal_opens_focuses_tabs_and_closes(cx: &mut TestAppC
     assert!(sample_has_focus(1, &app, cx), "a new item takes the keyboard focus");
 
     app.close_tab("sample 1", cx);
-    app.frame(cx);
-    assert!(!app.shows(app.numbered("tab", "sample 1", cx), cx), "the tab is gone");
+    // Whether it is idle, the item answers from another thread.
+    app.wait_until("the tab to close", cx, |app, cx| !app.shows(app.numbered("tab", "sample 1", cx), cx));
     assert!(!app.shows("sample-body", cx), "and its view");
     assert_eq!(SAMPLE_LOG.with_borrow(|log| log.closed.clone()), [1], "the item was told it is closed");
     assert!(app.shows(app.numbered("tab", "sh 1", cx), cx), "Terminal's tab stays");

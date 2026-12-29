@@ -4,6 +4,34 @@ What a user sees change, newest first.
 
 ## Unreleased
 
+## 0.5.87
+- You decide what the file tree hides: "Hide" in the menu of a file or a folder hides it in this project, with "Undo" under the tree, and "Always Show" brings one back.
+- Settings has a page "File Tree": add and remove hidden names, paths and patterns like `*.log`, for every project or for the open one. The first six names can be removed too, and one project can show what the others hide. There you can also show everything, or hide what your system hides. A list that arrives with someone else's project hides nothing before you accept it.
+
+## 0.5.86
+- Settings: a gear left of "Open Project…" opens a window with the keyboard shortcuts of your system and a search. Click a key and press the new one; a row takes up to eight keys, and a key can be removed. A key that another row has in the same place is moved only when you say so, and the new keys act at once.
+- Settings: "Global" holds your keys for every project, "Project" the keys of the open one, kept in its `.side/keys`: they apply while that project is open, over yours.
+- Settings: "Show Changed" lists only what you changed, a reset brings one row back, "Reset All" all of them after a question, and "Undo" takes back the last change.
+- Keys for the window: Ctrl+Page Down and Ctrl+Page Up go to the next and the previous tab (macOS: Cmd+Shift+] and Cmd+Shift+[), Ctrl+W or Ctrl+F4 closes the tab (macOS: Cmd+W, as before), Ctrl+\ splits the panel to the right (on macOS Cmd+\ does), Ctrl+O opens a folder (macOS: Cmd+O) and Ctrl+R opens a project. In a terminal Ctrl+W, Ctrl+R, Ctrl+O and Ctrl+\ still go to the program; Ctrl+F4 and Ctrl+Page Down and Up no longer do.
+- The file tree has keys: F2 renames, Delete moves to the trash, Ctrl+C and Ctrl+V copy and paste (on macOS Cmd+Backspace, Cmd+C and Cmd+V), and Ctrl+Shift+E (macOS: Cmd+Shift+E) goes to the file tree. Collapsing a folder unselects its files. After a rename or a delete the keyboard stays on the right row. A held Delete moves one file only; on macOS let go of Cmd before deleting the next one.
+- The file tree no longer shows `.git`, `.svn`, `.hg`, `.jj`, `.DS_Store` and `Thumbs.db`. The new eye button in its header shows them, marked as hidden, and hides them again. Other files that start with a dot stay visible.
+- The terminal has keys: Ctrl+` shows and hides it, Ctrl+Shift+` opens a new one, from inside a terminal too.
+- A terminal that an agent controls has a thin yellow frame, and the robot stands on its tab only then: both go as soon as you take the terminal. While an agent asks for a terminal you have, its tab shows a yellow robot with "?".
+- Every file in the file tree has an icon: a file of an unknown type shows a plain sheet.
+- macOS: the usual keys work. In a terminal Cmd+C and Cmd+V copy and paste, Cmd or Option with the arrows, Backspace and Delete move and delete by line and by word, and Option with a letter types the character of your keyboard layout. For the window: Cmd+W closes the tab, Cmd+Q quits, Cmd+M minimises, Cmd+H hides, Ctrl+Cmd+F is full screen. In the editor Cmd+Option+F opens Replace.
+- Linux: Ctrl+Insert and Shift+Insert copy and paste in a terminal.
+- Linux and Windows: Ctrl+Shift+Z is Redo in the editor.
+- In the editor F3 and Shift+F3 (macOS: Cmd+G and Cmd+Shift+G) go to the next and the previous match, and Ctrl+Shift+V (macOS: Cmd+Shift+V) switches a Markdown file between preview and source.
+- Settings that arrived in a project's `.side` folder from outside, with a clone, a copy or a pull, are no longer used without asking, a project's shortcuts included: the app names the files and asks. If you stay on the defaults, the files stay in the project until a change of yours replaces one. "Ask Again…" on the Project side of Settings brings the question back. While the project is open you can also write your own settings back over them; what they replace can be taken back from git if it was committed.
+- A project from someone else can no longer hang the app or fill the memory when it is opened, by a link in its `.side` folder that leads to no real file.
+
+## 0.5.85
+- Git in the file tree: the names of changed, added, renamed, untracked and ignored files have their own colours, and the tooltip says the state.
+- Git in the editor: a mark beside each line that differs from the last commit; a click on it shows the change, goes to the next one or takes it back. "Git Blame" in the menu of the line numbers shows who changed each line and when.
+- Git is a part of its own, "Git" in Components: without it the tree and the editor work as before. A program that the opened repository names in its own settings is never run.
+- A new look: panels with round corners, new colours, and tabs that scroll when they do not fit, with a list of them all.
+- The editor uses JetBrains Mono where it is installed.
+
 ## 0.5.84
 - The app has its icon on all three systems: on macOS in Finder and the Dock, on Windows on the program and in the taskbar, on Linux also where the program was not installed, on X11. A `Simple IDE.app` you put into Applications by hand gets it when you replace it with the new one; its own update changes only the program inside.
 

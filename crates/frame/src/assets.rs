@@ -1,5 +1,5 @@
 //! The icons: the kit's default set plus the few Lucide icons the kit leaves out of it (the Terminal kind's, the panel list's,
-//! the Editor's, the File tree's, the agents', the menus').
+//! the Editor's, the File tree's, the agents', the menus', Settings').
 
 use std::borrow::Cow;
 
@@ -9,8 +9,34 @@ use gpui_kit::{AssetSource, Result, SharedString};
 icon_assets!(
     ExtraIcons,
     [
-        Bookmark, Bot, Terminal, Check, Columns2, Crosshair, FileCode, FilePlus, FolderPlus, GitCompare, Globe, Link, Link2Off, Lock,
-        PanelBottom, PanelLeft, PanelRight, PanelTop, Regex, Rows2, Save, UserRound, X
+        Bookmark,
+        Bot,
+        Terminal,
+        Check,
+        Columns2,
+        Crosshair,
+        Eye,
+        EyeOff,
+        FileCode,
+        FilePlus,
+        FolderPlus,
+        FolderTree,
+        GitCompare,
+        Globe,
+        Keyboard,
+        Link,
+        Link2Off,
+        Lock,
+        PanelBottom,
+        PanelLeft,
+        PanelRight,
+        PanelTop,
+        Pencil,
+        Regex,
+        Rows2,
+        Save,
+        UserRound,
+        X
     ]
 );
 

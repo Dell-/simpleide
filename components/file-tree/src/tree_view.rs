@@ -1,5 +1,6 @@
-//! The file tree: our own virtualised list of 34 px rows over `file_tree::FileTree`.
+//! The file tree: a virtualised list over `file_tree::FileTree`.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -7,33 +8,39 @@ use std::time::Duration;
 use contract::{FileRequest, Opening, Ports, WindowParts};
 use file_tree::{
     DiskChange, EMPTY_FOLDER, EntryKind, FileTree, FolderWatch, LoadRequest, Reading, Reveal, Row, below_linked_folder,
-    list_directory_counting, reading_folder,
+    list_directory_counting, only_hidden, reading_folder,
 };
 use gpui_kit::base::async_util::{Sender, unbounded};
 use gpui_kit::base::{Scrollbar, ScrollbarMode};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+pub(crate) mod acts;
 mod create;
+mod hidden;
 #[cfg(feature = "test-support")]
 mod inspect;
 mod kept;
+mod marks;
 mod menu;
 mod open_marks;
 mod row;
 mod sniff;
+mod status;
 mod watch;
 
+pub(crate) use hidden::SHOW;
 use menu::OpenMenu;
 use row::ROW_HEIGHT;
 use theme::menu::Opening as MenuOpening;
 
 use crate::agents::Agent;
+use crate::hidden_files::HiddenFiles;
 
-/// The slider's lane: no row, fill or icon enters it; the slider is 10 px at its right end.
-const LANE: f32 = 14.;
-const SLIDER: f32 = 10.;
+/// The scrollbar sits in the right content inset, leaving space at the edge of the panel.
+const SCROLLBAR_INSET: f32 = theme::SIDEBAR_CONTENT_INSET - theme::SLIDER_WIDTH;
 /// A folder that is still being read after this long shows the loading bar (fast folders never flash it).
 const READING_DELAY: Duration = Duration::from_millis(200);
 /// The count of the loading text changes at most this often.
@@ -45,6 +52,14 @@ pub struct TreeView {
     root: PathBuf,
     tree: FileTree,
     rows: Vec<Row>,
+    /// The lists that say what is hidden, shared with the page of Settings.
+    hidden: Entity<HiddenFiles>,
+    _activation: Option<Subscription>,
+    /// A folder that is shown holds a hidden entry.
+    anything_hidden: bool,
+    /// Empty when no part gives any.
+    states: file_tree_points::FolderState,
+    _state_refresh: Option<Task<()>>,
     /// None when the watch could not start: the tree then shows the disk as it was listed.
     watch: Option<FolderWatch>,
     focus: FocusHandle,
@@ -63,6 +78,11 @@ pub struct TreeView {
     /// Rows chosen with Ctrl / Shift (paths relative to the open folder) and where a Shift range starts.
     marked: Vec<PathBuf>,
     anchor: Option<PathBuf>,
+    /// The paths Delete took whose rows are not yet listed away; true once the move ended.
+    trashing: HashMap<PathBuf, bool>,
+    delete_key: acts::DeleteKey,
+    /// The tree had the keyboard when it was last drawn.
+    had_keyboard: bool,
     /// Where the press was that closed the menu: the click it ends on a row does nothing (a press outside only closes).
     closed_press: Option<Point<Pixels>>,
     swallow_click: bool,
@@ -92,7 +112,13 @@ impl TreeView {
         self.focus.clone()
     }
 
-    pub fn new(root: PathBuf, parts: WindowParts, ports: Ports, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        root: PathBuf,
+        hidden: Entity<HiddenFiles>,
+        parts: WindowParts,
+        ports: Ports,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut tree = FileTree::new();
         let request = tree.root_request();
         let (changes, incoming) = unbounded();
@@ -101,10 +127,16 @@ impl TreeView {
         })
         .inspect_err(|e| log::warn!("{e}"))
         .ok();
+        let state_refresh = Self::watch_states(&root, &ports, cx);
         let mut this = Self {
             root,
             tree,
             rows: Vec::new(),
+            hidden,
+            _activation: None,
+            anything_hidden: false,
+            states: Default::default(),
+            _state_refresh: state_refresh,
             watch,
             focus: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
@@ -118,6 +150,9 @@ impl TreeView {
             conflicts: None,
             marked: Vec::new(),
             anchor: None,
+            trashing: HashMap::new(),
+            delete_key: Default::default(),
+            had_keyboard: false,
             closed_press: None,
             swallow_click: false,
             restore: None,
@@ -137,6 +172,8 @@ impl TreeView {
         };
         cx.observe(&this.ports.open_files, |this, _, cx| this.follow_open_files(cx)).detach();
         this.follow_open_files(cx);
+        cx.observe(&this.hidden.clone(), |this, _, cx| this.follow_hidden(cx)).detach();
+        this.follow_hidden(cx);
         this.sync_watch();
         this.look_for_agents(cx);
         let (counted, counts) = unbounded();
@@ -196,7 +233,18 @@ impl TreeView {
                 if first {
                     this.reading.finish();
                 }
+                // A selected row that Delete takes hands the selection on; one gone for another reason may have been
+                // renamed, so no other row gets it.
+                let heir = (!this.trashing.is_empty())
+                    .then(|| this.tree.heir(|path| this.is_trashing(&this.root.join(path))))
+                    .flatten();
+                this.trash_listed(&this.root.join(&request.path));
                 let outcome = this.tree.finish_load(&request, listing);
+                if let Some(heir) = heir
+                    && !this.tree.visible_rows().iter().any(|row| row.selected)
+                {
+                    this.tree.select(&heir);
+                }
                 let expanding = this.tree.continue_bringing_back(&request.path);
                 if outcome.root_gone {
                     this.ports.folder_gone.report(cx);
@@ -237,19 +285,22 @@ impl TreeView {
 
     fn settle(&mut self, cx: &mut Context<Self>) {
         self.sync_watch();
-        self.build_rows();
+        self.build_rows(cx);
         self.drop_stale_menu(false, cx);
         self.keep_folders(cx);
         self.continue_reveal(cx);
         cx.notify();
     }
 
-    fn build_rows(&mut self) {
+    fn build_rows(&mut self, cx: &App) {
         #[cfg(feature = "test-support")]
         {
             self.row_builds += 1;
         }
-        self.rows = self.tree.visible_rows();
+        // Nothing for the moment until the lists are read, or what they hide would flash.
+        self.rows = if self.hidden.read(cx).is_ready() { self.tree.visible_rows() } else { Vec::new() };
+        self.anything_hidden = self.tree.anything_hidden();
+        self.unmark_unlisted();
     }
 
     /// The watch follows the listed directories: a folder gone from the model is unwatched.
@@ -265,7 +316,7 @@ impl TreeView {
             self.sync_watch();
             self.load(request, None, cx);
         }
-        self.build_rows();
+        self.build_rows(cx);
         if let Some(at) = self.rows.iter().position(|row| row.selected) {
             self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
         }
@@ -346,6 +397,7 @@ impl TreeView {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.delete_key.pressed(&event.keystroke.key);
         // The user has moved on from what a reveal still waits for.
         self.revealing = None;
         // The New File / New Folder bar owns the keys while it is open.
@@ -396,47 +448,6 @@ impl TreeView {
         self.changed(request, cx);
     }
 
-    /// Ctrl adds or removes the row, Shift takes the rows from the anchor to it; true when the click only marked. A plain
-    /// click clears the marks and makes its row the anchor.
-    fn mark(&mut self, index: usize, modifiers: Modifiers, cx: &mut Context<Self>) -> bool {
-        let Some(path) = self.rows.get(index).map(|row| row.path.clone()) else { return false };
-        let selected = self.rows.iter().find(|row| row.selected).map(|row| row.path.clone());
-        if modifiers.control || modifiers.platform {
-            if self.marked.is_empty()
-                && let Some(selected) = selected
-            {
-                self.marked.push(selected);
-            }
-            match self.marked.iter().position(|p| *p == path) {
-                Some(at) => {
-                    self.marked.remove(at);
-                }
-                None => self.marked.push(path.clone()),
-            }
-            self.anchor = Some(path);
-        } else if modifiers.shift {
-            let anchor = self.anchor.clone().or(selected);
-            let from = anchor.and_then(|anchor| self.rows.iter().position(|row| row.path == anchor)).unwrap_or(index);
-            let (low, high) = (from.min(index), from.max(index));
-            self.marked = self.rows[low..=high].iter().filter(|row| row.message.is_none()).map(|row| row.path.clone()).collect();
-        } else {
-            self.marked.clear();
-            self.anchor = Some(path);
-            return false;
-        }
-        cx.notify();
-        true
-    }
-
-    /// The paths a menu act on `path` covers: every marked row when `path` is one of them, else `path` alone.
-    pub(super) fn covered(&self, path: &Path) -> Vec<PathBuf> {
-        if self.marked.len() > 1 && self.marked.iter().any(|p| p == path) {
-            self.marked.iter().map(|p| self.root.join(p)).collect()
-        } else {
-            vec![self.root.join(path)]
-        }
-    }
-
     /// The bar and the count under it.
     fn reading_view(count: Option<usize>) -> impl IntoElement {
         v_flex()
@@ -447,14 +458,21 @@ impl TreeView {
 
 /// A 13 px muted line at the side bar's text edge.
 fn muted_line(text: impl Into<SharedString>) -> Div {
-    div().px(px(20.)).text_size(px(13.)).text_color(rgb(theme::FG_MUTED)).child(text.into())
+    div().px(px(theme::SIDEBAR_CONTENT_INSET)).text_size(px(13.)).text_color(rgb(theme::FG_MUTED)).child(text.into())
 }
 
 impl Render for TreeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.read_lists_when_active(window, cx);
         if let Some(handle) = self.restore.take() {
             theme::focus_while_drawing(&handle, window, cx);
         }
+        // A release that went elsewhere while the tree was away is not waited for.
+        let has_keyboard = self.focus.is_focused(window) && window.is_window_active();
+        if has_keyboard && !self.had_keyboard {
+            self.delete_key.arm();
+        }
+        self.had_keyboard = has_keyboard;
         // The selected row carries the outline; a focused tree with no visible selection outlines its first row.
         let outlined =
             self.focus.is_focused(window).then(|| self.rows.iter().position(|row| row.selected).unwrap_or_default());
@@ -468,6 +486,8 @@ impl Render for TreeView {
                 .gap(px(4.))
                 .children(EMPTY_FOLDER.map(muted_line))
                 .into_any_element()
+        } else if let Some(count) = self.tree.root_only_hidden().filter(|_| self.hidden.read(cx).is_ready()) {
+            Self::only_hidden_view(count, cx).into_any_element()
         } else {
             let list = uniform_list(
                 "tree",
@@ -483,17 +503,24 @@ impl Render for TreeView {
                 .mode(ScrollbarMode::Always)
                 .viewport_from_layout()
                 .styles(theme::slider_styles);
-            let lane = self.scroll.is_scrollable();
             div()
                 .relative()
                 .size_full()
-                .child(div().size_full().when(lane, |d| d.pr(px(LANE))).child(list))
-                .child(div().absolute().top_0().bottom_0().right_0().w(px(SLIDER)).child(slider))
+                .child(list)
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right(px(SCROLLBAR_INSET))
+                        .w(px(theme::SLIDER_WIDTH))
+                        .child(slider),
+                )
                 .into_any_element()
         };
         // With no row to carry the outline (an empty or a loading folder) the tree's area does.
         let area_outlined = outlined.is_some() && self.rows.is_empty();
-        div()
+        let root = div()
             .id("tree")
             .test_support()
             .relative()
@@ -501,8 +528,15 @@ impl Render for TreeView {
             .key_context("Tree")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.key(event, window, cx)))
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
+                this.delete_key.released(&event.keystroke.key, cx.background_executor().now());
+            }))
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, _| {
+                this.delete_key.modifiers_changed(event.modifiers.platform);
+            }))
             .flex()
             .flex_col()
+            .pt(px(5.))
             // A press below the rows opens the open folder's own menu (New File / New Folder at the root).
             .on_mouse_down(
                 MouseButton::Right,
@@ -515,7 +549,9 @@ impl Render for TreeView {
             .children(self.conflict_bar(cx))
             .child(div().flex_1().min_h_0().w_full().child(body))
             .child(div().id("tree-tail").h(px(ROW_HEIGHT)).w_full().flex_none())
+            .children(self.hidden_line(cx))
             .children(self.menu.as_ref().map(|open| open.menu.clone()))
-            .when(area_outlined, |tree| tree.child(theme::focus_outline("focus-tree")))
+            .when(area_outlined, |tree| tree.child(theme::focus_outline("focus-tree")));
+        Self::with_acts(root, cx)
     }
 }

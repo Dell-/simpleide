@@ -13,6 +13,36 @@ pub(super) fn project() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
+/// `Ok(None)`: no file.
+pub(super) fn read(project: &Path, concern: &'static str) -> Result<Option<Document>, SideError> {
+    read_document(concern_file(project, concern))
+}
+
+/// The seal of a store that keeps no signatures: what reads as lines is merged, everything else replaced.
+struct Trusting;
+
+impl Seal for Trusting {
+    fn standing(&self, found: Found) -> Standing {
+        match found {
+            Found::Lines(_) => Standing::Signed,
+            Found::Unreadable(_) | Found::NoBytes(_) => Standing::Refused,
+        }
+    }
+
+    fn sign(&self, _bytes: &[u8]) -> Result<(), SideError> {
+        Ok(())
+    }
+}
+
+pub(super) fn write(
+    project: &Path,
+    concern: &'static str,
+    document: &Document,
+    baseline: Option<&Baseline>,
+) -> Result<Written, SideError> {
+    write_sealed(project, concern, document, baseline, &Trusting)
+}
+
 pub(super) fn layout_file(project: &Path) -> PathBuf {
     project.join(".side").join(CONCERN)
 }
@@ -98,5 +128,6 @@ pub(super) fn written_baseline(project: &Path, document: &Document, baseline: Op
     match write(project, CONCERN, document, baseline).unwrap() {
         Written::Created(baseline) | Written::Replaced(baseline) => baseline,
         Written::Unchanged => panic!("expected a write"),
+        Written::Restored(_) => panic!("an unjudged write restores nothing"),
     }
 }

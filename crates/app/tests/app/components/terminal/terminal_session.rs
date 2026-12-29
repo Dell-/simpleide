@@ -61,6 +61,34 @@ fn ctrl_shift_c_copies_the_selection_and_sends_nothing_to_the_program(cx: &mut T
     assert!(started.elapsed() > Duration::from_millis(1000), "the sleep was interrupted");
 }
 
+// Breaks (bug): with the key Windows has for both, a selection is not copied, a copy interrupts the program, or the
+// key never interrupts again after a copy.
+#[gpui_kit::test]
+fn the_key_that_copies_or_interrupts_does_one_of_them(cx: &mut TestAppContext) {
+    let (_guard, folder) = dir();
+    let app = open(cx, Some(&folder));
+    cx.update(|cx| {
+        let action = cx.build_action("terminal::CopyOrInterrupt", None).unwrap();
+        let context = gpui_kit::KeyBindingContextPredicate::parse("Terminal").unwrap().into();
+        let key = gpui_kit::KeyBinding::load("ctrl-c", action, Some(context), false, None, cx).unwrap();
+        cx.bind_keys([key]);
+    });
+    app.run("sleep 100", cx);
+    app.wait_for_text("sleep 100", cx);
+    let mut window = VisualTestContext::from_window(app.window.into(), cx);
+    window.simulate_mouse_down(point(px(290.), px(70.)), MouseButton::Left, Modifiers::default());
+    window.simulate_mouse_move(point(px(1270.), px(765.)), MouseButton::Left, Modifiers::default());
+    window.simulate_mouse_up(point(px(1270.), px(765.)), MouseButton::Left, Modifiers::default());
+    app.keys("ctrl-c", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+    assert!(copied.contains("sleep 100"), "the selection is on the clipboard: {copied:?}");
+    assert!(!app.selection_exists(cx), "the selection went with the copy");
+    assert!(!app.terminal_text(cx).contains("^C"), "the copy interrupted");
+    app.keys("ctrl-c", cx);
+    app.run("echo back", cx);
+    app.wait_for_line("back", cx);
+}
+
 #[gpui_kit::test]
 fn ctrl_shift_v_pastes_the_clipboard_without_running_it(cx: &mut TestAppContext) {
     let (_guard, folder) = dir();

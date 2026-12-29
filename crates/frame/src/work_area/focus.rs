@@ -7,9 +7,78 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 use layout::{ItemId, KindId, PanelId};
 
-use super::WorkArea;
+use super::{NewAt, WorkArea};
+use crate::shortcuts::Shortcuts;
 
 impl WorkArea {
+    /// The layout's focused panel, else the first shown one.
+    pub(super) fn panel_in_use(&self) -> Option<PanelId> {
+        let focused = self.layout.focus().map(|(panel, _)| panel);
+        focused.or_else(|| self.panels().into_iter().find(|panel| !self.layout.is_hidden(*panel)))
+    }
+
+    /// `ask_close` for the active tab of the panel in use; a tab of a hidden panel is never closed so. False when
+    /// there is no tab at all, hidden ones included.
+    pub(crate) fn ask_close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Read first: the close may take the last panel at once.
+        let has_tabs = !self.panels().is_empty();
+        if let Some(item) = self.active_in_use() {
+            self.ask_close(item, window, cx);
+        }
+        has_tabs
+    }
+
+    /// A click on the tab after the active one of the panel in use, or before it: the tabs are a ring.
+    pub(crate) fn select_neighbour(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some(panel) = self.panel_in_use().and_then(|panel| self.layout.panel(panel)) else { return };
+        let items = panel.items();
+        let Some(at) = items.iter().position(|item| *item == panel.active_item()) else { return };
+        if items.len() > 1 {
+            let step = if forward { 1 } else { items.len() - 1 };
+            self.select(items[(at + step) % items.len()], cx);
+        }
+    }
+
+    fn active_in_use(&self) -> Option<ItemId> {
+        Some(self.layout.panel(self.panel_in_use()?)?.active_item())
+    }
+
+    pub(crate) fn asks_about_active(&self) -> bool {
+        self.active_in_use().is_some_and(|item| self.asks_close(item))
+    }
+
+    /// Where a new item of the kind goes when no control says where: a tab of the panel in use or of the first one.
+    /// A hidden panel is shown, so that the item is seen; none where there is no room, as for the kind's icon.
+    pub(crate) fn new_tab_target(&mut self, kind: KindId) -> Option<NewAt> {
+        let Some(panel) = self.current_panel(kind) else { return self.fits_open(kind).then_some(NewAt::Open) };
+        if self.layout.is_hidden(panel) {
+            if !self.fits_show(panel) {
+                return None;
+            }
+            self.layout.show(panel);
+        }
+        Some(NewAt::Tab(panel))
+    }
+
+    /// Cancels an open question and closes the panel list, then moves the focus where that leaves it, so that the
+    /// act sees the window as it is after. False while a question waits for its save, which nothing closes.
+    pub(crate) fn clear_way(&mut self, pressed: Option<KindId>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.tab_saving() {
+            return false;
+        }
+        // Without a question, a close that still checks or saves goes on.
+        if self.close_question.is_some() {
+            self.cancel_close_question(cx);
+        }
+        self.cancel_confirm(cx);
+        // The pressed kind's own list is closed by the press itself.
+        if self.list_of().is_some_and(|kind| Some(kind) != pressed) {
+            self.close_list(cx);
+        }
+        self.sync_focus(window, cx);
+        true
+    }
+
     /// The panel and tab a click on the kind's shown icon focuses: the one that had the focus, else the first.
     pub(super) fn focus_target(&self, kind: KindId) -> (PanelId, ItemId) {
         let panel = self.current_panel(kind).expect("a shown kind has a panel");
@@ -81,7 +150,7 @@ impl WorkArea {
                 None => self.empty_target(),
             };
             if let Some(item) = item {
-                self.taking.focus_moves_to(item, window.focused(cx));
+                self.taking.focus_moves_to(item, Shortcuts::real_focus(window.focused(cx), cx));
             }
             window.focus(&target, cx);
             self.refocus = false;
@@ -93,8 +162,9 @@ impl WorkArea {
         }
         let shown = self.panels().into_iter().filter(|panel| !self.layout.is_hidden(*panel));
         let active = shown.map(|panel| (panel, self.layout.panel(panel).expect("a shown panel exists").active_item()));
-        let in_focus =
-            active.into_iter().find(|(_, item)| self.focus_of(*item, cx).is_some_and(|f| f.is_focused(window)));
+        let in_focus = active
+            .into_iter()
+            .find(|(_, item)| self.focus_of(*item, cx).is_some_and(|f| f.contains_focused(window, cx)));
         if let Some((panel, item)) = in_focus.filter(|found| self.layout.focus() != Some(*found)) {
             self.layout.focus_item(panel, item);
         }

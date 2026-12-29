@@ -1,4 +1,4 @@
-Contract version: 6
+Contract version: 8
 
 # Writing a component for simple-ide
 
@@ -26,13 +26,13 @@ and the guide is stale (AR-15, MC-11).
   `[package]`, `[lib]` (`test = false`, `doctest = false`) and dependency lines of `components/sample/Cargo.toml`
   (MC-10).
 
-## 3. The contract (version 6)
+## 3. The contract (version 8)
 
 The contract is the crate `crates/contract`; its version is `contract::VERSION`, raised by a change
 an existing component must react to.
 
 - **The descriptor**: a `pub const COMPONENT: contract::Component` that the crate publishes. Its fields: `id`; `name` (its name in words); `icon` (the kit's `IconName`);
-  `written_for` (write the number, `6` for this version, as the sample does; the conformance module fails on a
+  `written_for` (write the number, `7` for this version, as the sample does; the conformance module fails on a
   difference, and MC-11 refuses the constant `VERSION` in the sample); `keeps` (the
   version of what the component keeps alive across an update, so that the manifest can name it: `None` unless it has
   such a thing; Terminal names its host's protocol); `requires` and `replaces` (section 4); `contributes` (section 5); `start`.
@@ -78,10 +78,9 @@ an existing component must react to.
   frame routes it and answers `Routed`), `notices` (`PostNotice`: `post` gives a `NoticeKey`, `dismiss(key)` closes
   it), `folder_gone`, `contributions` (`Contributions`), `clock` (`Clock`) and `open_files` (an entity holding the paths of the files
   that have a tab in this window, as their tabs spell them; only the frame writes it; a part observes it, as the File tree
-  does for its bookmarks) and `launch` (`Arc<dyn LaunchFacts>`, the facts of this launch, for a part that needs them after
-  `start` or off the UI thread). No component builds a `Ports`.
-- **An app-wide setup**: contribute `contract::points::AppSetup`, a `fn(&mut App)` that the frame's init runs once per
-  process, before the first window; it binds keys and actions in the component's own key contexts and nothing else; details in section 5.
+  does for its bookmarks), `launch` (`Arc<dyn LaunchFacts>`, the facts of this launch, for a part that needs them after
+  `start` or off the UI thread) and `side_files` (`SideFiles`, for a part with a file in the project's `.side`, section 7).
+  No component builds a `Ports`.
 - **Messages**: a `contract::Notice` is plain values (title, detail, the paths in them, `tone`, `actions`); the frame
   maps it to its own notice. `tone` picks the toast's icon; each of `actions` is a
   button under the text, and a click closes the toast, then runs it (a button is never focused). A component reaches the frame only through the handles the frame gives it: `WindowParts`
@@ -117,9 +116,9 @@ an existing component must react to.
   words ("Work area: Terminal panels"); give it in `start`. Declared and given must be the same
   points.
 - The frame's points today: `ItemKind`, `SideView` (one place; its maker is `fn(&Path, &WindowParts, Ports, &mut App) ->
-  SideViewMade { view, focus }`), `SideHeaderElement` (one place; `fn(&WindowParts, &mut App) -> AnyView`, a 28 x 28 button in the
-  side bar's header, made right after the side view), `TitleBarElement`, `NoFolderPhrase`, `WindowClose`, `AppSetup`, `FileOpener`,
-  `RevealFile`. `FileOpener::open` is
+  SideViewMade { view, focus }`), `SideHeaderElement` (one place; `fn(&WindowParts, &mut App) -> AnyView`, 28 x 28 buttons in the
+  side bar's header, made right after the side view), `TitleBarElement`, `NoFolderPhrase`, `WindowClose`, `Shortcuts`,
+  `FileOpener`, `RevealFile`, `SettingsPages`. `FileOpener::open` is
   `fn(FileRequest, &WindowParts, Ports, Placement, &mut App)`, so an opener posts its toasts through `ports.notices`
   (the router calls it for every `OpenFile` request and the request answers `Routed::Editor`); the `Placement` puts the opener's
   item into a panel of its kind: `add(item, AddMode { preview, focus })` (`NoRoom` changes nothing), `show`, `keep`, `close` (without a question; the focus moves only when the item's view holds it, back to where it was before), `exists`. A preview that holds unsaved text or is marked deleted is kept, not replaced; a `Placement` whose folder the window has left drops the item. `TitleBarElement` makes an element drawn at the title bar's right
@@ -127,12 +126,27 @@ an existing component must react to.
   `fn(&WindowParts, &Ports, WindowRestart, &mut App) -> AnyView` (`crates/contract/src/lib.rs`, `TitleBarElement`;
   a worked case: `components/updates/src/lib.rs`). Word its `what` as the existing ones do ("Title bar: ...").
 - `FolderOpened` is an `Rc<dyn Fn(&Path, &WindowParts, &Ports, &mut App)>`, called each time the window opens a folder, the
-  first and every later one; it does no I/O on the UI thread (a worked case: `components/claude-ide/src/lib.rs`).
-- `AppSetup` is `fn(&mut App)`, run once per process by the frame's init, in component-id order, before the first window, and
-  not for a component that is off. It may bind keys and actions in the component's own key contexts and nothing else
-  (no window, entity, I/O, thread or global written for later; AR-7). Put the bindings in the component's
-  module `keys` (`keys.rs`: MC-24 allows `bind_keys` and `KeyBinding::new` only there; a worked case:
-  `components/terminal/src/keys.rs`). Word its `what` as the others ("App-wide setup: ...").
+  first and every later one; it does no I/O on the UI thread (a worked case: `components/claude-ide/src/lib.rs`). It comes
+  after the frame has checked the folder's `.side` and, where it asked the user, after the answer, so it can be long after
+  the window shows the folder; the `SideView` is made then too.
+- `Shortcuts` is a `ShortcutSet` of `const` data (`crates/contract/src/shortcuts.rs`; a worked case: `SHORTCUTS` in
+  `components/sample/src/lib.rs`): the component's keys, which the Settings window shows and the user can change. A component
+  never binds a key itself: one binder in the frame does, for every part (MC-24). A set has:
+  - `rows`: one act each, in a section of its own (`sections`) or in one of the frame's (`GENERAL`, `TABS`, `TEXT`, ...). A row's
+    `id` is written into users' files: never rename it. `Keys::Changeable` gives the default keys of each system, none being
+    allowed, and the acts: an `Action` in a key context of the component, answered on the component's view (`on_action`), so only while that
+    view is on the focus path; or, for a row of the place `WINDOW`, a `WindowAct` such as a new item of its kind, which the frame
+    carries out wherever the focus is. An act on the window that has no `WindowAct` needs a new one in the contract first. `Keys::Fixed` shows a key the user cannot change, and `by` says who
+    answers it: the frame binds it (`By::Binds`), or the kit, a key handler of the place or the program in the terminal does;
+  - `places`: a key context of its own, with the keys it leaves to what runs in it (`keeps`); the inner place wins over `WINDOW`;
+  - `more`: acts or bindings it adds to a row of another owner, as an editor does to `COPY`.
+  A key is spelled as each system reports it: Shift with a sign is the sign alone (`ctrl-~`). Word its `what` as
+  "Settings: the ... section of the keyboard shortcuts".
+- `SettingsPages` is a `SettingsPageKind { id, title, icon, order, levels, make }` (`crates/contract/src/settings.rs`; a worked case:
+  `components/sample/src/lib.rs`): a page of the Settings window. The frame draws the window, the left list, the search field, the switch
+  Global / Project, the grey line and the bottom line with Undo; the page gives its content and the words. `make` runs for every
+  page when Settings opens and starts no work; it and `state_changed` call no port that answers at once (`Ports.terminals`); `shown` is the moment to look at the disk or to start something. A page that names a program, such as a
+  path to run, is `Levels::Global`: a project must never set one. Word its `what` as "Settings: the ... page".
 - `Ports.contributions` reads the window's contributions, `of::<P>()` in component-id order; a component
   reads only the points it hosts, so `.of::<T>()` names a type of its own points crate (MC-27). `Ports.clock`
   gives `now()` in Unix seconds and `civil(t)` as plain civil values in the user's zone; a component has no clock or
@@ -169,6 +183,12 @@ an existing component must react to.
   icons and the list in `crates/frame/src/assets.rs`: another icon compiles and draws nothing. Do not give a chevron,
   `folder`, `folder-open`, `lock`, `link`, `link-2-off` or `bookmark`, which have a meaning in a tree row. A worked
   case: `components/sample/src/lib.rs`.
+- The File tree's `file_tree_points::RowStates`: what a version control says of the rows. `read(folder) -> FolderState` is
+  called off the UI thread every few seconds and may start a program; a `RowState` is a `StateKind`, which picks the
+  colour of the name, and the words of the tooltip. The first contribution counts.
+- The Editor's `editor_points::FileHistory`: the committed version of a file, for the marks of the changed lines, and who
+  changed each line. Its functions are called off the UI thread, only for a file on screen; the first contribution
+  counts. A worked case for both: `components/git/src/lib.rs`.
 
 ## 6. Offering a point of its own
 
@@ -189,6 +209,21 @@ its contributors in the same branch (AR-16).
 Of the window's points only `WindowClose` serves this; points to keep a window's state (`WindowState`), to offer what a
 crash left (`Leftovers`) and to say what a restart ends (`RestartImpact`) are not built yet. `WorkItem::busy_probe` tells the
 frame what closing an item would end, off the UI thread; an item that holds no program leaves it at `None`.
+
+A setting that goes with a project is a file in its `.side`. What stands there is used only when this installation signed
+it or the user accepted it, so a new file takes these steps:
+
+1. its name in `workbench::side::CONCERNS`;
+2. its row and its effect in `workbench::arrived_text` (`row`, `three_answers`), the words of the question;
+3. reading and writing it only through `workbench::signed::{read, write}`, one write at a time;
+4. a component also calls `Ports.side_files`: `keeps(concern, chosen)` when the folder opens, `arrived` when a read or a
+   write answers `SideError::Unsigned`, `restored(concern)` when a write answers `Written::Restored`.
+
+`chosen` gets `Restore` (write what the part holds, now), `Leave` (write nothing until the next opening) or `Read` (the file
+was settled, here or in another window: it may be read again). It gets `Leave` at once after `keeps` when the project's
+settings are not in use; the part then applies nothing of the file and writes nothing. A part whose file acts at once reads it
+at `Read` and calls `settled` when it uses what it read; `components/file-tree/src/hidden_files.rs` does so. A part whose file
+shows at the next opening does nothing at `Read`.
 
 ## 8. Including it
 
@@ -212,8 +247,8 @@ frame what closing an item would end, off the UI thread; an item that holds no p
   in `COMPONENTS`. The subset test in the same file lists the build's components
   by hand; a new component touches each of these places so that every subset with it on and off is started
   (AR-17): `IDS` (its id), the length of `STARTS` and one more `AtomicUsize`, a
-  `counted_<id>` fn, an entry in `COUNTED`, the set count `0..128` (2 to the power of the component count, seven now), the part
-  range `(0..7)` and `for part in 0..7`, and one assert of what the component shows when it is on and absent when it is
+  `counted_<id>` fn, an entry in `COUNTED`, the set count `0..256` (2 to the power of the component count, eight now), the part
+  range `(0..8)` and `for part in 0..8`, and one assert of what the component shows when it is on and absent when it is
   off (for an item kind, `kind-<id>`).
 
 ## 9. Its tests
@@ -262,7 +297,7 @@ frame what closing an item would end, off the UI thread; an item that holds no p
 `components/sample` is the worked example, built exactly as above:
 
 1. `Cargo.toml` as in section 2.
-2. `COMPONENT` with `written_for: 6`, `can_run: None`, no `requires`, no `replaces`, one `Contributes` for `ItemKind` (section 3).
+2. `COMPONENT` with `written_for: 7`, `can_run: None`, no `requires`, no `replaces`, one `Contributes` for `ItemKind` (section 3).
 3. `start` gives one `ItemKind` (id `sample`, `home`, `NewItem::Open`) whose `open` takes `Ports` and returns a `WorkItem` with a plain view (section 3).
 4. A second contribution is one more `Contributes` and one more `start.contribute::<P>(..)` (section 5).
 5. It is in the conformance `BUILD` and a dev-dependency of `simple-ide`, not in `COMPONENTS` (section 8).
@@ -315,5 +350,14 @@ Its second contribution is one `file_tree_points::FolderMenu` entry (section 5):
 - **Version 6, added**: `WorkItem::terminal`, with a default, and `Ports.terminals.by_use`; nothing to change. An item that shows a
   terminal of the service names its target.
 - **Version 6, added**: the point `SideHeaderElement` (section 5); nothing to change.
+- **Version 6, added**: `Ports.side_files` (section 7); nothing to change. `FolderOpened` comes after the check of `.side`
+  (section 5).
 - **Version 6, added**: `WorkItem::tab_act` and `use_tab_act`, with defaults; nothing to change. An item that has one act of its
   own for its tab gives its words and icon, and the tab's menu has a row for it after Rename….
+- **Version 7**: write `written_for: 7`. The point `AppSetup` is gone: a component that contributed it drops the row and
+  the call. Its keys are `Shortcuts` rows, and the handler of an action is on the component's view (`on_action`); a row of the place
+  `WINDOW` uses a `WindowAct` (section 5).
+- **Version 7, added**: the point `SettingsPages` (section 5); nothing to change.
+- **Version 8**: write `written_for: 8`. `SideChoice` has a third value, `Read`: a `match` on it gets an arm, which does nothing
+  for a file that shows at the next opening (section 7).
+- **Version 8, added**: `Ports.side_files.settled` (section 7); nothing to change.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Mechanical architecture checks (MC-1, MC-2, MC-3, MC-6, MC-8, MC-9, MC-10, MC-11, MC-12, MC-13, MC-14, MC-15, MC-17, MC-19, MC-20, MC-21, MC-22, MC-23, MC-24, MC-25, MC-26, MC-27, MC-28, MC-29, MC-30, MC-31, MC-32, MC-33, MC-34, MC-35).
+# Mechanical architecture checks (MC-1, MC-2, MC-3, MC-6, MC-8, MC-9, MC-10, MC-11, MC-12, MC-13, MC-14, MC-15, MC-17, MC-19, MC-20, MC-21, MC-22, MC-23, MC-24, MC-25, MC-26, MC-27, MC-28, MC-29, MC-30, MC-31, MC-32, MC-33, MC-34, MC-35, MC-36).
 # Runs every check, prints `MC-n: <file>:<line>: <what>` per failure, exits 1 if any failed.
 set -uo pipefail
 # ARCH_ROOT is the tree the checks walk (the script test plants violations in a copy); the default is this repository.
@@ -10,7 +10,7 @@ fail() { echo "MC-$1: $2"; failed=1; }
 
 # Files allowed to hold OS-specific cfg outside os.rs, os/, tests (MC-3); none at present.
 CFG_ALLOWED=()
-DOMAIN_CRATES=(agent_link agent_sessions claude_code codex component_set ide_link layout local_link window_link workbench file_tree terminal update editor)
+DOMAIN_CRATES=(agent_link agent_sessions claude_code codex component_set git ide_link layout local_link window_link workbench file_tree terminal update editor)
 
 # cargo tree's output on stdout; on a failure (a stale lock) cargo's last line, from a second run, as the message.
 tree() {
@@ -19,7 +19,8 @@ tree() {
 
 allowed_deps() {
   case "$1" in
-    agent_sessions | component_set | layout | workbench | update) echo "" ;;
+    agent_sessions | component_set | git | layout | update) echo "" ;;
+    workbench) echo "getrandom hmac sha2" ;;
     editor) echo "image local_link regex rustix similar" ;;
     claude_code) echo "agent_sessions rustix serde_json" ;;
     codex) echo "agent_sessions rustix serde_json" ;;
@@ -35,7 +36,7 @@ allowed_deps() {
     simple-ide) echo "agent_link component_set contract frame terminal update workbench" ;;
     # A component crate: the contract, the shared look, the kit, log and the domain crates; no other component, never
     # the frame.
-    component) echo "contract theme gpui-kit image log agent_link editor file_tree futures ide_link layout serde_json terminal update workbench" ;;
+    component) echo "contract theme gpui-kit image log agent_link editor file_tree futures git ide_link layout serde_json terminal update workbench" ;;
     # A points crate holds the types of a point.
     points) echo "contract" ;;
   esac
@@ -83,9 +84,9 @@ check_deps() {
 mc1_deps() {
   local crates
   crates=$(ls crates | tr '\n' ' ')
-  [[ "$crates" == "agent_link agent_sessions app claude_code codex component_set contract editor file_tree frame ide_link layout local_link terminal theme update window_link workbench " ]] || fail 1 "crates/: expected agent_link agent_sessions app claude_code codex component_set contract editor file_tree frame ide_link layout local_link terminal theme update window_link workbench, found $crates"
+  [[ "$crates" == "agent_link agent_sessions app claude_code codex component_set contract editor file_tree frame git ide_link layout local_link terminal theme update window_link workbench " ]] || fail 1 "crates/: expected agent_link agent_sessions app claude_code codex component_set contract editor file_tree frame git ide_link layout local_link terminal theme update window_link workbench, found $crates"
   local p manifest
-  for p in agent_link agent_sessions claude_code codex component_set ide_link layout local_link window_link workbench file_tree terminal update editor contract theme; do
+  for p in agent_link agent_sessions claude_code codex component_set git ide_link layout local_link window_link workbench file_tree terminal update editor contract theme; do
     check_deps "$p" "$p" "crates/$p/Cargo.toml" strict
   done
   check_deps frame frame crates/frame/Cargo.toml strict
@@ -179,16 +180,15 @@ mc26() {
   done < <(grep -rnF '/proc' crates/*/src components/*/src --include=*.rs | grep -vE '^[^:]+:[0-9]+:\s*//')
 }
 
-# MC-24: app-wide key bindings only through `AppSetup`: `bind_keys(` and `KeyBinding::new(` under
-# `components/*/src` only in files named `keys.rs`. Comment lines are skipped.
+# MC-24: one binder of keys. `bind_keys(`, `clear_key_bindings(` and `KeyBinding::` stand in a code line under
+# `components/*/src` or `crates/*/src` only in the frame's binder. Comment lines are skipped.
 mc24() {
   local hit
   while IFS= read -r hit; do
-    case "${hit%%:*}" in
-      */keys.rs) continue ;;
-    esac
-    fail 24 "$hit: a key binding outside keys.rs (bind through AppSetup)"
-  done < <(grep -rnE 'bind_keys\(|KeyBinding::new\(' components/*/src --include=*.rs | grep -vE '^[^:]+:[0-9]+:\s*//')
+    [[ "${hit%%:*}" == crates/frame/src/shortcuts/binder.rs ]] && continue
+    fail 24 "$hit: a key binding outside the frame's binder"
+  done < <(grep -rnE 'bind_keys\(|clear_key_bindings\(|KeyBinding::' crates/*/src components/*/src --include=*.rs |
+    grep -vE '^[^:]+:[0-9]+:\s*//')
 }
 
 # MC-27: a host reads its own points only. Under `components/<id>/src` a call `.of::<T>()` names a
@@ -347,6 +347,7 @@ mc18() {
     pat=$all
     case "$f" in
       crates/workbench/src/side.rs | crates/workbench/src/side/* | crates/workbench/src/recent.rs | crates/workbench/src/record.rs) continue ;;
+      crates/workbench/src/signed/*) continue ;;
       crates/workbench/src/private_file.rs) continue ;;
       crates/component_set/src/settings.rs | crates/contract/src/probe.rs | crates/update/src/*) continue ;;
       crates/editor/src/save.rs | crates/editor/src/save/* | crates/editor/src/kept.rs) continue ;;
@@ -464,7 +465,8 @@ mc8() {
   [[ -z "$hits" ]] || while IFS= read -r hit; do fail 8 "$hit: private IP address"; done <<<"$hits"
 }
 
-# MC-12: the folder name `.side` is named only by the store (AR-18); tests are not counted.
+# MC-12: the folder name `.side` is named only by the store (AR-18); its files are reached and the installation key is
+# named only by `signed`, and only the frame's question asks and answers; tests are not counted.
 mc12() {
   local f hit
   while IFS= read -r f; do
@@ -475,6 +477,30 @@ mc12() {
       fail 12 "$f:${hit%%:*}: \".side\" named outside workbench::side"
     done < <(awk '/#\[cfg\(test\)\]/ { exit } index($0, "\".side\"") { print NR ":" $0 }' "$f")
   done < <(find crates components -path '*/src/*' -name '*.rs' ! -name '*_tests.rs' | sort)
+  local door='side::(read|write|entries)[(]|installation-key'
+  while IFS= read -r hit; do
+    case "$hit" in
+      crates/workbench/src/signed.rs:* | crates/workbench/src/signed/*) continue ;;
+    esac
+    fail 12 "$hit: a file of the project settings or the installation key reached past workbench::signed"
+  done < <(src_hits "$door" crates components)
+  while IFS= read -r hit; do
+    case "$hit" in
+      crates/workbench/src/side.rs:* | crates/workbench/src/side/* | crates/workbench/src/signed.rs:* | crates/workbench/src/signed/*) continue ;;
+    esac
+    fail 12 "$hit: a write past the signing"
+  done < <(src_hits 'write_sealed[(]' crates components)
+  while IFS= read -r hit; do
+    case "$hit" in
+      # keep.rs only names the file in an error.
+      crates/workbench/src/signed.rs:* | crates/workbench/src/signed/* | crates/frame/src/window/keep.rs:*) continue ;;
+    esac
+    fail 12 "$hit: the path of a project settings file taken past workbench::signed"
+  done < <(src_hits 'side::file[(]' crates components)
+  while IFS= read -r hit; do
+    [[ $hit == crates/frame/src/window/arrived.rs:* || $hit == crates/*/tests/* ]] && continue
+    fail 12 "$hit: what arrived is looked at or answered outside the frame's question"
+  done < <(src_hits 'signed::(check|look|answer)([^a-z_]|$)' crates components)
 }
 
 # MC-13: no code names a version-control ignore file (the app writes none), but the table of file types with icons,
@@ -605,7 +631,8 @@ mc9() {
   while IFS= read -r hit; do
     fail 9 "$(echo "$hit" | cut -d: -f1,2): names a terminal type outside the component (AR-9)"
   done < <(grep -rnE "$terminal_types" crates/frame/src --include='*.rs' | grep -vE '^[^:]+:[0-9]+:\s*//' \
-    | sed -E 's/(^|[^A-Za-z0-9_])contract::Terminals\b/\1/g' | grep -E "$terminal_types")
+    | sed -E -e ':again' -e 's/(^|[^A-Za-z0-9_])contract::Terminals([^A-Za-z0-9_]|$)/\1\2/' -e 't again' \
+    | grep -E "$terminal_types")
   # Every `*-component` dependency of simple-ide is in the composition list.
   while read -r name; do
     lib=${name//-/_}
@@ -763,8 +790,16 @@ mc35() {
   done < <(src_hits '(^|[^A-Za-z0-9_])(Editor|Textarea)::new[(]' components/*/src crates/*/src)
 }
 
+# MC-36 (AR-31): Git is started in one place, which switches off what a repository can name to be run.
+mc36() {
+  local hit
+  while IFS= read -r hit; do
+    [[ "${hit%%:*}" == crates/git/src/command.rs ]] || fail 36 "$hit: starts git outside crates/git/src/command.rs (AR-31)"
+  done < <(src_hits 'Command::new[(]"git([.]exe)?"' components/*/src crates/*/src)
+}
+
 RULES=(mc1_deps mc1_names mc2 mc3 mc6 mc8 mc9 mc10 mc11 mc12 mc13 mc14 mc15 mc17 mc18 mc19 mc20 mc21 mc22 mc23 mc24 mc25
-  mc26 mc27 mc28 mc29 mc30 mc31 mc32 mc33 mc34 mc35)
+  mc26 mc27 mc28 mc29 mc30 mc31 mc32 mc33 mc34 mc35 mc36)
 # `architecture.sh mc9 mc20` runs only those rules; no argument runs all.
 (($#)) || set -- "${RULES[@]}"
 for rule in "$@"; do

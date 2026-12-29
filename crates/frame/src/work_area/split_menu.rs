@@ -10,6 +10,7 @@ use layout::{Axis, ItemId, PanelId};
 use theme::menu::{Menu, MenuEvent, MenuRow, Opening, Outside};
 
 use super::{Closing, GONE_REASON, NO_ROOM, NewAt, WorkArea, WorkAreaEvent};
+use crate::shortcuts::Shortcuts;
 #[cfg(feature = "test-support")]
 use super::ListRow;
 
@@ -96,18 +97,15 @@ impl WorkArea {
             let row = MenuRow::new(act).with_icon(icon);
             if rename.is_none() { row.starting_group() } else { row }
         });
-        let hint = self.layout.panel(panel).is_some_and(|p| self.kinds.get(p.kind()).is_hint());
         let splits = ITEMS
             .iter()
             .enumerate()
             .map(|(k, (text, icon, axis))| {
                 let row = MenuRow::new(*text).with_icon(*icon);
                 let row = if k == 0 && tab.is_some() { row.starting_group() } else { row };
-                match () {
-                    () if hint => row.disabled("Open a file from the tree."),
-                    () if self.gone => row.disabled(GONE_REASON),
-                    () if !self.fits_split(panel, *axis) => row.disabled(NO_ROOM),
-                    () => row,
+                match self.split_refusal(panel, *axis) {
+                    Some(reason) => row.disabled(reason),
+                    None => row,
                 }
             })
             .chain(MOVES.iter().enumerate().map(|(k, (text, icon, ..))| {
@@ -116,6 +114,29 @@ impl WorkArea {
                 if self.layout.all_panels().len() < 2 { row.disabled("Only one panel is open.") } else { row }
             }));
         closing.chain(rename).chain(act).chain(splits).collect()
+    }
+
+    /// Why the panel cannot be split along `axis`: the menu's entry and the key ask here.
+    fn split_refusal(&self, panel: PanelId, axis: Axis) -> Option<&'static str> {
+        let hint = self.layout.panel(panel).is_some_and(|p| self.kinds.get(p.kind()).is_hint());
+        match () {
+            () if hint => Some("Open a file from the tree."),
+            () if self.gone => Some(GONE_REASON),
+            () if !self.fits_split(panel, axis) => Some(NO_ROOM),
+            () => None,
+        }
+    }
+
+    pub(crate) fn split_right(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = self.panel_in_use() else { return };
+        if self.split_refusal(panel, Axis::Row).is_none() {
+            self.emit_split(panel, Axis::Row, cx);
+        }
+    }
+
+    fn emit_split(&self, panel: PanelId, axis: Axis, cx: &mut Context<Self>) {
+        let Some(kind) = self.layout.panel(panel).map(|panel| panel.kind()) else { return };
+        cx.emit(WorkAreaEvent::New(kind, NewAt::Split(panel, axis)));
     }
 
     fn tab_act(&self, tab: ItemId, cx: &App) -> Option<(&'static str, Lucide)> {
@@ -195,7 +216,7 @@ impl WorkArea {
     /// Removes the menu and gives the focus back at once: for when `window` is at hand and something opens next.
     fn take_menu_down(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.menu.take() else { return };
-        match menu.menu.read(cx).restore() {
+        match Shortcuts::real_focus(menu.menu.read(cx).restore(), cx) {
             Some(restore) => window.focus(&restore, cx),
             None => self.refocus = true,
         }
@@ -205,7 +226,7 @@ impl WorkArea {
     /// a panel gone).
     pub(super) fn close_menu(&mut self, restore: bool, cx: &mut Context<Self>) {
         let Some(menu) = self.menu.take() else { return };
-        match menu.menu.read(cx).restore().filter(|_| restore) {
+        match Shortcuts::real_focus(menu.menu.read(cx).restore(), cx).filter(|_| restore) {
             Some(handle) => self.restore = Some(handle),
             None => self.refocus = true,
         }
@@ -273,8 +294,7 @@ impl WorkArea {
             cx.notify();
             return;
         }
-        let Some(kind) = self.layout.panel(panel).map(|panel| panel.kind()) else { return };
-        cx.emit(WorkAreaEvent::New(kind, NewAt::Split(panel, ITEMS[k].2)));
+        self.emit_split(panel, ITEMS[k].2, cx);
     }
 
     /// The panel whose strip is under the window point.

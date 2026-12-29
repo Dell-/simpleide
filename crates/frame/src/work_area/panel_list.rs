@@ -41,7 +41,20 @@ impl WorkArea {
         self.list = Some(PanelList { kind, focus, hover: None, cursor });
     }
 
-    fn close_list(&mut self, cx: &mut Context<Self>) {
+    /// The kind's icon pressed by a key. A key has no pointer place, by which a click knows that it has just closed
+    /// the list, so an open list is closed here.
+    pub(crate) fn press_kind(&mut self, kind: KindId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.list_of() == Some(kind) {
+            return self.close_list(cx);
+        }
+        self.click_kind(kind, None, window, cx);
+    }
+
+    pub(super) fn list_of(&self) -> Option<KindId> {
+        self.list.as_ref().map(|list| list.kind)
+    }
+
+    pub(super) fn close_list(&mut self, cx: &mut Context<Self>) {
         self.list = None;
         self.refocus = true;
         cx.notify();

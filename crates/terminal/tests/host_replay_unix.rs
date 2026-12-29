@@ -175,6 +175,7 @@ fn the_kept_output_makes_no_event() {
     let (link, _) = adopt(&host);
     let (session, events) = attach(&link, 1);
     assert!(shows(&session, "kept-text"), "{:?}", rows(&session));
+    assert_eq!(session.title(), "old title", "the name is not lost with its event");
     assert_eq!(events.recv_timeout(QUIET), Err(RecvTimeoutError::Timeout), "an event for the replay");
     folder.touch("go");
     assert_eq!(events.recv_timeout(LIMIT), Ok(SessionEvent::Output));

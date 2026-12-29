@@ -57,7 +57,7 @@ pub(crate) fn lead_style() -> HighlightStyle {
 
 /// `text` in one line, cut with "…" where its room ends; a cut text is whole in its tooltip.
 pub(crate) fn one_line(
-    id: &'static str,
+    id: impl Into<ElementId>,
     text: SharedString,
     highlights: Vec<(Range<usize>, HighlightStyle)>,
 ) -> impl IntoElement {

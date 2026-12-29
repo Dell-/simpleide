@@ -12,7 +12,7 @@ use super::host_gone::{shell_pids, two_shells};
 use super::hosted::releasing;
 use super::starting::{Gate, advance};
 use super::*;
-use crate::frame::app_setup::window_only;
+use crate::frame::process_init::window_only;
 
 /// The link's limit on a write and the window close's wait for the shells.
 const WRITE_LIMIT: Duration = Duration::from_millis(500);

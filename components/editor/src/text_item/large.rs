@@ -4,7 +4,7 @@ use editor::file::LargeReason;
 use gpui_kit::*;
 
 use super::reveal::Reveal;
-use super::{Content, TextView};
+use super::{Content, NextMatch, PreviousMatch, TextView};
 use crate::documents;
 use crate::large_item::{LargeView, keys};
 use crate::notice_bar::loading_at_the_top;
@@ -42,9 +42,13 @@ impl TextView {
             focus.focus(window, cx);
         }
         let rows = keys::with_keys(div().track_focus(&focus), &large.view);
+        let (next, previous) = (large.view.clone(), large.view.clone());
         div()
             .id("large-item")
             .track_focus(&self.focus)
+            // Here and not on the rows: the find bar's field is beside them.
+            .on_action(move |_: &NextMatch, _, cx| next.update(cx, |view, _| view.step(true)))
+            .on_action(move |_: &PreviousMatch, _, cx| previous.update(cx, |view, _| view.step(false)))
             .relative()
             .size_full()
             .flex()

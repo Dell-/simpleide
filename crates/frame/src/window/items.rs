@@ -11,7 +11,9 @@ impl AppWindow {
     }
 
     pub(super) fn new_item(&mut self, kind: KindId, target: NewAt, cx: &mut Context<Self>) {
-        if let Some(folder) = self.usable_folder() {
+        if !self.work.read(cx).waits
+            && let Some(folder) = self.usable_folder()
+        {
             self.add_item(kind, folder, target, None, cx);
         }
     }

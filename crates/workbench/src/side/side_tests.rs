@@ -467,3 +467,47 @@ fn a_concern_file_of_exactly_one_mebibyte_is_still_read() {
     let document = read(project.path(), CONCERN).unwrap().unwrap();
     assert_eq!(document.pairs().len(), 1);
 }
+
+// Break: a clone holds a link to something that is no file: a pipe blocks the reader for ever, an endless device is
+// read until the memory ends (its length is 0, so the size limit lets it pass). `/dev/null` stands for the device.
+#[test]
+#[cfg(unix)]
+fn what_is_no_regular_file_is_refused_without_reading_it_and_replaced_by_a_write() {
+    let outside = tempfile::tempdir().unwrap();
+    let pipe = outside.path().join("pipe");
+    assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    for target in [Path::new("/dev/null"), &pipe] {
+        let project = project();
+        fs::create_dir(project.path().join(".side")).unwrap();
+        std::os::unix::fs::symlink(target, layout_file(project.path())).unwrap();
+        let (send, done) = std::sync::mpsc::channel();
+        let root = project.path().to_path_buf();
+        std::thread::spawn(move || {
+            let result = read(&root, CONCERN);
+            let written = write(&root, CONCERN, &doc(&[("panel", "b")]), None);
+            let _ = send.send((result, written));
+        });
+        let (result, written) = done.recv_timeout(Duration::from_secs(10)).expect("the store waits for the pipe");
+        let Err(SideError::Format { line: 0, reason, .. }) = result else { panic!("{target:?}: {result:?}") };
+        assert_eq!(reason, "it is not a regular file");
+        assert!(matches!(written, Ok(Written::Replaced(_))), "{target:?}: {written:?}");
+        assert_eq!(disk(project.path()), file_bytes(&["panel = b"]));
+    }
+}
+
+// Break: the limit is judged after the whole file is in memory (bug: a file that grows while it is read fills it).
+#[test]
+fn a_read_takes_one_byte_past_the_limit_and_no_more() {
+    struct Endless(u64);
+    impl std::io::Read for Endless {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let left = (MAX_FILE_BYTES + 1).checked_sub(self.0).filter(|left| *left > 0);
+            let left = left.ok_or_else(|| std::io::Error::other("read past the limit"))?;
+            let taken = buffer.len().min(left as usize);
+            buffer[..taken].fill(b'#');
+            self.0 += taken as u64;
+            Ok(taken)
+        }
+    }
+    assert_eq!(read_limited(Endless(0)).unwrap_err().kind(), std::io::ErrorKind::FileTooLarge);
+}

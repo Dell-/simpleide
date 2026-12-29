@@ -4,8 +4,6 @@
 mod lock;
 mod message;
 mod server;
-#[cfg(test)]
-mod server_tests;
 
 use std::io;
 use std::net::{Ipv4Addr, TcpListener};
@@ -139,3 +137,6 @@ impl Drop for Link {
         self.server.stop();
     }
 }
+
+#[cfg(test)]
+mod server_tests;

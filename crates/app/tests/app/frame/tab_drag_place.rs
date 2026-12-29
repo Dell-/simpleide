@@ -118,7 +118,7 @@ fn the_room_is_never_more_than_half_a_neighbour_from_the_held_tab(cx: &mut TestA
 // Breaks (bug): the place is still read from the pointer, so it depends on where the tab was taken.
 #[gpui_kit::test]
 fn the_place_does_not_depend_on_where_the_tab_is_gripped(cx: &mut TestAppContext) {
-    for share in [0.25, 0.65] {
+    for share in [0.15, 0.45] {
         let (_guard, app, panel) = terminals(4, 1280., cx);
         let own = app.tab_bounds("sh 1", cx);
         let grip = point(own.left() + own.size.width * share, own.center().y);
@@ -190,16 +190,16 @@ fn nothing_of_a_tab_is_drawn_outside_the_shown_part_of_its_strip(cx: &mut TestAp
     assert!(!face_visible(&app, "sh 1", cx), "nothing of it over the side bar");
 }
 
-// Breaks (bug): the square line of the active tab sticks out of the lifted tab's round corners.
+// Breaks (bug): the tab card sits on top of the lifted tab's drag surface.
 #[gpui_kit::test]
-fn the_held_tab_has_no_top_line(cx: &mut TestAppContext) {
+fn the_held_tab_uses_its_drag_surface(cx: &mut TestAppContext) {
     let (_guard, app, _) = terminals(4, 1280., cx);
-    let line = |cx: &mut TestAppContext| {
+    let card = |cx: &mut TestAppContext| {
         let face = app.numbered("tab-face", "sh 4", cx);
         cx.update_window(app.window.into(), |_, window, _| {
-            [0x0078d4u32, 0x2b2b2b]
+            [theme::ACCENT, theme::WIDGET_BORDER]
                 .into_iter()
-                .any(|colour| window.within(face.clone()).try_find(("tab-top-line", colour)).is_some())
+                .any(|colour| window.within(face.clone()).try_find(("tab-card", colour)).is_some())
         })
         .unwrap()
     };
@@ -207,10 +207,10 @@ fn the_held_tab_has_no_top_line(cx: &mut TestAppContext) {
     app.drag_press(at, cx);
     app.drag_move(beside(at, -30.), cx);
     assert!(app.lifted(cx));
-    assert!(!line(cx), "no line on the lifted tab");
+    assert!(!card(cx), "the lifted tab carries its own drag surface");
     app.drag_release(beside(at, -30.), cx);
     app.slides_end(cx);
-    assert!(line(cx), "it returns with the release");
+    assert!(card(cx), "the card returns with the release");
 }
 
 // Breaks (bug): the tab jumps under the hand when the pointer comes back over the strip.
@@ -402,8 +402,12 @@ fn assert_toast_over(app: &Fixture, what: &str, cx: &mut TestAppContext) {
             let toast_width = px(420.).scale(window.scale_factor());
             // In drawing order: what stands later lies over what stands before.
             let quads = window.painted_quads();
-            let tab = quads.iter().rposition(|q| q.bounds == face);
-            // A held tab and the window have the toast's background colour: its width tells it apart.
+            let card = Bounds::new(
+                face.origin + point(px(0.).scale(window.scale_factor()), px(3.5).scale(window.scale_factor())),
+                size(face.size.width - px(4.).scale(window.scale_factor()), px(28.).scale(window.scale_factor())),
+            );
+            let tab = quads.iter().rposition(|q| q.bounds == face || q.bounds == card);
+            // Check the width as well as the fill to identify the toast.
             let toast = quads.iter().position(|q| {
                 q.background == rgb(theme::TOAST_BG).into()
                     && q.bounds.size.width == toast_width

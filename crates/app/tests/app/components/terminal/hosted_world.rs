@@ -6,7 +6,7 @@ use contract::WINDOW_VARIABLE;
 
 use super::hosted::{User, written};
 use super::*;
-use crate::frame::app_setup::window_only;
+use crate::frame::process_init::window_only;
 
 /// The variables of the process `pid`, as `NAME=value`.
 fn environ_of(pid: &str) -> Vec<String> {

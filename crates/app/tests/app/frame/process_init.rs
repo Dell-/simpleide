@@ -1,14 +1,14 @@
-//! The `AppSetup` point: the frame's process init runs each started component's setup once, in
-//! component-id order, before the first window. The counting components are local to this file; they log into a
-//! thread-local list (a contribution is a plain `fn(&mut App)`).
+//! The process init of the window tests and the windows on it, and what a launch checks and prepares. The counting
+//! components are local to this file; they log into a thread-local list (`can_run` and `start` are plain `fn`s).
 
 use std::cell::RefCell;
 
-use contract::points::{AppSetup, ItemKind};
 use ::frame::registry::Launch;
+use contract::points::ItemKind;
 use contract::{Component, Contributes, Point, Start, VERSION};
 use gpui_kit::App;
 use gpui_kit::component::IconName;
+use workbench::shortcuts::System;
 
 use super::*;
 
@@ -28,28 +28,6 @@ fn clear_log() {
     LOG.with(|log| log.borrow_mut().clear());
 }
 
-/// The entries that are setups, in the order they ran.
-fn setups() -> Vec<String> {
-    logged().into_iter().filter(|entry| entry.starts_with("setup:")).collect()
-}
-
-fn a_setup(_: &mut App) {
-    log("setup:a-comp");
-}
-fn b_setup(_: &mut App) {
-    log("setup:b-comp");
-}
-fn a_start(start: &mut Start) {
-    log("start:a-comp");
-    start.contribute::<AppSetup>(a_setup);
-}
-fn b_start(start: &mut Start) {
-    log("start:b-comp");
-    start.contribute::<AppSetup>(b_setup);
-}
-
-const SETUP: &[Contributes] = &[Contributes { point: AppSetup::ID, what: "App setup: a counted entry" }];
-
 const fn counting(id: &'static str, start: fn(&mut Start)) -> Component {
     Component {
         id,
@@ -60,40 +38,97 @@ const fn counting(id: &'static str, start: fn(&mut Start)) -> Component {
         keeps: None,
         requires: &[],
         replaces: None,
-        contributes: SETUP,
+        contributes: &[],
         start,
     }
 }
 
-const A: Component = counting("a-comp", a_start);
-const B: Component = counting("b-comp", b_start);
-/// Listed in the opposite order to the ids.
-static LIST: &[Component] = &[B, A];
+const A: Component = counting("a-comp", |_| log("start:a-comp"));
+const B: Component = counting("b-comp", |_| log("start:b-comp"));
 
-/// The process init as the app runs it, once: the theme, the probe and the setups of the started components. Returns
+/// The process init as the app runs it, once: the theme, the probe and the keys of the started components. Returns
 /// the shells' temporary HOME, which lives as long as the windows.
-pub(crate) fn init_once(cx: &mut TestAppContext, components: &'static [Component], choices: &Choices) -> tempfile::TempDir {
+pub(crate) fn init_once(
+    cx: &mut TestAppContext,
+    components: &'static [Component],
+    choices: &Choices,
+) -> tempfile::TempDir {
+    init_process(cx, |cx| {
+        ::frame::test_support::init_with_probe(cx, None, components, choices, crate::frame::test_facts(&[]));
+    })
+}
+
+/// `init_once` as `system` binds its keys.
+pub(crate) fn init_on_once(
+    cx: &mut TestAppContext,
+    components: &'static [Component],
+    system: System,
+) -> tempfile::TempDir {
+    init_on_once_with(cx, components, &Choices::all_on(), system)
+}
+
+pub(crate) fn init_on_once_with(
+    cx: &mut TestAppContext,
+    components: &'static [Component],
+    choices: &Choices,
+    system: System,
+) -> tempfile::TempDir {
+    let launch = Launch::prepare(components, choices, std::sync::Arc::new(crate::frame::test_facts(&[])))
+        .expect("the components pass");
+    init_process(cx, |cx| ::frame::test_support::init_on(cx, &launch, system))
+}
+
+pub(crate) fn prepared(components: &'static [Component]) -> Launch {
+    Launch::prepare(components, &Choices::all_on(), std::sync::Arc::new(crate::frame::test_facts(&[])))
+        .expect("the components pass")
+}
+
+fn init_process(cx: &mut TestAppContext, init: impl FnOnce(&mut App)) -> tempfile::TempDir {
     cx.executor().allow_parking();
     let home = tempfile::tempdir().unwrap();
     cx.update(|cx| {
-        ::frame::test_support::init_with_probe(cx, None, components, choices, crate::frame::test_facts(&[]));
+        init(cx);
+        super::shortcuts::handle_probe_acts(cx);
         terminal_component::test_support::use_shell(cx, "/bin/sh");
         terminal_component::test_support::use_env(cx, &crate::temp_home::temp_home_env(home.path()));
     });
     home
 }
 
+/// `init_on_once` for a process whose user's folder lies under `home`.
+pub(crate) fn init_on_once_at(
+    cx: &mut TestAppContext,
+    components: &'static [Component],
+    home: &Path,
+    system: System,
+) -> tempfile::TempDir {
+    let facts = crate::frame::test_facts(&[("HOME", home.as_os_str())]);
+    let launch =
+        Launch::prepare(components, &Choices::all_on(), std::sync::Arc::new(facts)).expect("the components pass");
+    init_process(cx, |cx| ::frame::test_support::init_on(cx, &launch, system))
+}
+
 /// One more window on the process `init_once` set up; it runs no init of its own.
 pub(crate) fn window_only(cx: &mut TestAppContext, folder_arg: Option<&Path>) -> Fixture {
+    window_with(cx, folder_arg, ProjectsSetup::none())
+}
+
+pub(crate) fn window_with(cx: &mut TestAppContext, folder_arg: Option<&Path>, projects: ProjectsSetup) -> Fixture {
     make_window(cx, folder_arg, |arg, start, setup, window, cx| {
-        AppWindow::from_prepared_launch(arg, start, setup, ProjectsSetup::none(), window, cx)
+        AppWindow::from_prepared_launch(arg, start, setup, projects, window, cx)
     })
 }
 
 fn make_window(
     cx: &mut TestAppContext,
     folder_arg: Option<&Path>,
-    make: impl FnOnce(Option<std::ffi::OsString>, StartInstance, WindowSetup, &mut gpui_kit::Window, &mut gpui_kit::Context<AppWindow>) -> AppWindow,
+    make: impl FnOnce(
+        Option<std::ffi::OsString>,
+        StartInstance,
+        WindowSetup,
+        &mut gpui_kit::Window,
+        &mut gpui_kit::Context<AppWindow>,
+    ) -> AppWindow,
 ) -> Fixture {
     let setup = no_updates().apply(cx);
     let launched = Launched::default();
@@ -101,9 +136,7 @@ fn make_window(
     let arg = folder_arg.map(|p| p.as_os_str().to_owned());
     let mut content = None;
     let window = cx.open_window(size(px(1280.), px(800.)), |window, cx| {
-        let app = cx.new(|cx| {
-            make(arg, start, setup, window, cx)
-        });
+        let app = cx.new(|cx| make(arg, start, setup, window, cx));
         content = Some(app.clone());
         Root::new(app, window, cx)
     });
@@ -114,18 +147,6 @@ fn make_window(
     fixture
 }
 
-// Break (bug): the setup runs per window, or in the order of the list
-// (`b-comp` is listed first), or twice. A bug.
-#[gpui_kit::test]
-fn app_setup_runs_once_in_id_order(cx: &mut TestAppContext) {
-    clear_log();
-    let _home = init_once(cx, LIST, &Choices::all_on());
-    assert_eq!(setups(), ["setup:a-comp", "setup:b-comp"], "once each, by id");
-    let _first = window_only(cx, None);
-    let _second = window_only(cx, None);
-    assert_eq!(setups(), ["setup:a-comp", "setup:b-comp"], "windows opened after the init call no setup");
-}
-
 const CANNOT_START: Component = Component {
     name: "Renderer",
     keeps: None,
@@ -133,12 +154,9 @@ const CANNOT_START: Component = Component {
         log("check:a-comp");
         need_helper(facts, "render-helper")
     }),
-    contributes: &[
-        Contributes { point: AppSetup::ID, what: "App setup: Renderer keys" },
-        Contributes { point: ItemKind::ID, what: "Work area: Renderer items" },
-    ],
+    contributes: &[Contributes { point: ItemKind::ID, what: "Work area: Renderer items" }],
     start: |start| {
-        a_start(start);
+        log("start:a-comp");
         (UKIND.start)(start);
     },
     ..A
@@ -150,14 +168,20 @@ const DEPENDENT: Component = Component {
     requires: &["a-comp"],
     contributes: &[],
     keeps: None,
-    can_run: Some(|_| { log("check:m-dependent"); Ok(()) }),
+    can_run: Some(|_| {
+        log("check:m-dependent");
+        Ok(())
+    }),
     start: |_| log("start:m-dependent"),
     ..A
 };
 
 const OFF: Component = Component {
     keeps: None,
-    can_run: Some(|_| { log("check:b-comp"); Ok(()) }),
+    can_run: Some(|_| {
+        log("check:b-comp");
+        Ok(())
+    }),
     ..B
 };
 
@@ -165,14 +189,13 @@ const SURVIVOR: Component = Component {
     id: "z-survivor",
     name: "Survivor",
     keeps: None,
-    can_run: Some(|_| { log("check:z-survivor"); Ok(()) }),
-    contributes: &[
-        Contributes { point: AppSetup::ID, what: "App setup: Survivor keys" },
-        Contributes { point: ItemKind::ID, what: "Work area: Survivor items" },
-    ],
+    can_run: Some(|_| {
+        log("check:z-survivor");
+        Ok(())
+    }),
+    contributes: &[Contributes { point: ItemKind::ID, what: "Work area: Survivor items" }],
     start: |start| {
         log("start:z-survivor");
-        start.contribute::<AppSetup>(|_| log("setup:z-survivor"));
         (TKIND.start)(start);
     },
     ..B
@@ -183,7 +206,8 @@ fn prepare_launch(cx: &mut TestAppContext, helpers: &Path) {
         &[SURVIVOR, DEPENDENT, OFF, CANNOT_START],
         &Choices::off(&["b-comp"]),
         Arc::new(Helpers(helpers.to_path_buf())),
-    ).expect("valid test launch");
+    )
+    .expect("valid test launch");
     cx.executor().allow_parking();
     cx.update(|cx| ::frame::test_support::init_prepared(cx, None, &launch));
     // The process setup owns the prepared launch by the time this local value goes out of scope.
@@ -204,10 +228,8 @@ fn launch_checks_run_once_and_only_resolved_components_start(cx: &mut TestAppCon
     clear_log();
     let (_root, folder) = dir();
     prepare_launch(cx, &folder);
-    let expected = [
-        "check:a-comp", "check:m-dependent", "check:z-survivor", "start:z-survivor", "setup:z-survivor",
-    ];
-    assert_eq!(logged(), expected, "checks by id, explicit off skipped, process setup only for the survivor");
+    let expected = ["check:a-comp", "check:m-dependent", "check:z-survivor", "start:z-survivor"];
+    assert_eq!(logged(), expected, "checks by id, explicit off skipped, only the survivor started");
 
     let first = prepared_window(cx, Some(&folder));
     assert_eq!(logged(), [expected.as_slice(), &["start:z-survivor"]].concat());
@@ -317,13 +339,10 @@ fn prepared_launch_facts_reach_each_windows_start(cx: &mut TestAppContext) {
     let root_b = folder.join("source-b");
     let root_a = root_a.into_os_string();
     let root_b = root_b.into_os_string();
-    for (first, second) in [
-        (Some(root_a.clone()), Some(root_b.clone())),
-        (Some(root_a), None),
-        (None, Some(root_b)),
-    ] {
+    for (first, second) in [(Some(root_a.clone()), Some(root_b.clone())), (Some(root_a), None), (None, Some(root_b))] {
         {
-            let source = Arc::new(InjectedFacts { folder: folder.to_path_buf(), first: first.clone(), second: second.clone() });
+            let source =
+                Arc::new(InjectedFacts { folder: folder.to_path_buf(), first: first.clone(), second: second.clone() });
             let launch = Launch::prepare(&[FACTS_READER], &Choices::all_on(), source.clone()).unwrap();
             drop(source);
             cx.update(|cx| ::frame::test_support::init_prepared(cx, None, &launch));

@@ -23,6 +23,10 @@ pub(super) struct Drag {
 }
 
 impl WorkArea {
+    pub(crate) fn is_divider_dragged(&self) -> bool {
+        self.drag.is_some()
+    }
+
     pub(super) fn divider(&self, n: usize, placed: &PlacedDivider, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let line = placed.line;
         let (x, y, w, h) = match placed.axis {

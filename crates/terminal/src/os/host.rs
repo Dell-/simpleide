@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 use super::{Listener, Stream};
 use crate::values::{HelperProblem, ShellPath};
 
+/// The keys a user expects in a terminal differ there.
+pub const MACOS: bool = cfg!(target_os = "macos");
+
 /// Why a folder is not one a host may listen in.
 pub(crate) enum RuntimeFault {
     Unfit(String),
@@ -27,6 +30,32 @@ pub fn shell_path() -> ShellPath {
         ShellPath::Direct
     } else {
         ShellPath::None
+    }
+}
+
+/// Closes what the host inherited beside its standard streams, or every shell would inherit it too: a program that
+/// starts the window can leave files, pipes and sockets open. What cannot be listed or closed stays: a shell with a
+/// descriptor too many is better than none. Windows gives a program only the handles meant for it.
+///
+/// # Safety
+/// Call only at the start of the program, before another thread or an owner of a descriptor exists.
+pub unsafe fn close_inherited_descriptors() {
+    #[cfg(unix)]
+    {
+        use rustix::fd::AsRawFd;
+        use rustix::fs::{Dir, Mode, OFlags, open};
+
+        // Linux and macOS both list a program's own descriptors here.
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let Ok(mut listing) = open("/dev/fd", flags, Mode::empty()).and_then(Dir::new) else { return };
+        let Ok(own) = listing.fd().map(|fd| fd.as_raw_fd()) else { return };
+        // Closed after the listing: closing changes it.
+        let names = listing.by_ref().filter_map(|entry| entry.ok()?.file_name().to_str().ok()?.parse::<i32>().ok());
+        let inherited: Vec<i32> = names.filter(|fd| *fd > 2 && *fd != own).collect();
+        for fd in inherited {
+            // SAFETY: nothing of this program owns it yet, says the caller.
+            unsafe { rustix::io::close(fd) };
+        }
     }
 }
 

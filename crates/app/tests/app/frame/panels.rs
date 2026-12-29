@@ -168,28 +168,29 @@ pub(crate) fn three_panels(cx: &mut TestAppContext) -> (tempfile::TempDir, Fixtu
     (guard, app)
 }
 
-/// What the panel's strip draws on top of its active tab: the colour in the line's own id, set where it is painted.
-fn drawn_top_line(app: &Fixture, panel: u32, cx: &mut TestAppContext) -> Vec<u32> {
+/// Which selected tab card the panel paints, including its outline colour.
+fn selected_card(app: &Fixture, panel: u32, cx: &mut TestAppContext) -> Vec<u32> {
     cx.update_window(app.window.into(), |_, window, _| {
-        [0x0078d4u32, 0x2b2b2b]
+        [theme::ACCENT, theme::WIDGET_BORDER]
             .into_iter()
-            .filter(|c| window.within(("panel", panel)).try_find(("tab-top-line", *c)).is_some())
+            .filter(|c| window.within(("panel", panel)).try_find(("tab-card", *c)).is_some())
             .collect()
     })
     .unwrap()
 }
 
 #[gpui_kit::test]
-fn the_accent_top_line_follows_the_active_panel(cx: &mut TestAppContext) {
+fn the_blue_tab_card_follows_the_active_panel(cx: &mut TestAppContext) {
     let (_guard, app) = opened(cx);
     let first = app.panels(cx)[0].id;
     let second = app.split(first, cx);
     assert_eq!(app.focused_panel(cx), Some(second));
-    assert_eq!((drawn_top_line(&app, second, cx), drawn_top_line(&app, first, cx)), (vec![0x0078d4], vec![0x2b2b2b]));
+    let colors = (vec![theme::ACCENT], vec![theme::WIDGET_BORDER]);
+    assert_eq!((selected_card(&app, second, cx), selected_card(&app, first, cx)), colors);
     app.click_in(first, "new-terminal", cx);
     assert_eq!(app.focused_panel(cx), Some(first));
-    let drawn = (drawn_top_line(&app, first, cx), drawn_top_line(&app, second, cx));
-    assert_eq!(drawn, (vec![0x0078d4], vec![0x2b2b2b]), "the lines swap with the active panel");
+    let drawn = (selected_card(&app, first, cx), selected_card(&app, second, cx));
+    assert_eq!(drawn, colors, "the accent follows the panel focus");
 }
 
 #[gpui_kit::test]

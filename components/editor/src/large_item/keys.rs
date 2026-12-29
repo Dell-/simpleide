@@ -1,4 +1,4 @@
-//! What the large view's navigation keys do; `crate::keys` binds them.
+//! What the large view's navigation keys do; `crate::shortcuts` gives their keys.
 
 use editor::large::Reach;
 use gpui_kit::component::input::{Escape, Search};

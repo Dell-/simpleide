@@ -14,7 +14,7 @@ impl Fixture {
 fn a_click_outside_the_split_menu_hides_the_tabs_outline_and_a_key_shows_it_again(cx: &mut TestAppContext) {
     let (_guard, app) = opened(cx);
     app.blur(cx);
-    for _ in 0..3 {
+    for _ in 0..5 {
         app.keys("tab", cx);
     }
     assert!(app.tab_holds_focus("sh 1", cx) && app.shows(app.numbered("focus-tab", "sh 1", cx), cx), "Tab reached the tab");
@@ -36,7 +36,7 @@ fn a_click_outside_the_split_menu_hides_the_tabs_outline_and_a_key_shows_it_agai
 fn a_click_inside_the_restart_popover_is_a_press_and_a_key_is_a_key(cx: &mut TestAppContext) {
     let (_guard, app) = opened(cx);
     app.blur(cx);
-    for _ in 0..5 {
+    for _ in 0..7 {
         app.keys("tab", cx);
     }
     app.press_enter(cx);

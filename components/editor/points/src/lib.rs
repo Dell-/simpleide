@@ -3,6 +3,7 @@
 
 mod change;
 mod highlighter;
+mod history;
 mod text_menu;
 
 use std::path::PathBuf;
@@ -13,6 +14,7 @@ use contract::{App, Point, PointId, Ports, WindowParts};
 
 pub use change::{Answer, Change, Changes, Withdraw};
 pub use highlighter::{FileTypes, Highlighter, LineHighlight, LineState, Span, class};
+pub use history::{Attribution, BlameSpan, FileHistory, Version};
 pub use text_menu::{TextMenu, TextMenuEntry, TextPlace, UseTextEntry};
 
 /// A longer selection is told without its text, so that a big one costs neither time nor memory.

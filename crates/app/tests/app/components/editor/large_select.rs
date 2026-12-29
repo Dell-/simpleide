@@ -78,7 +78,7 @@ fn ctrl_a_copies_the_file_and_the_shift_keys_move_the_far_end(cx: &mut TestAppCo
     let text = numbered_lines(2_000);
     let (_guard, app, _) = large_tab(cx, "big.log", &text, SMALL_BLOCK);
     app.view_key("ctrl-a", cx);
-    for key in ["ctrl-c", "ctrl-insert", "cmd-c"] {
+    for key in ["ctrl-c", "ctrl-insert"] {
         assert_eq!(app.copy_by(key, cx), text, "{key}");
     }
 
@@ -479,5 +479,5 @@ fn ctrl_shift_end_selects_what_the_file_held_when_it_was_pressed(cx: &mut TestAp
 
 /// The mark's colour in the view with the keys and without them.
 pub(super) fn mark_colors() -> (Hsla, Hsla) {
-    (rgb(0x264f78).into(), rgb(0x3a3d41).into())
+    (rgb(0x2e436e).into(), rgb(0x33353a).into())
 }

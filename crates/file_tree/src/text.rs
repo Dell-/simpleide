@@ -32,6 +32,11 @@ pub fn cannot_read(kind: std::io::ErrorKind) -> String {
     format!("Cannot read: {}", io_reason(kind))
 }
 
+/// The row below an expanded folder, or the line in the tree, that holds hidden entries only.
+pub fn only_hidden(count: usize) -> String {
+    format!("{count} hidden {}", if count == 1 { "entry" } else { "entries" })
+}
+
 /// The kind's text in lower case; `workbench` has the same line for the frame's own notices (AR-1: a shared home
 /// would need a workspace dependency for one line).
 fn io_reason(kind: std::io::ErrorKind) -> String {

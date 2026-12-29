@@ -79,8 +79,9 @@ enum Shape {
 fn assert_signs(app: &Fixture, name: &str, depth: usize, shape: Shape, cx: &mut TestAppContext) {
     app.frame(cx);
     let row = app.row_index(name, cx);
-    let indent = 12. * depth as f32;
-    assert_eq!(app.in_row(("name", row), row, cx).0, 41. + indent, "{name}: the name's x");
+    assert_eq!(app.bounds_of(("row", row), cx).size.height, px(24.), "{name}: row height");
+    let indent = 19. * depth as f32;
+    assert_eq!(app.in_row(("name", row), row, cx).0, 58. + indent, "{name}: the name's x");
     let folder = match shape {
         Shape::Closed => Some(("folder-closed", "folder-open")),
         Shape::Open => Some(("folder-open", "folder-closed")),
@@ -93,8 +94,8 @@ fn assert_signs(app: &Fixture, name: &str, depth: usize, shape: Shape, cx: &mut 
         return;
     };
     assert!(!app.shows((other, row), cx), "{name}: not {other}");
-    assert_eq!(app.in_row((drawn, row), row, cx), (20. + indent, 9., 16., 16.), "{name}: {drawn}");
-    assert_eq!(app.in_row(("chevron", row), row, cx), (1. + indent, 10., 14., 14.), "{name}: the chevron");
+    assert_eq!(app.in_row((drawn, row), row, cx), (38. + indent, 4., 16., 16.), "{name}: {drawn}");
+    assert_eq!(app.in_row(("chevron", row), row, cx), (20. + indent, 5., 14., 14.), "{name}: the chevron");
 }
 
 // Breaks (bug): a folder still looks like a file; the closed shape stays on an open folder; a file gets an icon; an icon
@@ -160,7 +161,7 @@ fn every_row_has_one_guide_for_each_level_above_it(cx: &mut TestAppContext) {
         app.wait_for_files(name, cx, |a, cx| a.tree_names(cx).len() == rows);
     }
     app.frame(cx);
-    let guides = |count: usize| (0..count).map(|k| (28. + 12. * k as f32, 0., 1., 34.)).collect::<Vec<Rect>>();
+    let guides = |count: usize| (0..count).map(|k| (46. + 19. * k as f32, 0., 1., 24.)).collect::<Vec<Rect>>();
     for (name, depth) in [("a", 0), ("b", 1), ("c", 2), ("d", 3), ("e.txt", 4)] {
         assert_eq!(app.guides(app.row_index(name, cx), cx), guides(depth), "{name}");
     }
@@ -203,7 +204,7 @@ fn the_bar_follows_the_editor_tab_and_leaves_selection_and_scroll_alone(cx: &mut
     app.select_tab("a.txt", cx);
     app.wait_for_bar(&["a.txt"], cx);
     let row = app.row_index("a.txt", cx);
-    assert_eq!(app.in_row(("shown-bar", row), row, cx), (0., 0., 3., 34.));
+    assert_eq!(app.in_row(("shown-bar", row), row, cx), (0., 0., 3., 24.));
 
     app.select_tab("z.txt", cx);
     app.wait_for_bar(&[], cx);

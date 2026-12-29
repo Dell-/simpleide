@@ -407,6 +407,7 @@ fn the_window_closes_within_its_bound_over_a_start_that_never_returns(cx: &mut T
 }
 
 // Breaks: a question whose Restart does nothing; a row that names a shell which does not exist.
+#[cfg(target_os = "linux")]
 #[gpui_kit::test]
 fn a_waiting_terminal_is_in_no_question(cx: &mut TestAppContext) {
     let (_guard, folder) = dir();

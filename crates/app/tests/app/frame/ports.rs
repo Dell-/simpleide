@@ -89,7 +89,7 @@ fn a_posted_notice_keeps_its_tone_and_its_actions(cx: &mut TestAppContext) {
 
 impl Fixture {
     /// Whether a fill of that colour covers the element's rectangle.
-    fn is_filled_with(&self, id: SharedString, color: u32, cx: &mut TestAppContext) -> bool {
+    pub(crate) fn is_filled_with(&self, id: SharedString, color: u32, cx: &mut TestAppContext) -> bool {
         let bounds = self.bounds_of(id, cx);
         cx.update_window(self.window.into(), |_, window, _| {
             let bounds = bounds.scale(window.scale_factor());
@@ -143,8 +143,8 @@ fn a_warning_toast_draws_its_buttons_and_a_click_runs_one_and_closes_only_its_to
     let button = |label: &str| SharedString::from(format!("toast-action-{id}-{label}"));
     assert!(app.bounds_of(button("Compare"), cx).right() < app.bounds_of(button("Overwrite"), cx).left());
 
-    assert!(app.is_filled_with(button("Overwrite"), theme::ACCENT, cx), "the primary button");
-    assert!(!app.is_filled_with(button("Compare"), theme::ACCENT, cx), "the secondary button");
+    assert!(app.is_filled_with(button("Overwrite"), theme::PRIMARY_BUTTON, cx), "the primary button");
+    assert!(!app.is_filled_with(button("Compare"), theme::PRIMARY_BUTTON, cx), "the secondary button");
 
     assert_eq!(tab_around(cx), stops, "the toast's buttons add no Tab stop");
 

@@ -158,6 +158,9 @@ impl TextView {
         }
         let shows_it = held.is_some();
         self.seen = seen;
+        if self.format != format {
+            self.blame.text_changed();
+        }
         self.format = format;
         self.writable = writable;
         self.wrap = wrap;

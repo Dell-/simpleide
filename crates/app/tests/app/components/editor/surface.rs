@@ -3,13 +3,13 @@
 use contract::{FileRequest, TextPosition};
 use gpui_kit::component::Theme;
 use gpui_kit::component::input::GutterStyle;
-use gpui_kit::{Bounds, Modifiers, Pixels, VisualTestContext, px, rgb};
+use gpui_kit::{Bounds, Modifiers, Pixels, VisualTestContext, font, px, rgb};
 
 use super::*;
 use crate::frame::placement::near;
 
 impl Fixture {
-    pub(super) fn text_view<R>(
+    pub(crate) fn text_view<R>(
         &self,
         cx: &mut TestAppContext,
         read: impl FnOnce(&TextView, &gpui_kit::App) -> R,
@@ -20,11 +20,11 @@ impl Fixture {
         })
     }
 
-    pub(super) fn cursor_at(&self, cx: &mut TestAppContext) -> Option<(u32, u32)> {
+    pub(crate) fn cursor_at(&self, cx: &mut TestAppContext) -> Option<(u32, u32)> {
         self.text_view(cx, |view, cx| view.cursor(cx))?
     }
 
-    pub(super) fn scrolled(&self, cx: &mut TestAppContext) -> f64 {
+    pub(crate) fn scrolled(&self, cx: &mut TestAppContext) -> f64 {
         self.text_view(cx, |view, cx| view.scroll_top(cx)).flatten().expect("a text")
     }
 
@@ -32,7 +32,7 @@ impl Fixture {
         self.text_view(cx, |view, cx| view.cursor_bounds(cx).zip(view.text_bounds(cx)))?
     }
 
-    pub(super) fn reveal(&self, path: &Path, at: (u32, u32), opening: Opening, cx: &mut TestAppContext) {
+    pub(crate) fn reveal(&self, path: &Path, at: (u32, u32), opening: Opening, cx: &mut TestAppContext) {
         let ports = self.ports(cx);
         let at = Some(TextPosition { line: at.0, column: at.1 });
         cx.update(|cx| {
@@ -56,11 +56,11 @@ impl Fixture {
 }
 
 /// `n` lines "line 1" ... without a last line ending.
-fn numbered_lines(n: usize) -> String {
+pub(crate) fn numbered_lines(n: usize) -> String {
     (1..=n).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n")
 }
 
-fn long_file() -> (tempfile::TempDir, PathBuf) {
+pub(crate) fn long_file() -> (tempfile::TempDir, PathBuf) {
     let (guard, folder) = dir();
     std::fs::write(folder.join("a.txt"), numbered_lines(300)).unwrap();
     std::fs::write(folder.join("b.txt"), "other\n").unwrap();
@@ -212,6 +212,12 @@ fn a_code_block_of_the_markdown_preview_keeps_its_dark_ground(cx: &mut TestAppCo
     app.click("markdown-toggle", cx);
     app.frame(cx);
     let mut ground = app.fills(|fill| fill == rgb(theme::CODE_BLOCK), cx);
+    let preview = app.bounds_of("markdown-preview", cx);
+    ground.retain(|&(x, y, w, h)| {
+        x > f32::from(preview.left()) && y > f32::from(preview.top())
+            && x + w <= f32::from(preview.right()) && y + h <= f32::from(preview.bottom())
+            && w > 100. && h > 30.
+    });
     ground.dedup();
     assert_eq!(ground.len(), 1, "{ground:?}");
 }
@@ -226,15 +232,15 @@ fn the_text_surface_has_the_editor_colours(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let theme = Theme::global(cx);
         let surface = &theme.highlight_theme.style;
-        assert_eq!(surface.editor_background, Some(rgb(0x1f1f1f).into()));
-        assert_eq!(surface.editor_active_line, Some(rgb(0x282828).into()));
-        assert_eq!(theme.colors.selection, rgb(0x264f78).into());
-        assert_eq!(theme.colors.caret, rgb(0xaeafad).into());
+        assert_eq!(surface.editor_background, Some(rgb(0x1e1f22).into()));
+        assert_eq!(surface.editor_active_line, Some(rgb(0x26282d).into()));
+        assert_eq!(theme.colors.selection, rgb(0x2e436e).into());
+        assert_eq!(theme.colors.caret, rgb(0xbcbec3).into());
     });
     let numbers = app.text_view(cx, |view, _| view.gutter_style()).unwrap();
     let expected = GutterStyle::default()
-        .with_line_number_color(rgb(0x868686).into())
-        .with_active_line_number_color(rgb(0xcccccc).into());
+        .with_line_number_color(rgb(0x8c8f96).into())
+        .with_active_line_number_color(rgb(0xbcbec3).into());
     assert_eq!(numbers, expected);
 }
 
@@ -357,25 +363,27 @@ fn an_idle_focused_editor_asks_for_no_repaint(cx: &mut TestAppContext) {
     assert_eq!(repaints.get(), 0);
 }
 
-// Breaks (bug): the kit's text size and rows (13 px, 20 px) or its 8 px above the first row.
+// Breaks (bug): the editor falls back to the kit's row spacing or the gutter shifts the text.
 #[gpui_kit::test]
-fn the_text_is_14_px_in_19_px_rows_4_px_under_the_strip(cx: &mut TestAppContext) {
+fn the_text_is_13_px_in_22_px_rows_4_px_under_the_strip(cx: &mut TestAppContext) {
     let (_guard, _, app) = searched_file(cx);
-    app.type_key("shift-right", None, cx);
-    let (first, _) = app.cursor_and_area(cx).expect("the first letter");
+    app.frame(cx);
+    let state = app.text_view(cx, |view, _| view.editor_state()).flatten().expect("an editor");
+    let first = cx.update(|cx| state.read(cx).range_to_bounds(&(0..1))).expect("the first letter");
     let panel = app.panels(cx)[0].id;
     let (left, top, ..) = app.panel_rect(panel, cx);
     let advance = cx
-        .update_window(app.window.into(), |_, window, _| {
+        .update_window(app.window.into(), |_, window, cx| {
             let text = window.text_system();
-            let font = text.resolve_font(&theme::mono_font(window));
-            text.advance(font, px(14.), 'a').unwrap().width
+            let font = text.resolve_font(&font(Theme::global(cx).mono_font_family.clone()));
+            text.advance(font, px(13.), 'a').unwrap().width
         })
         .unwrap();
-    assert_eq!(first.size.height, px(19.));
+    assert_eq!(first.size.height, px(22.));
     assert_eq!(first.top(), px(top + 35. + 4.));
-    assert!((first.left() - px(left + 61.)).abs() <= px(1.), "the text starts at {:?}", first.left() - px(left));
-    assert!((first.size.width - advance).abs() < px(0.1), "{:?} is not 14 px text ({advance:?})", first.size.width);
+    let text_start = px(left + 36.) + advance * 3.;
+    assert!((first.left() - text_start).abs() <= px(1.), "the text starts at {:?}", first.left() - px(left));
+    assert!((first.size.width - advance).abs() < px(0.1), "{:?} is not 13 px text ({advance:?})", first.size.width);
 }
 
 // Breaks (bug): with real files, a rounded split under a shown Terminal, or a panel squeezed under its minimum
@@ -390,8 +398,8 @@ fn a_real_file_opens_at_two_thirds_and_not_at_all_without_room(cx: &mut TestAppC
     app.open_file(a.to_str().unwrap(), Opening::Keep, cx);
     app.wait_for_editor_text(&numbered_lines(300), cx);
     let (editor, terminal) = app.two_rects("a.txt", cx);
-    assert!(near(editor, (280., 30., 1000., 492.67)), "{editor:?}");
-    assert!(near(terminal, (280., 523.67, 1000., 246.33)), "{terminal:?}");
+    assert!(near(editor, (280., 30., 996., 490.)), "{editor:?}");
+    assert!(near(terminal, (280., 521., 996., 245.)), "{terminal:?}");
 
     app.close_tab("a.txt", cx);
     app.resize(640., 400., cx);

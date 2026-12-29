@@ -1,9 +1,13 @@
-//! The points the File tree component hosts: the menus of a folder and of a file, and the
-//! file icon. A contribution is a plain value; a host reads it through `Ports::contributions`.
+//! The points the File tree component hosts: the menus of a folder and of a file, the
+//! file icon and the state of the rows. A contribution is a plain value; a host reads it through `Ports::contributions`.
+
+mod state;
 
 use std::path::Path;
 
 use contract::{App, Point, PointId, Ports, WindowParts};
+
+pub use state::{FolderState, RowState, RowStates, StateKind};
 
 /// A menu is at most this many levels deep; a deeper entry is dropped with a warning.
 pub const MAX_DEPTH: usize = 3;

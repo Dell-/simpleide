@@ -55,6 +55,7 @@ impl WorkArea {
         self.kinds
             .all()
             .iter()
+            .filter(|_| !self.waits)
             .map(|kind| {
                 let state = self.icon_state(kind.id, window, cx);
                 Entry {

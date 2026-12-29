@@ -20,10 +20,11 @@ pub(crate) fn scratch() -> &'static Scratch {
         for folder in [&bin, &trash] {
             std::fs::create_dir_all(folder).unwrap();
         }
-        // `gio trash [--] PATH...`: moves each path to `trash`, named by the path with `/` as `_` and the process id.
+        // `gio trash [--] PATH...`: moves each path to `trash`, named by the path with `/` as `_` and the process id. A
+        // path with a `.stuck` file beside it fails to move.
         let script = format!(
             "#!/bin/sh\n[ \"$1\" = trash ] || exit 2\nshift\n[ \"$1\" = -- ] && shift\nfor p in \"$@\"; do\n  \
-             mv -- \"$p\" '{}'/\"$(printf %s \"$p\" | tr / _).$$\" || exit 1\ndone\n",
+             [ -e \"$p.stuck\" ] && exit 1\n  mv -- \"$p\" '{}'/\"$(printf %s \"$p\" | tr / _).$$\" || exit 1\ndone\n",
             trash.display()
         );
         let gio = bin.join("gio");

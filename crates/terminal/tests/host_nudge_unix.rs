@@ -19,12 +19,13 @@ const APART: Duration = Duration::from_millis(200);
 const NO_MORE: Duration = Duration::from_secs(1);
 
 /// A full-screen program. It notes each size it is signalled in `sizes` and paints `sig<n>;` on its bottom row, at
-/// column 10 * n. `first` runs before it enters the alternate screen, `inside` after.
+/// column 10 * n + 10: right of the word it prints first, which a test may look for only after the first signal.
+/// `first` runs before it enters the alternate screen, `inside` after.
 fn full_screen(folder: &Folder, first: &str, inside: &str) -> String {
     let body = format!(
         "{first}\nn=0\n\
          trap 'n=$((n+1)); echo \"$(stty size) $(date +%s%N)\" >>sizes; \
-         printf \"\\033[99;%sHsig%s;\" $((n*10)) $n' WINCH\n\
+         printf \"\\033[99;%sHsig%s;\" $((n*10+10)) $n' WINCH\n\
          printf '\\033[?1049h'\n{inside}\nprintf 'full-screen'\n\
          sleep 1000 &\nsleeper=$!\nwhile :; do wait $sleeper; done"
     );

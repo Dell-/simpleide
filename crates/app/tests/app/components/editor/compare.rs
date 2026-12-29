@@ -423,7 +423,7 @@ fn compare_from_a_preview_tab_keeps_the_tab(cx: &mut TestAppContext) {
 
 impl Fixture {
     /// The texts of the last frame's text components and the names of its controls.
-    fn painted(&self, cx: &mut TestAppContext) -> Vec<String> {
+    pub(crate) fn painted(&self, cx: &mut TestAppContext) -> Vec<String> {
         cx.update_window(self.window.into(), |_, window, _| {
             let texts = gpui_kit::base::test_support::texts(window);
             let controls = gpui_kit::base::test_support::snapshots(window);

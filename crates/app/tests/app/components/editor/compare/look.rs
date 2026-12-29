@@ -6,10 +6,10 @@ use super::*;
 
 impl Fixture {
     /// Rests the pointer on the first letters of the element's text for longer than a tooltip waits.
-    fn rest_on(&self, id: &'static str, cx: &mut TestAppContext) {
-        let (x, y, _, height) = self.rect(id, cx);
+    pub(crate) fn rest_on(&self, id: impl Into<gpui_kit::ElementId>, cx: &mut TestAppContext) {
+        let (x, y, width, height) = self.rect(id, cx);
         let mut pointer = VisualTestContext::from_window(self.window.into(), cx);
-        pointer.simulate_mouse_move(point(px(x + 30.), px(y + height / 2.)), None, Modifiers::default());
+        pointer.simulate_mouse_move(point(px(x + (width / 2.).min(30.)), px(y + height / 2.)), None, Modifiers::default());
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
         self.frame(cx);

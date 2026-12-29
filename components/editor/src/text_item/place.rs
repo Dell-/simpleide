@@ -32,6 +32,8 @@ impl TextView {
     ) {
         let pending = self.top.take();
         self.top = editor.update(cx, |state, cx| replace_span(state, moves, text, change, pending, window, cx));
+        self.blame.text_changed();
+        self.update_changes(cx);
     }
 }
 

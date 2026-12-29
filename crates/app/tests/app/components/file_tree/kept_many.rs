@@ -75,6 +75,7 @@ fn many_folders_come_back_with_far_fewer_row_builds_than_listings(cx: &mut TestA
     let state = tempfile::tempdir().unwrap();
     let (file, text) = keep(cx, state.path(), &folder, &folders);
     let before = stamp(&file);
+    accept(state.path(), &folder);
 
     let app = window(cx, state.path(), &folder);
     app.wait_for_files("brought back", cx, |a, cx| a.tree_names(cx).len() == rows);

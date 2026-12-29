@@ -26,7 +26,7 @@ mod tab_motion;
 mod tab_strip;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -102,10 +102,13 @@ pub struct WorkArea {
     next_item: u32,
     /// Scrolls a panel's strip so its active tab is in view.
     scrolls: HashMap<PanelId, ScrollHandle>,
+    overflowing_tabs: HashSet<PanelId>,
     /// The tab under the pointer: it shows its x like the active one.
     hovered: Option<ItemId>,
     /// The open folder is gone: what would start an item does nothing.
     gone: bool,
+    /// The opening waits for the check of `.side` or its answer: nothing is offered here and nothing starts.
+    pub(crate) waits: bool,
     /// The open folder and the user's home: a tooltip names a file below them by what is below.
     folder: Option<PathBuf>,
     home: Option<PathBuf>,
@@ -168,8 +171,10 @@ impl WorkArea {
             tabs: HashMap::new(),
             next_item: 0,
             scrolls: HashMap::new(),
+            overflowing_tabs: HashSet::new(),
             hovered: None,
             gone: false,
+            waits: false,
             folder: None,
             home: None,
             empty_focus: (0..=icon_focus.len()).map(|_| cx.focus_handle()).collect(),
@@ -276,6 +281,7 @@ impl WorkArea {
         }
         if outcome.panel_removed {
             self.scrolls.remove(&panel);
+            self.overflowing_tabs.remove(&panel);
             self.plus_focus.remove(&panel);
             self.action_focus.retain(|(of, _), _| *of != panel);
         } else {
@@ -453,6 +459,7 @@ impl WorkArea {
             div()
                 .flex_1()
                 .min_h_0()
+                .bg(rgb(theme::BG_MAIN))
                 .pl(px(8.))
                 .pt(px(4.))
                 .children(self.tabs.get(&panel.active_item()).map(|tab| tab.item.view())),
@@ -468,6 +475,8 @@ impl WorkArea {
             .overflow_hidden()
             .child(self.drawn.probe(drawn::Part::Panel(panel.id())))
             .child(content)
+            // The strip already rounds the outside corners of the work area.
+            .when(rect.y + rect.h < self.field_size().h - LINE / 2., |panel| panel.child(panel_bottom_corners()))
     }
 
     /// Measures the field after layout and tells the work area when it changed; a dragged divider follows the
@@ -531,7 +540,13 @@ impl Render for WorkArea {
             .children(self.tab_drag.is_some().then(|| tab_drag::follow_pointer(cx.entity())))
             .children(self.hovered.is_some().then(tab_motion::compile_shadow))
             .children(outline.map(panel_list::outline_view))
-            .when(placement.panels.is_empty(), |field| field.child(self.empty_view(window, cx)));
+            .when(placement.panels.is_empty(), |field| {
+                field
+                    .bg(rgb(theme::BG_MAIN))
+                    .rounded_tl(px(theme::PANEL_CORNER_RADIUS))
+                    .rounded_tr(px(theme::PANEL_CORNER_RADIUS))
+                    .children((!self.waits).then(|| self.empty_view(window, cx)))
+            });
         let this = cx.entity();
         let on_click: OnClick = Rc::new(move |kind, pressed, window, cx| {
             this.update(cx, |work, cx| work.click_kind(kind, pressed, window, cx))
@@ -547,6 +562,36 @@ impl Render for WorkArea {
             .children(self.close_confirm_view(&painted, window, cx))
             .children(self.menu_view(cx))
     }
+}
+
+/// The overflow clip is rectangular. Cover the two corner cutouts after painting the panel's content.
+fn panel_bottom_corners() -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        |bounds, _, window, _| {
+            let radius = px(theme::PANEL_CORNER_RADIUS).min(bounds.size.width / 2.).min(bounds.size.height);
+            if radius <= px(0.) {
+                return;
+            }
+            let bottom = bounds.bottom();
+            for (edge, inset) in [(bounds.left(), radius), (bounds.right(), -radius)] {
+                let upper = point(edge, bottom - radius);
+                let mut corner = PathBuilder::fill();
+                corner.move_to(upper);
+                corner.line_to(point(edge, bottom));
+                corner.line_to(point(edge + inset, bottom));
+                corner.arc_to(point(radius, radius), px(0.), false, inset > px(0.), upper);
+                corner.close();
+                if let Ok(path) = corner.build() {
+                    window.paint_path(path, rgb(theme::BG_WINDOW_BAR));
+                }
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 /// A disabled control's tooltip gives the reason.

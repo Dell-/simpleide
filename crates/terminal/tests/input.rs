@@ -1,7 +1,7 @@
 //! Key and paste encoding: pure, no PTY.
 
 use terminal::{
-    Key, Modifiers, MouseAction, MouseEncoding, MouseEvent, PointerButton, encode_key, encode_mouse, encode_paste,
+    Key, Modifiers, MouseAction, MouseEncoding, MouseEvent, PointerButton, encode_key, encode_mouse, encode_paste, mac_key,
 };
 
 const NONE: Modifiers = Modifiers { shift: false, ctrl: false, alt: false };
@@ -146,4 +146,29 @@ fn the_utf8_encoding_writes_big_cells_as_characters_and_stops_at_2015() {
     assert_eq!(enc(0, 299), wide, "column 300 is U+014C");
     assert_eq!(enc(2014, 2014), "\x1b[M \u{7ff}\u{7ff}".as_bytes(), "the last cell that fits");
     assert!(enc(0, 2015).is_empty() && enc(2015, 0).is_empty());
+}
+
+// Breaks (bug): on macOS Cmd or Option with an arrow or Backspace does nothing in the shell's line, Option with a letter
+// sends ESC before the character, or a Cmd key of the app reaches the shell.
+#[test]
+fn macos_edits_the_line_with_cmd_and_option_and_types_with_option() {
+    let sent = |key: Key, mods, cmd| mac_key(key, mods, cmd).and_then(|(key, mods)| keys(key, mods));
+    for (key, mods, cmd, bytes) in [
+        (Key::Left, NONE, true, "\x01"),
+        (Key::Right, NONE, true, "\x05"),
+        (Key::Backspace, NONE, true, "\x15"),
+        (Key::Delete, NONE, true, "\x0b"),
+        (Key::Left, ALT, false, "\x1bb"),
+        (Key::Right, ALT, false, "\x1bf"),
+        (Key::Backspace, ALT, false, "\x1b\x7f"),
+        (Key::Delete, ALT, false, "\x1bd"),
+        (Key::Text("\u{2202}".into()), ALT, false, "\u{2202}"),
+        (Key::Enter, ALT, false, "\x1b\r"),
+        (Key::Left, NONE, false, "\x1b[D"),
+        (Key::Char('c'), CTRL, false, "\x03"),
+    ] {
+        assert_eq!(sent(key.clone(), mods, cmd).as_deref(), Some(bytes.as_bytes()), "{key:?} {mods:?} cmd {cmd}");
+    }
+    assert_eq!(sent(Key::Text("k".into()), NONE, true), None);
+    assert_eq!(sent(Key::Left, SHIFT, true), None);
 }

@@ -1,10 +1,12 @@
 //! The window's rules without GPUI: the open folder, what an open request does, user messages.
 
+pub mod arrived_text;
 pub mod close_text;
 pub mod command_line;
 pub mod kind_text;
 mod folder;
 mod keyvalue;
+pub mod level_file;
 mod notices;
 mod os;
 pub mod places;
@@ -14,7 +16,13 @@ pub mod project_notices;
 pub mod project_text;
 pub mod recent;
 pub mod record;
+pub mod shortcuts;
 pub mod side;
+pub mod signed;
+#[cfg(test)]
+mod signed_tests;
+#[cfg(test)]
+mod test_limits;
 pub mod window_layout;
 
 pub use command_line::CommandLine;

@@ -26,6 +26,7 @@ use crate::os::{
 };
 use registry::{Registry, Shared};
 
+pub use crate::os::close_inherited_descriptors;
 pub use crate::values::HelperProblem;
 
 /// The file name of the host's helper.

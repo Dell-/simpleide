@@ -12,10 +12,21 @@ fn count(current: Option<Current>, total: u64) -> FindStatus {
 }
 
 impl Fixture {
+    fn open_find_bar(&self, replace: bool, cx: &mut TestAppContext) {
+        let shortcut = match (cfg!(target_os = "macos"), replace) {
+            (true, true) => "cmd-shift-f",
+            (true, false) => "cmd-f",
+            (false, true) => "ctrl-h",
+            (false, false) => "ctrl-f",
+        };
+        self.type_key(shortcut, None, cx);
+    }
+
     /// The bar open in a window of this width, and the bar's width, which is the panel's.
-    fn bar_in(&self, window: f32, cx: &mut TestAppContext) -> f32 {
+    fn bar_in(&self, window: f32, replace: bool, cx: &mut TestAppContext) -> f32 {
         self.resize(window, 800., cx);
-        self.type_key("ctrl-f", None, cx);
+        self.click_text(cx);
+        self.open_find_bar(replace, cx);
         self.frame(cx);
         f32::from(self.bounds_of(SharedString::from("find-bar"), cx).size.width)
     }
@@ -27,7 +38,11 @@ impl Fixture {
     }
 
     /// The fill and the border colour of the quads drawn on the element's rectangle.
-    fn quads_on(&self, id: &'static str, cx: &mut TestAppContext) -> Vec<(gpui_kit::Background, gpui_kit::Hsla, f32)> {
+    pub(crate) fn quads_on(
+        &self,
+        id: &'static str,
+        cx: &mut TestAppContext,
+    ) -> Vec<(gpui_kit::Background, gpui_kit::Hsla, f32)> {
         let bounds = self.bounds_of(SharedString::from(id), cx);
         cx.update_window(self.window.into(), |_, window, _| {
             let scale = window.scale_factor();
@@ -44,8 +59,8 @@ impl Fixture {
 #[gpui_kit::test]
 fn no_status_moves_or_resizes_a_control_of_the_bar(cx: &mut TestAppContext) {
     let (_guard, _, app) = active_text(THREE, cx);
-    for (window, panel) in [(1288., 1000.), (648., 360.)] {
-        assert_eq!(app.bar_in(window, cx), panel, "precondition");
+    for (window, panel) in [(1292., 1000.), (652., 360.)] {
+        assert_eq!(app.bar_in(window, false, cx), panel, "precondition");
         let controls = |cx: &mut TestAppContext| CONTROLS.map(|id| app.bounds_of(SharedString::from(id), cx));
         app.put_status(count(Some(Current::Numbered(1)), 8), cx);
         let with_a_count = controls(cx);
@@ -60,9 +75,8 @@ fn no_status_moves_or_resizes_a_control_of_the_bar(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_narrow_bar_keeps_the_field_and_every_button_inside(cx: &mut TestAppContext) {
     let (_guard, _, app) = active_text(THREE, cx);
-    app.type_key("ctrl-h", None, cx);
-    for (window, panel) in [(648., 360.), (508., 220.)] {
-        assert_eq!(app.bar_in(window, cx), panel, "precondition");
+    for (window, panel) in [(652., 360.), (512., 220.)] {
+        assert_eq!(app.bar_in(window, true, cx), panel, "precondition");
         app.put_status(FindStatus::Invalid("unclosed group".into()), cx);
         let bar = app.bounds_of(SharedString::from("find-bar"), cx);
         let field = app.bounds_of(SharedString::from("find-field"), cx);
@@ -78,7 +92,7 @@ fn a_narrow_bar_keeps_the_field_and_every_button_inside(cx: &mut TestAppContext)
 #[gpui_kit::test]
 fn the_count_is_drawn_in_14_px(cx: &mut TestAppContext) {
     let (_guard, _, app) = active_text(THREE, cx);
-    app.type_key("ctrl-f", None, cx);
+    app.open_find_bar(false, cx);
     app.put_status(count(Some(Current::Numbered(1)), 8), cx);
     // The test's text system gives every letter 0.6 of the text's size: "1/8" is 25.2 px at 14 px.
     let width = f32::from(app.bounds_of(SharedString::from("find-count"), cx).size.width);
@@ -90,7 +104,7 @@ fn the_count_is_drawn_in_14_px(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_pressed_toggle_is_filled_and_bordered_and_every_toggle_is_16_px(cx: &mut TestAppContext) {
     let (_guard, _, app) = active_text(THREE, cx);
-    app.type_key("ctrl-f", None, cx);
+    app.open_find_bar(false, cx);
     app.frame(cx);
     let toggles = ["find-case", "find-word", "find-expression"];
     let at = toggles.map(|id| app.bounds_of(SharedString::from(id), cx));
@@ -100,8 +114,8 @@ fn a_pressed_toggle_is_filled_and_bordered_and_every_toggle_is_16_px(cx: &mut Te
     assert_eq!([at[1].left() - at[0].right(), at[2].left() - at[1].right()].map(f32::from), [1., 1.]);
 
     let pressed = |id: &'static str, cx: &mut TestAppContext| {
-        let filled = app.quads_on(id, cx).iter().any(|quad| quad.0 == rgba(0x2489db82).into());
-        let bordered = app.quads_on(id, cx).iter().any(|quad| quad.1 == rgb(0x2488db).into() && quad.2 == 1.);
+        let filled = app.quads_on(id, cx).iter().any(|quad| quad.0 == rgba(0x6089ef45).into());
+        let bordered = app.quads_on(id, cx).iter().any(|quad| quad.1 == rgb(0x6089ef).into() && quad.2 == 1.);
         (filled, bordered)
     };
     for id in ["find-case", "find-word", "find-expression", "find-replace-toggle"] {
@@ -116,7 +130,7 @@ fn a_pressed_toggle_is_filled_and_bordered_and_every_toggle_is_16_px(cx: &mut Te
 #[gpui_kit::test]
 fn a_step_button_is_enabled_whenever_a_match_is_known(cx: &mut TestAppContext) {
     let (_guard, _, app) = active_text(THREE, cx);
-    app.type_key("ctrl-f", None, cx);
+    app.open_find_bar(false, cx);
     let still = |current, total| FindStatus::Count { current, total, more: true, cut: false, line_end: false };
     for (status, known) in [
         (still(Some(Current::Unnumbered), 0), true),

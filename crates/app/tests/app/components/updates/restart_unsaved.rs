@@ -81,6 +81,9 @@ fn save_and_restart_restarts_only_after_the_save(cx: &mut TestAppContext) {
     app.click("update-cancel", cx);
     app.click("update-discard", cx);
     app.click("update-restart", cx);
+    app.keys("ctrl-o", cx);
+    app.frame(cx);
+    assert!(!cx.did_prompt_for_paths(), "a window key does nothing while the save runs");
     assert!(app.popover(cx).is_some() && app.alive(cx));
     assert_eq!(opened_items()[0].saves.get(), 1);
     assert!(!install.dir().join("args").exists(), "nothing is started while the save runs");

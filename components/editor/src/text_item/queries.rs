@@ -62,6 +62,11 @@ impl TextView {
         line_numbers()
     }
 
+    /// Presence and checked state of the blame entry in the most recent editor context menu.
+    pub fn blame_menu_offer(&self) -> Option<bool> {
+        self.blame.menu_offer.get()
+    }
+
     /// How far the text is scrolled down, in pixels (zero or less), for the behaviour tests.
     pub fn scroll_top(&self, cx: &App) -> Option<f64> {
         Some(self.editor.as_ref()?.read(cx).scroll_y_f64())

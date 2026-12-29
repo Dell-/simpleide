@@ -4,6 +4,7 @@
 use contract::TabMark;
 use contract::points::Running;
 use ::frame::test_support::{DrawnSlot, DrawnTab};
+use gpui_kit::{point, px, size};
 
 use super::*;
 
@@ -164,7 +165,7 @@ fn the_marks_are_drawn_in_their_places(cx: &mut TestAppContext) {
     // The edited tab, not active and not under the pointer: a dot of 8 px in the 20 x 20 close slot.
     let tab = tab_of(&app, &unsaved, cx);
     assert!(near(tab.slot_rect.w, 20.) && near(tab.slot_rect.h, 20.));
-    assert!(near(right(tab.slot_rect), right(tab.rect) - 7.), "the slot ends 7 px from the tab's outer right edge (6 padding + 1 border), as for Terminal");
+    assert!(near(right(tab.slot_rect), right(tab.rect) - 8.), "the slot ends 8 px from the tab's right edge");
     let DrawnSlot::Dot(dot) = tab.slot else { panic!("an edited tab draws the dot: {:?}", tab.slot) };
     assert!(near(dot.w, 8.) && near(dot.h, 8.));
     assert!(near(dot.x, tab.slot_rect.x + 6.) && near(dot.y, tab.slot_rect.y + 6.), "centred in the slot");
@@ -227,6 +228,71 @@ fn tab_widths_are_80_to_200_and_the_description_is_cut_before_the_label(cx: &mut
     let tab = tab_of(&app, &both_long, cx);
     assert!(tab.label.cut, "then the label");
     assert!(tab.description.as_ref().is_none_or(|d| d.cut), "and the description with it");
+}
+
+#[gpui_kit::test]
+fn overflow_keeps_tabs_readable_and_lists_the_ones_outside_the_strip(cx: &mut TestAppContext) {
+    let (_guard, app) = window_with(cx, LKIND_ALONE);
+    let first = app.add_look("lkind", look("configuration_for_the_project.rs"), cx);
+    let width = app.bounds_of(Fixture::tab_el(&first), cx).size.width;
+    assert!(!app.shows("tab-overflow", cx));
+    let mut last = first.clone();
+    for n in 2..=10 {
+        last = app.add_look("lkind", look(&format!("configuration_for_module_{n}.rs")), cx);
+    }
+    app.frame(cx);
+    assert_eq!(app.bounds_of(Fixture::tab_el(&first), cx).size.width, width);
+    let strip = app.bounds_of("tabs", cx);
+    let panel = app.panel_numbers(cx)[0];
+    assert_eq!(strip.left() - app.bounds_of(("panel", panel), cx).left(), px(6.), "the scroll clip stays inside the corner");
+    let scrollbar = app.bounds_of("tab-overflow-scrollbar", cx);
+    assert_eq!(scrollbar.left() - strip.left(), px(10.), "the scrollbar clears the rounded corner");
+    assert_eq!(tab_edge_fades(&app, cx), [true, false], "the last tab is visible");
+    // Past the ten tabs.
+    for _ in 0..30 {
+        if !app.shows("focus-tab-overflow", cx) {
+            app.keys("tab", cx);
+            app.frame(cx);
+        }
+    }
+    assert!(app.shows("focus-tab-overflow", cx), "the button shows its focus");
+    app.keys("tab", cx);
+    app.frame(cx);
+    assert!(app.shows("focus-save-lkind", cx) && !app.shows("focus-tab-overflow", cx), "one outline at a time");
+    app.click("tab-overflow", cx);
+    let entry = |item: &LookState| ("tab-overflow-item", item.number.get());
+    assert!(app.shows(entry(&first), cx));
+    assert!(!app.shows(entry(&last), cx), "the active tab is already visible");
+    app.click(entry(&first), cx);
+    app.frame(cx);
+    let strip = app.bounds_of("tabs", cx);
+    let selected = app.bounds_of(Fixture::tab_el(&first), cx);
+    assert!(selected.left() >= strip.left() && selected.right() <= strip.right());
+    assert_eq!(app.active_tab(cx).as_deref(), Some("configuration_for_the_project.rs"));
+    assert_eq!(tab_edge_fades(&app, cx), [false, true], "the first tab is visible");
+    app.resize(2800., 800., cx);
+    app.frame(cx);
+    assert!(!app.shows("tab-overflow", cx));
+    assert_eq!(tab_edge_fades(&app, cx), [false, false], "all tabs fit");
+}
+
+fn tab_edge_fades(app: &Fixture, cx: &mut TestAppContext) -> [bool; 2] {
+    let strip = app.bounds_of("tabs", cx);
+    cx.update_window(app.window.into(), |_, window, _| {
+        let scale = window.scale_factor();
+        let strip = strip.scale(scale);
+        let inset = px(3.5).scale(scale);
+        let quads = window.painted_quads();
+        [strip.left(), strip.right()].map(|edge| {
+            quads.iter().any(|quad| {
+                quad.background.as_solid().is_none()
+                    && quad.bounds.top() == strip.top() + inset
+                    && quad.bounds.bottom() == strip.bottom() - inset
+                    && (quad.bounds.left() == edge || quad.bounds.right() == edge)
+            })
+        })
+    })
+    .unwrap()
 }
 
 // Breaks (bug): the order of cutting lost for a label of about 130-158 px (flex shares the overflow by shrink x size, so a
@@ -357,7 +423,7 @@ fn each_tab_is_a_tab_stop_and_the_action_button_is_the_last_one(cx: &mut TestApp
 
 // Breaks (bug): a mark, a width or a place change that leaks into Terminal. The numbers are the drawn
 // ones at 1280 x 800 (tab 80 x 35 from the panel's left edge, the x slot 20 x 20 at 7.5 px
-// under the active tab's top and 7 under an inactive one, 26 + 1 px from the tab's right edge, Restart Terminal 28 x 28
+// under the tab's top and 28 px from the tab's right edge, Restart Terminal 28 x 28
 // at (1244, 33.5)).
 #[gpui_kit::test]
 fn terminals_tabs_and_restart_button_keep_their_places(cx: &mut TestAppContext) {
@@ -371,10 +437,12 @@ fn terminals_tabs_and_restart_button_keep_their_places(cx: &mut TestAppContext) 
     assert_eq!(strip.tabs.len(), 2);
     let rect = |x, y, w, h| ::frame::test_support::DrawnRect { x, y, w, h };
     let (first, second) = (&strip.tabs[0], &strip.tabs[1]);
-    assert_eq!(first.rect, rect(280., 30., 80., 35.));
-    assert_eq!(second.rect, rect(360., 30., 80., 35.));
-    assert_eq!(first.slot_rect, rect(333., 37., 20., 20.), "an inactive tab under the pointer");
-    assert_eq!(second.slot_rect, rect(413., 37.5, 20., 20.), "the active tab");
+    assert_eq!(first.rect, rect(286., 30., 80., 35.));
+    assert_eq!(second.rect, rect(366., 30., 80., 35.));
+    assert_eq!(first.slot_rect, rect(338., 37.5, 20., 20.), "an inactive tab under the pointer");
+    assert_eq!(second.slot_rect, rect(418., 37.5, 20., 20.), "the active tab");
+    let card = app.bounds_of(("tab-card", theme::ACCENT), cx);
+    assert_eq!(card, gpui_kit::Bounds::new(point(px(366.), px(33.5)), size(px(76.), px(28.))));
     for (tab, label) in [(first, "sh 1"), (second, "sh 2")] {
         assert_eq!(tab.label.text, label);
         assert!(tab.description.is_none() && tab.lock.is_none());
@@ -385,7 +453,7 @@ fn terminals_tabs_and_restart_button_keep_their_places(cx: &mut TestAppContext) 
     assert_eq!(strip.actions.len(), 1);
     let restart = &strip.actions[0];
     assert_eq!((restart.id, restart.icon), ("restart", gpui_kit::assets::IconName::RotateCw));
-    assert_eq!(restart.rect, rect(1244., 33.5, 28., 28.));
+    assert_eq!(restart.rect, rect(1240., 33.5, 28., 28.));
     assert!(!restart.disabled);
 }
 
@@ -409,10 +477,12 @@ fn the_lock_of_a_read_only_tab_stays_whole_however_little_room_the_tab_has(cx: &
     for item in &locked {
         whole(&app, item, cx);
     }
+    let width = app.drawn_tab(&locked[0], cx).rect.w;
     for _ in 0..20 {
-        locked.push(app.add_look("lkind", described_mark("shot.png", TabMark::ReadOnly, None), cx));
+        locked.push(app.add_look("lkind", described_mark(long, TabMark::ReadOnly, None), cx));
     }
-    assert!(near(app.drawn_tab(&locked[0], cx).rect.w, 80.), "the setup: the strip is squeezed to the minimum");
+    assert!(app.shows("tab-overflow", cx));
+    assert!(near(app.drawn_tab(&locked[0], cx).rect.w, width), "overflow keeps the original tab width");
     for item in &locked {
         whole(&app, item, cx);
     }

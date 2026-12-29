@@ -42,6 +42,26 @@ fn the_systems_close_asks_with_one_row_per_busy_terminal_and_the_window_stays(cx
     assert_eq!(app.window_focus(cx).as_deref(), Some("Cancel"));
 }
 
+// Breaks (bug): after Enter on the question with no button focused the keyboard is nowhere: the kit gives the focus
+// back late and only if nothing took it, and the window's anchor takes it at once.
+#[gpui_kit::test]
+fn enter_with_no_button_focused_cancels_and_the_terminal_keeps_the_keyboard(cx: &mut TestAppContext) {
+    let (_guard, app) = two_busy_one_idle(cx);
+    assert!(app.item_has_focus(3, cx), "precondition: a terminal has the keyboard");
+    app.system_close(cx);
+    app.wait_window_question(cx);
+    app.frame(cx);
+    // Above the backdrop's dismiss line: the Dialog stays and its container takes the focus.
+    VisualTestContext::from_window(app.window.into(), cx).simulate_click(point(px(640.), px(10.)), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(app.window_focus(cx), None, "precondition: the click left no button focused");
+
+    app.keys("enter", cx);
+    assert_eq!(app.window_lines(cx), None, "Enter cancels");
+    app.advance(Duration::from_millis(500), cx);
+    assert!(app.item_has_focus(3, cx), "the terminal has the keyboard again");
+}
+
 // Breaks: the Dialog's rectangle: not 440 wide, not centred, top not at a tenth of the height, not the
 // measured height of one row (151). A bug of the placement; the height follows the kit's Dialog.
 #[gpui_kit::test]

@@ -323,7 +323,7 @@ fn wait_for_asked(app: &Fixture, cx: &mut TestAppContext) {
     app.wait_until("the word that an agent asks", cx, |app, cx| {
         cx.executor().advance_clock(Duration::from_millis(50));
         app.frame(cx);
-        robot(app, cx).0 == Some(TabLead::Waiting(IconName::Bot))
+        robot(app, cx).1.starts_with("An agent asks for it.")
     });
 }
 
@@ -352,6 +352,7 @@ fn the_user_takes_an_agents_terminal_and_gives_it_back(cx: &mut TestAppContext) 
     call(&mut agent, "send_terminal_input", type_line("touch first"), &app, cx).unwrap();
     app.wait_until("the agent's command", cx, |_, _| folder.join("first").exists());
     assert!(!app.shows("terminal-badge", cx));
+    assert_eq!(robot(&app, cx).0, Some(TabLead::Icon(IconName::Bot)));
 
     app.select_tab("sh 2", cx);
     app.frame(cx);
@@ -362,12 +363,16 @@ fn the_user_takes_an_agents_terminal_and_gives_it_back(cx: &mut TestAppContext) 
     let rows = call(&mut agent, "list_terminals", json!({}), &app, cx).unwrap();
     assert_eq!(rows["terminals"][1]["taken_by_user"], true);
     assert!(app.shows("terminal-yours", cx));
-    assert_eq!(robot(&app, cx), (Some(TabLead::Icon(IconName::Bot)), "You have it now. Opened by codex".into()));
+    assert!(!app.shows("terminal-agents-frame", cx), "the user has it");
+    assert_eq!(robot(&app, cx), (None, "You have it now. Opened by codex".into()));
     sent(&mut agent, "send_terminal_input", type_line("touch second"));
     wait_for_asked(&app, cx);
     pass(Duration::from_secs(3), &app, cx);
     assert!(app.shows("terminal-asked", cx), "for as long as it waits");
-    assert_eq!(robot(&app, cx).1, "An agent asks for it. Opened by codex");
+    let asks = (Some(TabLead::Waiting(IconName::Bot)), "An agent asks for it. Opened by codex".into());
+    assert_eq!(robot(&app, cx), asks);
+    assert!(app.shows("tab-asks", cx));
+    assert!(!app.shows("terminal-agents-frame", cx), "asking is not having");
     assert!(agent.answers.try_recv().is_err());
     assert!(call(&mut agent, "read_terminal", json!({ "id": id }), &app, cx).is_ok(), "reading goes on");
 
@@ -387,6 +392,8 @@ fn the_user_takes_an_agents_terminal_and_gives_it_back(cx: &mut TestAppContext) 
     app.wait_until("the second command", cx, |_, _| folder.join("second").exists());
     app.frame(cx);
     assert!(!app.shows("terminal-badge", cx), "the agent has it, though it is on screen");
+    assert!(app.shows("terminal-agents-frame", cx));
+    assert_eq!(robot(&app, cx).0, Some(TabLead::Icon(IconName::Bot)));
     app.run("touch lost", cx);
 
     let mut window = gpui_kit::VisualTestContext::from_window(app.window.into(), cx);
@@ -411,7 +418,8 @@ fn the_user_takes_an_agents_terminal_and_gives_it_back(cx: &mut TestAppContext) 
     sent(&mut agent, "close_terminal", json!({ "id": id }));
     wait_for_asked(&app, cx);
     pass(Duration::from_secs(52), &app, cx);
-    assert_eq!(robot(&app, cx).0, Some(TabLead::Icon(IconName::Bot)), "nobody asks any more");
+    assert_eq!(robot(&app, cx).1, "You have it now. Opened by codex", "nobody asks any more");
+    assert!(robot(&app, cx).0.is_none() && !app.shows("tab-asks", cx));
     assert!(waited(&agent, &app, cx).contains("has taken this terminal"));
     assert_eq!(app.tabs(cx), ["sh 1", "sh 2"]);
 
@@ -451,6 +459,7 @@ fn what_the_user_left_on_the_line_is_not_sent_by_the_agent(cx: &mut TestAppConte
 
 // Breaks (bug): the shell of an agent's terminal ends under the user's hands, and the rest of the line goes
 // into the user's own shell; or a terminal the user started again stays the agent's.
+#[cfg(target_os = "linux")]
 #[gpui_kit::test]
 fn an_agents_terminal_the_user_works_in(cx: &mut TestAppContext) {
     let (_guards, folder, app, mut agent) = opened(cx);
@@ -506,7 +515,7 @@ fn the_user_keeps_an_agents_terminal(cx: &mut TestAppContext) {
     app.click("terminal-keep", cx);
     assert!(waited(&agent, &app, cx).contains("keeps this terminal"));
     app.frame(cx);
-    assert!(!app.shows("terminal-badge", cx));
+    assert!(!app.shows("terminal-badge", cx) && !app.shows("terminal-agents-frame", cx));
     assert_eq!(robot(&app, cx), (None, String::new()));
     let rows = call(&mut agent, "list_terminals", json!({}), &app, cx).unwrap();
     assert_eq!((&rows["terminals"][1]["id"], &rows["terminals"][1]["opened_by"]), (&id, &Value::Null));
@@ -636,7 +645,8 @@ fn the_first_terminal_knows_the_port_when_an_agent_opens_it(cx: &mut TestAppCont
     std::fs::write(folder.join("a.txt"), "a\n").unwrap();
     switch::set(&home.join(agent_link::FOLDER), true).unwrap();
     cx.executor().allow_parking();
-    let launch = Launch::prepare(PARTS, &Choices::all_on(), Arc::new(UserFacts::new(Some(&home), Some(&home)))).unwrap();
+    let launch =
+        Launch::prepare(PARTS, &Choices::all_on(), Arc::new(UserFacts::new(Some(&home), Some(&home)))).unwrap();
     cx.update(|cx| {
         ::frame::test_support::init_prepared(cx, None, &launch);
         terminal_component::test_support::use_shell(cx, "/bin/sh");

@@ -33,7 +33,7 @@ pub const COMPONENT: Component = Component {
     id: "agent-tools",
     name: "Agent tools",
     icon: IconName::FolderOpen,
-    written_for: 6,
+    written_for: 8,
     can_run: None,
     keeps: None,
     requires: &[],

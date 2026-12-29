@@ -5,7 +5,7 @@ use std::path::Path;
 use contract::{Ports, WindowParts, WindowRestart};
 
 use crate::notices_view::{icon_of, marks_of};
-use super::{AppWindow, OPEN_PROJECT};
+use super::{AppWindow, OPEN_PROJECT, SETTINGS};
 use super::close_guard::Leave;
 use crate::recent::Origin;
 use crate::work_area::{DrawnStrip, ListRow, PanelSummary};
@@ -388,6 +388,14 @@ impl AppWindow {
     /// The popup box's rectangle in window coordinates, border included; empty while it is closed.
     pub fn project_popup_bounds(&self, window: &Window, cx: &App) -> Bounds<Pixels> {
         self.popup_rectangle(window, cx)
+    }
+
+    pub fn settings_gear(&self, window: &Window, cx: &App) -> OpenProjectButton {
+        OpenProjectButton {
+            tooltip: SETTINGS.into(),
+            pressed: crate::settings::is_open(window, cx),
+            focused: self.open_focus.settings.is_focused(window),
+        }
     }
 
     /// The Open Project button.

@@ -1,11 +1,14 @@
 //! The conformance module against planted faults and the real components, the sample, the subset test and
-//! the product list. The planted components are made here; the real ones are the test build's seven.
+//! the product list. The planted components are made here; the real ones are the test build's eight.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use component_set::Choices;
-use contract::points::{ItemKind, NoFolderPhrase, SideView};
-use contract::{Component, Contributes, Point, Start, VERSION};
+use contract::points::{ItemKind, NoFolderPhrase, SettingsPages, Shortcuts, SideView};
+use contract::settings::{Levels, SettingsPageKind};
+use contract::shortcuts::{self, Act, Keys, PerSystem, Row, ShortcutSet, WindowAct};
+use contract::{Component, Contributes, Lucide, Point, Start, VERSION};
 use editor_points::Highlighter;
 use file_tree_points::{FileIcon, FolderMenu};
 use gpui_kit::TestAppContext;
@@ -45,6 +48,27 @@ fn gives_phrase(start: &mut Start) {
 }
 
 const PHRASE: &[Contributes] = &[Contributes { point: NoFolderPhrase::ID, what: "No-folder screen: a phrase" }];
+
+const fn keyed(id: &'static str, key: &'static [&'static str]) -> Row {
+    Row {
+        id,
+        section: shortcuts::WINDOW_KEYS,
+        place: shortcuts::WINDOW,
+        name: "Zeta",
+        note: PerSystem::same(""),
+        keys: Keys::Changeable { defaults: PerSystem::same(key), acts: &[Act::Window(WindowAct::FocusSideView)] },
+    }
+}
+
+fn gives_a_bare_letter(start: &mut Start) {
+    start.contribute::<Shortcuts>(ShortcutSet { rows: const { &[keyed("zeta", &["a"])] }, ..ShortcutSet::NONE });
+}
+
+fn gives_a_chord(start: &mut Start) {
+    start.contribute::<Shortcuts>(ShortcutSet { rows: const { &[keyed("zeta", &["ctrl-alt-j"])] }, ..ShortcutSet::NONE });
+}
+
+const KEYS: &[Contributes] = &[Contributes { point: Shortcuts::ID, what: "Settings: a row" }];
 
 /// The component the faults are planted in: `name` is unique in every list below, `id` is "zeta".
 const ZETA: Component = plant("zeta", "Zeta Part", &[], None, VERSION, &[], gives_nothing);
@@ -97,6 +121,9 @@ fn every_planted_fault_fails_and_names_the_component_and_its_repair_passes() {
     const DECLARED: Component = plant("zeta", "Zeta Part", &[], None, VERSION, PHRASE, gives_phrase);
     const NOT_GIVEN: Component = plant("zeta", "Zeta Part", &[], None, VERSION, PHRASE, gives_nothing);
 
+    const BARE_LETTER: Component = plant("zeta", "Zeta Part", &[], None, VERSION, KEYS, gives_a_bare_letter);
+    const CHORD: Component = plant("zeta", "Zeta Part", &[], None, VERSION, KEYS, gives_a_chord);
+
     type Planted = (&'static str, Component, &'static [Component], Component, &'static [Component]);
     let faults: &[Planted] = &[
         ("duplicate id", ZETA, &[ETA, ZETA, TWIN], ZETA, &[ETA, ZETA]),
@@ -112,6 +139,7 @@ fn every_planted_fault_fails_and_names_the_component_and_its_repair_passes() {
         ("replaces itself", REPLACES_ITSELF, &[ETA, REPLACES_ITSELF], REPLACES_ETA, &[ETA, REPLACES_ETA]),
         ("undeclared contribution", UNDECLARED, &[ETA, UNDECLARED], DECLARED, &[ETA, DECLARED]),
         ("declared contribution not given", NOT_GIVEN, &[ETA, NOT_GIVEN], DECLARED, &[ETA, DECLARED]),
+        ("a shortcut that stops typing", BARE_LETTER, &[ETA, BARE_LETTER], CHORD, &[ETA, CHORD]),
     ];
     for (what, bad, bad_list, fixed, fixed_list) in faults {
         assert_fault_found(what, bad, bad_list, fixed, fixed_list);
@@ -120,7 +148,7 @@ fn every_planted_fault_fails_and_names_the_component_and_its_repair_passes() {
     assert!(message.contains("Zeta Twin"), "{message:?}");
 }
 
-/// The test build's seven components: the product's six and the sample.
+/// The test build's eight components: the product's seven and the sample.
 const BUILD: &[Component] = &[
     editor_component::COMPONENT,
     file_tree_component::COMPONENT,
@@ -129,36 +157,54 @@ const BUILD: &[Component] = &[
     sample_component::COMPONENT,
     claude_ide_component::COMPONENT,
     agent_tools_component::COMPONENT,
+    git_component::COMPONENT,
 ];
 
 // Breaks: a real component fails its own rules: a malformed id, `written_for` behind the contract, a contribution
 // declared and not given (or given and not declared), or a check so strict (digits, hyphens, several declared points)
 // that it refuses what the product ships. A bug in the component, or in the check. Names the failing component.
 #[test]
-fn all_seven_components_of_the_test_build_pass_the_module() {
+fn all_eight_components_of_the_test_build_pass_the_module() {
     let failures: Vec<String> =
         BUILD.iter().filter_map(|component| check(component, BUILD).err().map(|message| format!("{}: {message}", component.id))).collect();
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
 // Breaks: the sample gives nothing, or an item kind under another id, or declares it without giving it. A bug: the
-// sample is the author's model of one item kind, one folder menu part, one highlighter and one file icon.
+// sample is the author's model of one item kind, one folder menu part, one highlighter, one file icon, one
+// shortcut set and one Settings page.
 #[test]
-fn the_sample_declares_and_gives_one_item_kind_one_folder_menu_part_one_highlighter_and_one_file_icon() {
+fn the_sample_declares_and_gives_one_contribution_to_each_of_its_six_points() {
     let declared: Vec<_> = sample_component::COMPONENT.contributes.iter().map(|c| c.point).collect();
-    assert_eq!(declared, [ItemKind::ID, FolderMenu::ID, Highlighter::ID, FileIcon::ID]);
+    assert_eq!(declared, [ItemKind::ID, FolderMenu::ID, Highlighter::ID, FileIcon::ID, Shortcuts::ID, SettingsPages::ID]);
     let registry = ::frame::registry::Registry::start(&[sample_component::COMPONENT], &Choices::all_on()).expect("the sample starts alone");
     let kinds: Vec<&str> = registry.of::<ItemKind>().iter().map(|kind| kind.id).collect();
     assert_eq!(kinds, ["sample"]);
     assert_eq!(registry.of::<FolderMenu>().len(), 1);
     assert_eq!(registry.of::<Highlighter>().len(), 1);
     assert_eq!(registry.of::<FileIcon>().len(), 1);
+    assert_eq!(registry.of::<Shortcuts>().len(), 1);
+    let pages: Vec<_> = registry.of::<SettingsPages>().iter().map(|page| (page.id, page.title)).collect();
+    assert_eq!(pages, [("sample", "Sample")]);
 }
 
-// The seven, counted: the same descriptors with a `start` that counts its calls and then runs the real one. The
+// Break (bug): two parts give one id or one key, or a row names a section or a place nobody gives, so a row is silently
+// missing from Settings and does nothing.
+#[test]
+fn the_shortcuts_of_the_whole_build_have_no_fault_and_leave_no_row_out() {
+    let registry = ::frame::registry::Registry::start(BUILD, &Choices::all_on()).expect("the build starts");
+    assert_eq!(::frame::test_support::shortcut_faults(registry.of::<Shortcuts>()), Vec::<String>::new());
+    let launch = ::frame::registry::Launch::prepare(BUILD, &Choices::all_on(), Arc::new(::frame::registry::ExecutableLaunchFacts::new(None)))
+        .expect("the build passes its check");
+    assert_eq!(::frame::test_support::shortcuts_left_out(&launch), Vec::<&str>::new());
+    let sample = ::frame::test_support::shortcut_sections(&launch).into_iter().find(|(id, _)| *id == "sample");
+    assert_eq!(sample, Some(("sample", vec!["new-sample"])));
+}
+
+// The eight, counted: the same descriptors with a `start` that counts its calls and then runs the real one. The
 // order is `IDS`.
-const IDS: [&str; 7] = ["editor", "file-tree", "terminal", "updates", "sample", "claude-ide", "agent-tools"];
-static STARTS: [AtomicUsize; 7] = [const { AtomicUsize::new(0) }; 7];
+const IDS: [&str; 8] = ["editor", "file-tree", "terminal", "updates", "sample", "claude-ide", "agent-tools", "git"];
+static STARTS: [AtomicUsize; 8] = [const { AtomicUsize::new(0) }; 8];
 
 fn counted_editor(start: &mut Start) {
     STARTS[0].fetch_add(1, Ordering::SeqCst);
@@ -188,6 +234,10 @@ fn counted_agent_tools(start: &mut Start) {
     STARTS[6].fetch_add(1, Ordering::SeqCst);
     (agent_tools_component::COMPONENT.start)(start);
 }
+fn counted_git(start: &mut Start) {
+    STARTS[7].fetch_add(1, Ordering::SeqCst);
+    (git_component::COMPONENT.start)(start);
+}
 
 const COUNTED: &[Component] = &[
     Component { start: counted_editor, ..editor_component::COMPONENT },
@@ -197,9 +247,10 @@ const COUNTED: &[Component] = &[
     Component { start: counted_sample, ..sample_component::COMPONENT },
     Component { start: counted_claude_ide, ..claude_ide_component::COMPONENT },
     Component { start: counted_agent_tools, ..agent_tools_component::COMPONENT },
+    Component { start: counted_git, ..git_component::COMPONENT },
 ];
 
-// Breaks: a part assumes another is on. In one of the 128 sets the window has no first frame (a panic, no
+// Breaks: a part assumes another is on. In one of the 256 sets the window has no first frame (a panic, no
 // folder), posts a notice, calls `start` of a part the choices turned off (or twice for one that is on), draws an
 // icon, a side bar or a terminal tab of an off part, or offers "New Terminal" with Terminal off. A bug. The sets with
 // one part on are "the component alone", the sets with one off are "the component absent". The window is
@@ -207,11 +258,11 @@ const COUNTED: &[Component] = &[
 // window without the tree that cannot open another project, two Open Project… buttons, the field pushed right by a side
 // bar that is not there, or "Nothing is open." and a hint to icons where no part can open anything.
 #[gpui_kit::test]
-fn every_subset_of_the_seven_starts_in_the_test_frame(cx: &mut TestAppContext) {
+fn every_subset_of_the_eight_starts_in_the_test_frame(cx: &mut TestAppContext) {
     let (_guard, folder) = dir();
-    for set in 0..128u32 {
+    for set in 0..256u32 {
         let on = |part: usize| set & (1 << part) != 0;
-        let off: Vec<&str> = (0..7).filter(|&part| !on(part)).map(|part| IDS[part]).collect();
+        let off: Vec<&str> = (0..8).filter(|&part| !on(part)).map(|part| IDS[part]).collect();
         let which = format!("set {set}: off {off:?}");
         for counter in &STARTS {
             counter.store(0, Ordering::SeqCst);
@@ -224,7 +275,7 @@ fn every_subset_of_the_seven_starts_in_the_test_frame(cx: &mut TestAppContext) {
         // No notice: nothing failed to start, nothing is missing.
         assert!(app.notices(cx).is_empty(), "{which}: a notice was posted: {:?}", app.notices(cx));
         // `start` once in the init and once in the window for a part that is on, never for one that is off.
-        for part in 0..7 {
+        for part in 0..8 {
             let calls = STARTS[part].load(Ordering::SeqCst);
             // The process init builds the registry a window builds (one call), and the window builds its own (one call).
             assert_eq!(calls, 2 * usize::from(on(part)), "{which}: `start` of {} was called {calls} times", IDS[part]);
@@ -246,11 +297,13 @@ fn every_subset_of_the_seven_starts_in_the_test_frame(cx: &mut TestAppContext) {
         let declares = |point: contract::PointId| (0..COUNTED.len()).any(|part| on(part) && COUNTED[part].contributes.iter().any(|c| c.point == point));
         let buttons = app.all_edges("open-project", cx);
         assert_eq!(buttons.len(), 1, "{which}: Open Project… buttons: {buttons:?}");
-        assert_edges(&format!("{which}: the title bar's button"), buttons[0], (12., 3.5, 40., 25.5));
+        // The gear stands before it.
+        let left = if cfg!(target_os = "macos") { 112. } else { 44. };
+        assert_edges(&format!("{which}: the title bar's button"), buttons[0], (left, 3.5, left + 28., 25.5));
         if !declares(SideView::ID) {
             assert_edges(&format!("{which}: the field"), app.edges_of("field", cx), (0., 30., 1280., 770.));
             if let Some(tab) = app.tabs(cx).first() {
-                assert_eq!(app.edges_of(app.numbered("tab", tab, cx), cx).0, 0., "{which}: the first tab's left edge");
+                assert_eq!(app.edges_of(app.numbered("tab", tab, cx), cx).0, 6., "{which}: the first tab's left edge");
             }
         }
         let lines = app.empty_lines(cx);
@@ -260,6 +313,9 @@ fn every_subset_of_the_seven_starts_in_the_test_frame(cx: &mut TestAppContext) {
         } else {
             assert_eq!(lines, [nothing], "{which}");
         }
+        // The files and shells of 256 windows are more than one process may have open.
+        cx.update_window(app.window.into(), |_, window, _| window.remove_window()).unwrap();
+        cx.run_until_parked();
     }
 }
 
@@ -275,9 +331,9 @@ fn every_component_of_the_product_list_is_in_the_conformance_build() {
 
 // Breaks: a component's feature leaves `default`, so the released program silently comes without it. A bug.
 #[test]
-fn the_default_build_has_the_six_components() {
+fn the_default_build_has_the_seven_components() {
     let ids: Vec<&str> = simple_ide::COMPONENTS.iter().map(|component| component.id).collect();
-    assert_eq!(ids, ["agent-tools", "claude-ide", "editor", "file-tree", "terminal", "updates"]);
+    assert_eq!(ids, ["agent-tools", "claude-ide", "editor", "file-tree", "git", "terminal", "updates"]);
 }
 
 // Break (bug): conformance ignores the prerequisite, calls start before checking, or checks again before returning.
@@ -334,4 +390,24 @@ fn a_sample_item_keeps_its_ordinary_text_tab(cx: &mut TestAppContext) {
         assert_eq!(look.icon_only, None);
         assert_eq!(look.lead, None);
     });
+}
+
+fn gives_a_page_of_the_frame(start: &mut Start) {
+    start.contribute::<SettingsPages>(SettingsPageKind {
+        id: "shortcuts",
+        title: "Zeta",
+        icon: Lucide::File,
+        order: 900,
+        levels: Levels::Global,
+        make: |_, _, _| unreachable!("no window is made"),
+    });
+}
+
+// Break (bug): a component's page takes the id of the frame's own, and what the frame tells that page is lost.
+#[test]
+fn a_settings_page_with_the_id_of_the_frames_own_is_refused() {
+    const PAGE: &[Contributes] = &[Contributes { point: SettingsPages::ID, what: "Settings: the Zeta page" }];
+    let build = [plant("zeta", "Zeta", &[], None, VERSION, PAGE, gives_a_page_of_the_frame)];
+    let told = check(&build[0], &build).expect_err("the id is taken");
+    assert!(told.contains("Settings page is not unique"), "{told}");
 }

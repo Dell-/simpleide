@@ -6,6 +6,7 @@ use gpui_kit::*;
 use layout::{ItemId, KindId, Panel, PanelId, Target};
 
 use super::WorkArea;
+use crate::shortcuts::Shortcuts;
 
 fn item_of(key: ItemKey) -> ItemId {
     ItemId(u32::try_from(key.0).unwrap_or(u32::MAX))
@@ -229,7 +230,8 @@ impl WorkArea {
         window.focus(&to, cx);
         // Its tab or its view may have gone meanwhile, which only the finished frame tells.
         cx.defer_in(window, move |this, window, cx| {
-            if to.is_focused(window) && !to.is_rendered(window) {
+            let held = Shortcuts::real_focus(window.focused(cx), cx);
+            if !to.is_rendered(window) && held.is_none_or(|held| held == to) {
                 this.refocus = true;
                 cx.notify();
             }

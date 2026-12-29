@@ -2,6 +2,7 @@
 
 use super::fixtures_tests::*;
 use super::*;
+use crate::test_limits::in_bounds;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -167,4 +168,33 @@ fn a_put_back_line_skips_unknown_pairs_that_open_the_document() {
     let new = doc(&[("x0", "0"), ("panel", "a"), ("panel", "b")]);
     write(project.path(), CONCERN, &new, Some(&baseline)).unwrap();
     assert_eq!(disk(project.path()), file_bytes(&["x0 = 0", "panel = a", "y = 9", "panel = b"]));
+}
+
+// Break: the merge looks for each line of the file among all the others (bug: a 1 MiB file of unknown lines blocks
+// the saving of keys for minutes).
+#[test]
+fn a_file_full_of_unknown_lines_is_merged_in_time() {
+    if !in_bounds(module_path!(), "a_file_full_of_unknown_lines_is_merged_in_time") {
+        return;
+    }
+    let lines: Pairs = (0..100_000).map(|at| (format!("x{at}"), Vec::new())).collect();
+    // The other way round: a search from the start meets each line last.
+    let reversed: Pairs = lines.iter().rev().cloned().collect();
+    let baseline = Baseline(render("# h", &reversed));
+    let merged = merge(&Document::new("# h", &[], Vec::new()), lines.clone(), Some(&baseline));
+    assert_eq!(merged, []);
+}
+
+// Break: each line of the file is compared with each owned name (bug: a file of refused names makes a write
+// quadratic).
+#[test]
+fn a_file_of_as_many_owned_names_is_merged_in_time() {
+    if !in_bounds(module_path!(), "a_file_of_as_many_owned_names_is_merged_in_time") {
+        return;
+    }
+    let names: Vec<String> = (0..100_000).map(|at| format!("x{at}")).collect();
+    let owned: Vec<&str> = names.iter().map(String::as_str).collect();
+    let current: Pairs = (0..100_000).map(|at| (format!("y{at}"), Vec::new())).collect();
+    let merged = merge(&Document::new("# h", &owned, Vec::new()), current.clone(), None);
+    assert_eq!(merged, current);
 }

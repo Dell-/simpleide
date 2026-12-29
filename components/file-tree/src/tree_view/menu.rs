@@ -4,15 +4,17 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use file_tree::Row;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::*;
 use theme::menu::{Menu, MenuEvent, MenuRow, Opening as MenuOpening, Outside};
 
 /// The row with a level of the installed agents; there only when there is one.
 const AGENTS: &str = "Open with Agent";
+/// One of the two is there: Always Show on entries that are hidden and shown by the eye.
+const HIDE: &str = "Hide";
+const ALWAYS_SHOW: &str = "Always Show";
 /// The tree's own rows, above the contributions', in groups: make, open, copy, paths, change.
-const OWN: [&str; 11] = [
+const OWN: [&str; 13] = [
     "New File...",
     "New Folder...",
     "Open in Terminal",
@@ -22,10 +24,12 @@ const OWN: [&str; 11] = [
     "Copy Name",
     "Copy Path",
     "Copy Relative Path",
+    HIDE,
+    ALWAYS_SHOW,
     "Rename...",
     "Delete",
 ];
-const GROUP_STARTS: [&str; 4] = ["Open in Terminal", "Copy", "Copy Name", "Rename..."];
+const GROUP_STARTS: [&str; 6] = ["Open in Terminal", "Copy", "Copy Name", HIDE, ALWAYS_SHOW, "Rename..."];
 
 /// Of the rows that are the app's own; those every program has (Copy, Rename) go without.
 fn icon(row: &str) -> Option<Lucide> {
@@ -34,26 +38,33 @@ fn icon(row: &str) -> Option<Lucide> {
         "New Folder..." => Some(Lucide::FolderPlus),
         "Open in Terminal" => Some(Lucide::Terminal),
         AGENTS => Some(Lucide::Bot),
+        HIDE => Some(Lucide::EyeOff),
+        ALWAYS_SHOW => Some(Lucide::Eye),
         _ => None,
     }
 }
 
-fn own(agents: &[Agent]) -> impl Iterator<Item = &'static str> {
-    OWN.into_iter().filter(move |text| *text != AGENTS || !agents.is_empty())
+fn own(agents: &[Agent], hide: HideAct) -> impl Iterator<Item = &'static str> {
+    let left_out = if hide.shows { HIDE } else { ALWAYS_SHOW };
+    OWN.into_iter().filter(move |text| (*text != AGENTS || !agents.is_empty()) && *text != left_out)
 }
 
-fn own_rows(root: bool, agents: &[Agent]) -> Vec<MenuRow> {
-    own(agents)
+fn own_rows(root: bool, agents: &[Agent], hide: HideAct) -> Vec<MenuRow> {
+    own(agents, hide)
         .map(|text| {
             let row = MenuRow { icon: icon(text), ..MenuRow::new(text) };
             let row = if text == AGENTS { row.with_children(agents.iter().map(|agent| MenuRow::new(agent.name)).collect()) } else { row };
             let row = if GROUP_STARTS.contains(&text) { row.starting_group() } else { row };
+            if let (HIDE | ALWAYS_SHOW, Some(reason)) = (text, hide.off) {
+                return row.disabled(reason);
+            }
             if matches!(text, "Copy" | "Rename..." | "Delete") && root { row.disabled("Not for the open folder itself.") } else { row }
         })
         .collect()
 }
 
 use super::TreeView;
+use super::hidden::HideAct;
 use super::row::{ROW_HEIGHT, name_x};
 use crate::agents::{self, Agent};
 use crate::folder_menu;
@@ -64,6 +75,8 @@ pub(super) struct OpenMenu {
     pub(super) path: PathBuf,
     pub(super) folder: bool,
     agents: Rc<[Agent]>,
+    /// As it was when the menu opened: its row keeps its word while the menu is open.
+    hide: HideAct,
     #[cfg(feature = "test-support")]
     pub(super) row: String,
     #[cfg(feature = "test-support")]
@@ -72,11 +85,6 @@ pub(super) struct OpenMenu {
 }
 
 impl TreeView {
-    /// The row at `index` when it is a folder or a link to a folder that was read; a message row is not.
-    pub(super) fn folder_row(&self, index: usize) -> Option<&Row> {
-        self.rows.get(index).filter(|row| row.kind.is_folder() && row.message.is_none())
-    }
-
     pub(super) fn look_for_agents(&self, cx: &mut Context<Self>) {
         let launch = self.ports.launch.clone();
         let found = cx.background_spawn(async move { agents::installed(|name| launch.var(name)) });
@@ -121,12 +129,13 @@ impl TreeView {
         let this = cx.weak_entity();
         // The rows stay in their places while the menu is open: a program installed now is in the next one.
         let agents = self.agents.clone();
+        let hide = self.hide_act(&path, cx);
         let shown = agents.clone();
         self.look_for_agents(cx);
         let menu = cx.new(|cx| {
             Menu::new(
                 move |cx| {
-                    let mut rows = own_rows(is_root, &shown);
+                    let mut rows = own_rows(is_root, &shown, hide);
                     let given = folder_menu::of(is_folder, &ports_of);
                     let mut more = folder_menu::rows(&folder_menu::entries(given, &rows_of, &parts_of, &ports_of, cx));
                     if let Some(first) = more.first_mut() {
@@ -162,6 +171,7 @@ impl TreeView {
             path,
             folder: is_folder,
             agents,
+            hide,
             #[cfg(feature = "test-support")]
             row: name,
             #[cfg(feature = "test-support")]
@@ -186,16 +196,14 @@ impl TreeView {
             window.focus(&restore, cx);
         }
         cx.notify();
-        if let Some(own) = path.first().and_then(|first| own(&open.agents).nth(*first)) {
+        self.hidden.update(cx, |hidden, cx| hidden.dismiss(cx));
+        if let Some(own) = path.first().and_then(|first| own(&open.agents, open.hide).nth(*first)) {
             let name = folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             let root = open.path.as_os_str().is_empty();
-            let dir = if open.folder { folder.clone() } else { folder.parent().unwrap_or(&self.root).to_path_buf() };
+            let dir = self.folder_of(&open.path, open.folder);
             match own {
                 "Copy Name" => super::create::copy(name, cx),
-                "Copy" => {
-                    let all = self.covered(&open.path).iter().map(|p| p.display().to_string()).collect::<Vec<_>>();
-                    super::create::copy(all.join("\n"), cx);
-                }
+                "Copy" => self.copy_rows(&open.path, cx),
                 "Copy Path" => super::create::copy(folder.display().to_string(), cx),
                 "Copy Relative Path" => super::create::copy(open.path.display().to_string(), cx),
                 "Paste" => self.paste(dir, window, cx),
@@ -205,14 +213,10 @@ impl TreeView {
                         contract::renames::open_terminal_in(dir, Some(agent.command.clone()), cx);
                     }
                 }
+                HIDE | ALWAYS_SHOW => self.hide_or_show(&open.path, cx),
                 "Rename..." | "Delete" if root => {}
-                "Rename..." => self.start_rename(folder.clone(), window, cx),
-                "Delete" => {
-                    for path in self.covered(&open.path) {
-                        super::create::trash(path, self.ports.clone(), cx);
-                    }
-                    self.marked.clear();
-                }
+                "Rename..." => self.rename_row(&open.path, window, cx),
+                "Delete" => self.delete_rows(&open.path, cx),
                 "New File..." => self.start_create(dir, false, window, cx),
                 "New Folder..." => self.start_create(dir, true, window, cx),
                 _ => {}
@@ -220,7 +224,7 @@ impl TreeView {
             return;
         }
         let mut path = path.to_vec();
-        path[0] -= own(&open.agents).count();
+        path[0] -= own(&open.agents, open.hide).count();
         let path = path.as_slice();
         let is_folder = open.folder;
         let given = folder_menu::of(is_folder, &self.ports);
@@ -249,11 +253,11 @@ impl TreeView {
         }
     }
 
-    /// Shift+F10 on the selected folder row: the menu opens at its label's left, a pixel above the row's bottom. A row
+    /// Shift+F10 on the selected row: the menu opens at its label's left, a pixel above the row's bottom. A row
     /// not wholly in view is scrolled in first and the menu opens at the next frame (`scrolled`).
     pub(super) fn open_menu_from_keyboard(&mut self, scrolled: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.rows.iter().position(|row| row.selected) else { return };
-        let Some(row) = self.folder_row(index) else { return };
+        let Some(row) = self.rows.get(index).filter(|row| row.message.is_none()) else { return };
         let depth = row.depth;
         let (list, offset, pending) = {
             let state = self.scroll.0.borrow();
@@ -269,7 +273,7 @@ impl TreeView {
             });
             return;
         }
-        let at = point(list.left() + px(name_x(depth)), top + px(ROW_HEIGHT - 1.));
+        let at = point(list.left() + px(theme::SIDEBAR_CONTENT_INSET + name_x(depth)), top + px(ROW_HEIGHT - 1.));
         self.open_menu(Some(index), at, MenuOpening::Keyboard, window, cx);
     }
 }

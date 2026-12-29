@@ -51,24 +51,24 @@ fn name_x(app: &Fixture, name: &str, cx: &mut TestAppContext) -> f32 {
 fn only_a_file_and_a_link_to_a_file_the_contribution_names_show_its_icon(cx: &mut TestAppContext) {
     let (_guard, app) = window(cx, WITH_SAMPLE);
     assert_eq!(icon_rows(&app, cx), ["e.sample", "a.sample", "l.sample"]);
-    assert_eq!(icon_rect(&app, "a.sample", cx), (20., 9., 16., 16.));
-    assert_eq!(icon_rect(&app, "l.sample", cx), (20., 9., 16., 16.));
-    assert_eq!(icon_rect(&app, "e.sample", cx), (32., 9., 16., 16.));
-    assert_eq!(name_x(&app, "a.sample", cx), 41.);
-    assert_eq!(name_x(&app, "b.none", cx), 41.);
-    assert_eq!(name_x(&app, "e.sample", cx), 53.);
+    assert_eq!(icon_rect(&app, "a.sample", cx), (38., 4., 16., 16.));
+    assert_eq!(icon_rect(&app, "l.sample", cx), (38., 4., 16., 16.));
+    assert_eq!(icon_rect(&app, "e.sample", cx), (57., 4., 16., 16.));
+    assert_eq!(name_x(&app, "a.sample", cx), 58.);
+    assert_eq!(name_x(&app, "b.none", cx), 58.);
+    assert_eq!(name_x(&app, "e.sample", cx), 77.);
     assert!(app.shows(("folder-closed", app.row_index("c.sample", cx)), cx), "the folder keeps its icon");
     assert_eq!(app.tree(cx, |tree| tree.file_icon_of("a.sample")), Some(Lucide::File));
 }
 
-// Breaks (bug): a file of no known type gets an icon with no contributor.
+// Breaks (bug): a file of no known type gets the icon of some type with no contributor.
 #[gpui_kit::test]
-fn with_no_contributor_a_file_of_no_known_type_has_no_icon(cx: &mut TestAppContext) {
+fn with_no_contributor_a_file_of_no_known_type_has_no_type_icon(cx: &mut TestAppContext) {
     let (_guard, app) = window(cx, WITHOUT_SAMPLE);
     assert_eq!(icon_rows(&app, cx), Vec::<String>::new());
     assert!(app.shows(("folder-closed", app.row_index("c.sample", cx)), cx), "the folder keeps its icon");
     assert_eq!(name_x(&app, "a.sample", cx), name_x(&app, "b.none", cx));
-    assert_eq!(name_x(&app, "a.sample", cx), 41.);
+    assert_eq!(name_x(&app, "a.sample", cx), 58.);
 }
 
 fn gives_star(start: &mut Start) {
@@ -149,7 +149,7 @@ fn a_known_file_type_has_its_icon_unless_a_component_gives_one(cx: &mut TestAppC
     app.wait_for_files("listing", cx, |a, cx| a.tree_names(cx).len() == 4);
     app.frame(cx);
     assert_eq!(icon_rows(&app, cx), ["a.html", "Cargo.toml"]);
-    assert_eq!(icon_rect(&app, "a.html", cx), (20., 9., 16., 16.));
+    assert_eq!(icon_rect(&app, "a.html", cx), (38., 4., 16., 16.));
     assert_eq!(app.tree(cx, |tree| tree.known_icon_of("a.html")), Some("html"));
     assert_eq!(app.tree(cx, |tree| tree.known_icon_of("Cargo.toml")), Some("toml"));
 

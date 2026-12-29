@@ -319,7 +319,7 @@ fn the_editor_icon_with_no_file_open_points_at_the_tree(cx: &mut TestAppContext)
     let (_guard, folder) = two_files();
     let app = open_list(cx, WITH_TERMINAL, Some(&folder));
     app.wait_for_files("listing", cx, |a, cx| !a.tree_names(cx).is_empty());
-    assert_eq!((app.left_of("kind-editor", cx), app.left_of("kind-terminal", cx)), (288., 328.));
+    assert_eq!((app.left_of("kind-editor", cx), app.left_of("kind-terminal", cx)), (290., 330.));
     let before = (app.panels(cx), std::fs::read_dir(&folder).unwrap().count());
     app.click("kind-editor", cx);
     app.frame(cx);

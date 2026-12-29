@@ -20,14 +20,14 @@ fn project() -> (tempfile::TempDir, PathBuf) {
     (guard, folder)
 }
 
-fn window(cx: &mut TestAppContext, state: &Path, folder: &Path) -> Fixture {
+pub(super) fn window(cx: &mut TestAppContext, state: &Path, folder: &Path) -> Fixture {
     let variables = [("HOME", state.as_os_str())];
     let size = size(px(1280.), px(800.));
     let setup = ProjectsSetup::none();
     open_launched(cx, size, TREE, &Choices::all_on(), &variables, "/bin/sh", setup, Some(folder))
 }
 
-fn close(app: Fixture, cx: &mut TestAppContext) {
+pub(super) fn close(app: Fixture, cx: &mut TestAppContext) {
     cx.update_window(app.window.into(), |_, window, _| window.remove_window()).unwrap();
     cx.run_until_parked();
 }
@@ -133,6 +133,7 @@ fn the_tree_works_when_its_folders_cannot_be_kept(cx: &mut TestAppContext) {
     let ((_guard, folder), (_other, other)) = (project(), dir());
     let state = tempfile::tempdir().unwrap();
     std::os::unix::fs::symlink(&other, folder.join(".side")).unwrap();
+    accept(state.path(), &folder);
     let app = window(cx, state.path(), &folder);
     app.wait_for_files("listing", cx, |a, cx| a.tree_names(cx).len() == 3);
     let row = app.tree_names(cx).iter().position(|name| name == "a").unwrap();
@@ -150,7 +151,8 @@ fn the_folders_an_older_build_kept_come_back(cx: &mut TestAppContext) {
     let state = tempfile::tempdir().unwrap();
     let variable = |name: &str| (name == "HOME").then(|| state.path().into());
     let older = workbench::private_file::folder_file(&variable, "trees", &folder).unwrap();
-    workbench::private_file::write_file(&older, "simple-ide tree 1\na\na/b\n").unwrap();
+    std::fs::create_dir_all(older.parent().unwrap()).unwrap();
+    std::fs::write(&older, "simple-ide tree 1\na\na/b\n").unwrap();
     let app = window(cx, state.path(), &folder);
     app.wait_for_files("brought back", cx, |a, cx| a.tree_names(cx) == EXPANDED[1..]);
     assert!(!folder.join(".side").exists(), "nothing was changed");

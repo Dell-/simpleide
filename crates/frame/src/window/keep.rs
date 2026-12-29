@@ -6,14 +6,16 @@ use std::time::Duration;
 
 use contract::points::RestoreItem;
 use contract::{FileRequest, LaunchFacts, Opening};
+use workbench::places::Places;
 use workbench::private_file;
 use workbench::project_notices::{cannot_read_settings, cannot_save_layout};
-use workbench::side::{self, Document, SideError};
+use workbench::side::{self, Document, SideError, Written};
+use workbench::signed::{self, Read};
 
 use super::*;
 use crate::work_area::keep::{self, Kept};
 
-const LAYOUT: &str = "layout";
+pub(super) const LAYOUT: &str = "layout";
 const HEADER: &str = "# simple-ide: this project's window layout";
 /// The first word of each line of the layout's text.
 const KEYS: [&str; 6] = ["side", "split", "share", "panel", "tab", "label"];
@@ -52,14 +54,18 @@ enum Found {
     Layout(KeptLayout),
     /// No file, or an empty tree (every tab was closed).
     Nothing,
+    /// Changed since the check.
+    Unsigned,
     /// The project's file is there and is no layout.
     Unreadable(SideError),
 }
 
-fn read_layout(folder: &Path, older: Option<&Path>) -> Found {
-    let document = match side::read(folder, LAYOUT) {
-        Ok(Some(document)) => document,
-        Ok(None) => return older.map_or(Found::Nothing, read_older),
+fn read_layout(places: &Places, folder: &Path, older: Option<&Path>) -> Found {
+    let document = match signed::read(places, folder, LAYOUT) {
+        Ok(Read::File(document)) => document,
+        Ok(Read::Missing { was_here: false }) => return older.map_or(Found::Nothing, read_older),
+        Ok(Read::Refused | Read::Missing { was_here: true }) => return Found::Nothing,
+        Err(SideError::Unsigned { .. }) => return Found::Unsigned,
         Err(error) => return Found::Unreadable(error),
     };
     let found = text_of(&document).and_then(|text| parse_layout(&text, |tree| tree.in_project(folder)));
@@ -110,10 +116,19 @@ fn tabs_of(kept: &Kept, out: &mut Vec<(String, Option<String>)>) {
 impl AppWindow {
     /// Writes the layout when it changed since the last write; nothing while a kept one is being brought back.
     pub(super) fn keep_layout(&mut self, cx: &mut Context<Self>) {
-        if self.restoring || self.leave_kept_file || self.folder.is_gone() {
+        // A line that is being dragged would leave a version in the record at each move.
+        let dragged = self.side_drag || self.work.read(cx).is_divider_dragged();
+        if self.restoring
+            || self.leave_kept_file
+            || self.folder.is_gone()
+            || dragged
+            || self.asking.is_asking_again_about(LAYOUT)
+        {
             return;
         }
-        let Some(folder) = self.folder.path().filter(|_| self.app_home.is_some()).map(Path::to_path_buf) else { return };
+        let Some(folder) = self.folder.path().filter(|_| self.app_home.is_some()).map(Path::to_path_buf) else {
+            return;
+        };
         let text = self.layout_text(&folder, cx);
         if text == self.kept_text {
             return;
@@ -128,7 +143,7 @@ impl AppWindow {
     }
 
     /// What is on the screen now is no change of the user's: nothing is written into the project for it.
-    fn take_as_kept(&mut self, folder: &Path, cx: &mut Context<Self>) {
+    pub(super) fn take_as_kept(&mut self, folder: &Path, cx: &mut Context<Self>) {
         self.kept_text = self.layout_text(folder, cx);
     }
 
@@ -138,19 +153,33 @@ impl AppWindow {
         if self.layout_writing {
             return;
         }
+        let Some(places) = self.places() else { return };
         let Some((folder, text)) = self.layout_pending.take() else { return };
         self.layout_writing = true;
         let project = folder.clone();
-        let write = cx.background_spawn(async move { side::write(&project, LAYOUT, &document(&text), None) });
+        let write =
+            cx.background_spawn(async move { signed::write(&places, &project, LAYOUT, &document(&text), None) });
         cx.spawn(async move |this, cx| {
             let written = write.await;
             let _ = this.update(cx, |this, cx| {
                 this.layout_writing = false;
-                if let Err(error) = written {
-                    log::warn!("cannot keep the layout in {}: {}", error.path().display(), error.reason());
-                    if !std::mem::replace(&mut this.layout_notice_shown, true) {
-                        this.notices.push(cannot_save_layout(&folder, &error, this.home.as_deref()));
-                        cx.notify();
+                // What a notice or a question says is about the folder that the window shows.
+                let still_open = this.folder.path() == Some(folder.as_path());
+                match written {
+                    Ok(Written::Restored(_)) if still_open => this.tell_restored(LAYOUT, cx),
+                    Ok(_) => {}
+                    // A file changed outside is no failure to save.
+                    Err(SideError::Unsigned { .. }) => {
+                        if still_open {
+                            this.settings_arrived(cx);
+                        }
+                    }
+                    Err(error) => {
+                        log::warn!("cannot keep the layout in {}: {}", error.path().display(), error.reason());
+                        if !std::mem::replace(&mut this.layout_notice_shown, true) {
+                            this.notices.push(cannot_save_layout(&folder, &error, this.home.as_deref()));
+                            cx.notify();
+                        }
                     }
                 }
                 this.write_layout(cx);
@@ -160,15 +189,16 @@ impl AppWindow {
     }
 
     /// Brings back the folder's kept layout: reads it off the UI thread, makes its items, waits for its files, then
-    /// builds its tree. When there is none, the kinds that open with a folder open as before.
-    pub(super) fn restore_layout(&mut self, folder: &Path, cx: &mut Context<Self>) {
+    /// builds its tree. When there is none, or `.side` is not to be `read`, the kinds that open with a folder open
+    /// as before.
+    pub(super) fn restore_layout(&mut self, folder: &Path, read: bool, cx: &mut Context<Self>) {
         self.restoring = true;
         self.leave_kept_file = false;
         let folder = folder.to_path_buf();
         let work = self.work.clone();
-        let read = self.app_home.is_some().then(|| {
+        let read = self.places().filter(|_| read).map(|places| {
             let (folder, older) = (folder.clone(), older_file(self.registry.facts(), &folder));
-            cx.background_spawn(async move { read_layout(&folder, older.as_deref()) })
+            cx.background_spawn(async move { read_layout(&places, &folder, older.as_deref()) })
         });
         cx.spawn(async move |this, cx| {
             let found = match read {
@@ -182,7 +212,8 @@ impl AppWindow {
                 }
                 match found {
                     Found::Layout(layout) => this.bring_back(&folder, layout, cx),
-                    Found::Nothing | Found::Unreadable(_) => {
+                    Found::Nothing | Found::Unsigned | Found::Unreadable(_) => {
+                        let unsigned = matches!(found, Found::Unsigned);
                         if let Found::Unreadable(error) = found {
                             let notice = cannot_read_settings(error.path(), &error.reason(), this.home.as_deref());
                             this.notices.push(notice);
@@ -191,6 +222,9 @@ impl AppWindow {
                         this.open_folder_items(&folder, cx);
                         this.take_as_kept(&folder, cx);
                         this.restored(cx);
+                        if unsigned {
+                            this.settings_arrived(cx);
+                        }
                     }
                 }
             });
@@ -257,9 +291,8 @@ impl AppWindow {
             }
             // The files are read off the UI thread: wait for their tabs, at most 5 s.
             for _ in 0..50 {
-                let ready = this
-                    .update(cx, |this, cx| this.work.read(cx).file_items(cx).len() >= expected)
-                    .unwrap_or(true);
+                let ready =
+                    this.update(cx, |this, cx| this.work.read(cx).file_items(cx).len() >= expected).unwrap_or(true);
                 if ready {
                     break;
                 }

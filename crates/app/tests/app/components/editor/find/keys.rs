@@ -14,8 +14,8 @@ impl Fixture {
     /// Scrolls so that `line`, 1-based, is at the top, without moving the cursor.
     fn scroll_to_line(&self, line: usize, cx: &mut TestAppContext) {
         let editor = self.text_view(cx, |view, _| view.editor_state()).flatten().expect("a text");
-        // Rows of 19 px.
-        cx.update(|cx| editor.update(cx, |state, cx| state.set_scroll_y_f64(-((line - 1) as f64 * 19.), cx)));
+        let offset = -((line - 1) as f64 * f64::from(theme::EDITOR_LINE_HEIGHT));
+        cx.update(|cx| editor.update(cx, |state, cx| state.set_scroll_y_f64(offset, cx)));
         self.frame(cx);
     }
 }
@@ -78,7 +78,11 @@ fn a_new_query_starts_at_the_top_of_the_view_and_not_at_the_cursor(cx: &mut Test
     assert_eq!(app.status(cx), "50/60");
     assert_eq!(app.find_marks(cx).0.iter().map(line_of).collect::<Vec<_>>(), [5000]);
     assert_eq!((app.selection_string(cx).as_str(), app.cursor_at(cx).map(|at| at.0)), ("needle", Some(4999)));
-    assert!(app.scrolled(cx) < -4900. * 19., "the view has not gone back: {}", app.scrolled(cx));
+    assert!(
+        app.scrolled(cx) < -4900. * f64::from(theme::EDITOR_LINE_HEIGHT),
+        "the view has not gone back: {}",
+        app.scrolled(cx)
+    );
 
     app.scroll_to_line(4950, cx);
     app.click("find-case", cx);
@@ -126,7 +130,7 @@ fn ctrl_home_in_a_field_leaves_the_text_where_it_is(cx: &mut TestAppContext) {
     app.paste("needle", cx);
     app.frame(cx);
     let scrolled = app.scrolled(cx);
-    assert!(scrolled < -4900. * 19., "precondition: far down, {scrolled}");
+    assert!(scrolled < -4900. * f64::from(theme::EDITOR_LINE_HEIGHT), "precondition: far down, {scrolled}");
     for field in ["needle", "thread"] {
         if field == "thread" {
             app.type_key("tab", None, cx);

@@ -151,7 +151,7 @@ impl LargeView {
                 let spans = self.spans.get(index).map_or(&[][..], Vec::as_slice);
                 let expanded = expand(&row.text, spans);
                 let runs: Vec<TextRun> =
-                    expanded.runs.iter().map(|&(len, class)| run(len, class, rgb(theme::FG).into())).collect();
+                    expanded.runs.iter().map(|&(len, class)| run(len, class, rgb(theme::EDITOR_FG).into())).collect();
                 window.text_system().shape_line(expanded.text.into(), size, &runs, None)
             })
             .collect();

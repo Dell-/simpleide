@@ -10,6 +10,7 @@ use super::WorkArea;
 use super::tab_item::PREVIEW_ROOM;
 use super::tab_motion::{Lift, Pose};
 use super::tab_strip::{GAP, STRIP_HEIGHT, child_of};
+use crate::shortcuts::Shortcuts;
 
 /// The movement that tells a drag from a click.
 const THRESHOLD: f64 = 4.;
@@ -50,7 +51,7 @@ impl WorkArea {
     pub(super) fn press_tab(&mut self, item: ItemId, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         let pinned = self.panel_of(item).and_then(|id| self.layout.panel(id)).is_some_and(|p| p.is_pinned(item));
         // A name field closes with this press, so there is nothing to give the focus back to.
-        let focused = window.focused(cx).filter(|_| self.renaming.is_none());
+        let focused = Shortcuts::real_focus(window.focused(cx), cx).filter(|_| self.renaming.is_none());
         let grab = self.slot_of(item).map_or(px(0.), |(slot, scroll)| at.x - scroll.x - slot.left());
         self.tab_drag = (!pinned).then_some(TabDrag { item, from: at, grab, focused, phase: Phase::Pressed });
         // A press acts on the tabs' places, so it is shown them.

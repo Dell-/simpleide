@@ -1,6 +1,6 @@
 //! `simple-ide <file>`: the file opens in the window of its project, and a new window opens the project first.
 
-use super::app_setup::window_only;
+use super::process_init::window_only;
 use ::frame::registry::Launch;
 
 use super::*;

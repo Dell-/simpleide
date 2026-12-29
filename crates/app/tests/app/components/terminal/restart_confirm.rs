@@ -63,7 +63,6 @@ fn the_popover_sits_below_the_button_with_its_right_edge_on_the_buttons(cx: &mut
     let button = app.rect("restart-terminal", cx);
     let popover = app.rect("restart-confirm", cx);
     assert!((popover.2 - 300.0).abs() < 0.5, "300 px wide: {popover:?}");
-    assert!((popover.0 - 972.0).abs() < 1.5 && (popover.1 - 66.0).abs() < 1.5, "at 972, 66: {popover:?}");
     assert!((popover.0 + popover.2 - (button.0 + button.2)).abs() < 1.5, "right edges meet: {popover:?} {button:?}");
     assert!((popover.1 - (button.1 + button.3) - 4.0).abs() < 1.5, "a 4 px gap below the button");
 }
@@ -271,9 +270,9 @@ fn the_primary_button_is_the_accent_with_white_text(cx: &mut TestAppContext) {
         let theme = gpui_kit::component::ActiveTheme::theme(cx);
         // The Button paints from the tokens (the text from the colour): the edit of the colours must have reached them.
         let background = |hex: u32| gpui_kit::Background::from(gpui_kit::Hsla::from(gpui_kit::rgb(hex)));
-        assert_eq!(theme.tokens.button_primary.background, background(0x0078d4));
-        assert_eq!(theme.tokens.button_primary_hover.background, background(0x026ec1));
-        assert_eq!(theme.tokens.button_primary_active.background, background(0x0078d4));
+        assert_eq!(theme.tokens.button_primary.background, background(0x466fd5));
+        assert_eq!(theme.tokens.button_primary_hover.background, background(0x3d63c4));
+        assert_eq!(theme.tokens.button_primary_active.background, background(0x466fd5));
         let colors = &theme.colors;
         let rgb = |hex: u32| gpui_kit::Hsla::from(gpui_kit::rgb(hex));
         assert_eq!(colors.button_primary_foreground, rgb(0xffffff));

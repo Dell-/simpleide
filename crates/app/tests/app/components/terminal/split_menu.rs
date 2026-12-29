@@ -263,9 +263,10 @@ fn down_up_enter_and_space_work_inside_the_open_menu(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn shift_f10_on_a_focused_tab_or_plus_opens_the_menu_with_the_first_item_highlighted(cx: &mut TestAppContext) {
     let (_guard, app) = opened(cx);
-    // From no focus, n presses of Tab reach the nth stop: the Open Folder button, the tree, the tab, +, Restart.
+    // From no focus, n presses of Tab reach the nth stop: the gear, the Open Project button, the eye,
+    // the tree, the tab, +, Restart.
     let mut places = Vec::new();
-    for presses in 1..=4 {
+    for presses in 1..=6 {
         app.blur(cx);
         for _ in 0..presses {
             app.keys("tab", cx);
@@ -284,7 +285,7 @@ fn shift_f10_on_a_focused_tab_or_plus_opens_the_menu_with_the_first_item_highlig
         app.keys("escape", cx);
         app.frame(cx);
     }
-    assert_eq!(places, [(3, true), (4, false)], "the tab, then +; the other stops (Restart Terminal too) have no menu");
+    assert_eq!(places, [(5, true), (6, false)], "the tab, then +; the other stops (Restart Terminal too) have no menu");
     assert_eq!(app.panels(cx).len(), 1);
 }
 

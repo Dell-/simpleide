@@ -16,7 +16,7 @@ mod replace;
 mod search;
 
 /// The theme's selection colour, which it does not name outside itself.
-const SELECTION: u32 = 0x264f78;
+const SELECTION: u32 = 0x2e436e;
 
 /// Three matches of `needle` on screen, one a line.
 const THREE: &str = "one needle\ntwo needle\nthree needle\n";

@@ -162,6 +162,20 @@ fn the_empty_state_of_a_hidden_panel_offers_show_terminal_with_the_running_count
     app.click("kind-terminal", cx);
     app.frame(cx);
     assert!(app.shows_empty_state(cx));
+    let field = app.bounds_of("field", cx);
+    let rounded = cx
+        .update_window(app.window.into(), |_, window, _| {
+            let scale = window.scale_factor();
+            let radius = px(10.).scale(scale);
+            window.painted_quads().iter().any(|quad| {
+                quad.bounds == field.scale(scale)
+                    && quad.background == gpui_kit::rgb(theme::BG_MAIN).into()
+                    && quad.corner_radii.top_left == radius
+                    && quad.corner_radii.top_right == radius
+            })
+        })
+        .unwrap();
+    assert!(rounded, "the empty field has the same rounded top as an open panel");
     assert_eq!(
         app.empty_lines(cx),
         ["All panels are hidden.", "Show Terminal", "2 running", "Or use the icons in the strip below."]
@@ -213,7 +227,7 @@ fn only_a_resting_enabled_icon_shows_hover_and_pressed() {
 #[gpui_kit::test]
 fn the_terminal_icon_sits_at_the_strips_left_edge_with_its_size(cx: &mut TestAppContext) {
     let (_guard, app) = opened(cx);
-    assert_eq!(app.rect("kind-terminal", cx), (288., 771., 40., 29.));
+    assert_eq!(app.rect("kind-terminal", cx), (290., 767., 40., 29.));
 }
 
 #[test]

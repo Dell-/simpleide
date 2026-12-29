@@ -84,6 +84,27 @@ fn the_popover_sits_under_the_tab_with_the_measured_rectangles_and_cancel_focuse
     assert_eq!(app.tab_focus(cx).as_deref(), Some("Cancel"));
 }
 
+#[gpui_kit::test]
+fn the_close_question_grows_to_fit_its_warning_and_wraps_in_a_narrow_window(cx: &mut TestAppContext) {
+    let (_guard, _folder, app) = open_items(1, cx);
+    script(1).answer(busy(&"build-script-".repeat(5)));
+    for (width, wraps) in [(1280., false), (500., true)] {
+        app.resize(width, 800., cx);
+        app.close_tab("script 1", cx);
+        app.wait_tab_question(cx);
+        app.frame(cx);
+        let popup = app.bounds_of("close-confirm", cx);
+        let text = app.bounds_of("close-question-text", cx);
+        let cancel = app.bounds_of("close-confirm-cancel", cx);
+        assert!(popup.size.width > px(340.), "the dialog expands for the warning");
+        assert!(popup.right() <= px(width - 8.), "the dialog stays inside the window");
+        assert_eq!(popup.right() - text.right(), px(13.), "one border pixel and the right padding");
+        assert_eq!(text.right(), cancel.right(), "the text and buttons share the right inset");
+        assert_eq!(text.size.height > px(19.), wraps, "warning wrapping at {width} px");
+        app.keys("escape", cx);
+    }
+}
+
 // Breaks: the popover runs out of the window at the strip's end (no move left), or keeps a margin other than 8 px.
 // A bug ("a tab at the strip's right end gives a popover 8 px inside the window's right edge").
 #[gpui_kit::test]

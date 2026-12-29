@@ -3,8 +3,11 @@
 #![allow(clippy::result_large_err, reason = "a `Notice` is the error of a rare failure path")]
 
 use std::path::Path;
+use std::rc::Rc;
 
-use contract::points::{Home, ItemKind, NewItem, PanelSize};
+use contract::points::{Home, ItemKind, NewItem, PanelSize, SettingsPages, Shortcuts};
+use contract::settings::{BottomLine, Levels, PageHost, PageLine, PageState, SettingsPage, SettingsPageKind};
+use contract::shortcuts::{self, Act, Keys, PerSystem, Row, Section, ShortcutSet, WindowAct};
 use contract::{Component, Contributes, ItemEnded, Notice, Point, Ports, Start, WindowParts, WorkItem};
 use editor_points::{FileTypes, Highlighter, LineHighlight, LineState, Span, class};
 use file_tree_points::{EntryState, FileIcon, FolderMenu, FolderMenuPart, MenuContent, MenuEntry, MenuKey};
@@ -17,7 +20,7 @@ pub const COMPONENT: Component = Component {
     id: "sample",
     name: "Sample",
     icon: IconName::FolderOpen,
-    written_for: 6,
+    written_for: 8,
     can_run: None,
     keeps: None,
     requires: &[],
@@ -27,6 +30,8 @@ pub const COMPONENT: Component = Component {
         Contributes { point: FolderMenu::ID, what: "File tree folder menu: Sample entry" },
         Contributes { point: Highlighter::ID, what: "Editor highlighting: the first word of an INI line" },
         Contributes { point: FileIcon::ID, what: "File tree: the icon of .sample files" },
+        Contributes { point: Shortcuts::ID, what: "Settings: the Sample section of the keyboard shortcuts" },
+        Contributes { point: SettingsPages::ID, what: "Settings: the Sample page" },
     ],
     start,
 };
@@ -55,7 +60,78 @@ fn start(start: &mut Start) {
         make: || Box::new(FirstWord),
     });
     start.contribute::<FileIcon>(FileIcon { names: &[], extensions: &["sample"], icon: Icon::File });
+    start.contribute::<Shortcuts>(SHORTCUTS);
+    start.contribute::<SettingsPages>(SettingsPageKind {
+        id: "sample",
+        title: "Sample",
+        icon: Icon::File,
+        order: 900,
+        levels: Levels::Global,
+        make: settings_page,
+    });
 }
+
+fn settings_page(_host: &PageHost, _window: &mut Window, cx: &mut App) -> Rc<dyn SettingsPage> {
+    Rc::new(SamplePage { view: cx.new(|_| SampleSettings { matches: true }) })
+}
+
+struct SamplePage {
+    view: Entity<SampleSettings>,
+}
+
+impl SettingsPage for SamplePage {
+    fn view(&self) -> AnyView {
+        self.view.clone().into()
+    }
+
+    fn line(&self, _state: &PageState, _cx: &App) -> PageLine {
+        PageLine::Usual("The sample has nothing to set.".into())
+    }
+
+    fn bottom_line(&self, _state: &PageState, _cx: &App) -> BottomLine {
+        BottomLine::Hint(vec!["A page of a component.".into()])
+    }
+
+    fn search(&self, text: &str, cx: &mut App) {
+        let matches = "sample".contains(&text.trim().to_lowercase());
+        self.view.update(cx, |view, cx| {
+            view.matches = matches;
+            cx.notify();
+        });
+    }
+
+    fn matches(&self, cx: &App) -> bool {
+        self.view.read(cx).matches
+    }
+}
+
+struct SampleSettings {
+    matches: bool,
+}
+
+impl Render for SampleSettings {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex().id("sample-settings").p(px(12.)).child("Sample")
+    }
+}
+
+const SHORTCUTS: ShortcutSet = ShortcutSet {
+    sections: &[Section {
+        id: "sample",
+        name: "Sample",
+        line: "Anywhere in the window. The sample's own keys.",
+        order: 100,
+    }],
+    rows: &[Row {
+        id: "new-sample",
+        section: "sample",
+        place: shortcuts::WINDOW,
+        name: "New Sample",
+        note: PerSystem::same(""),
+        keys: Keys::Changeable { defaults: PerSystem::same(&[]), acts: &[Act::Window(WindowAct::NewItem("sample"))] },
+    }],
+    ..ShortcutSet::NONE
+};
 
 /// Colours the first word of each line, and keeps no state between lines.
 struct FirstWord;

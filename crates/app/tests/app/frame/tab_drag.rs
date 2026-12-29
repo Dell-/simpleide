@@ -445,7 +445,7 @@ fn a_drag_during_which_the_focused_tab_closed_leaves_the_keys_to_the_next_one(cx
 fn the_new_order_comes_back_when_the_folder_is_opened_again(cx: &mut TestAppContext) {
     scratch();
     let (_guard, folder) = text_files(&["a.txt", "b.txt"]);
-    let first = open_list(cx, ALL, Some(&folder));
+    let first = open_keeping(cx, ALL, Some(&folder));
     first.wait_for_files("listing", cx, |a, cx| a.tree_names(cx).len() == 2);
     for name in ["a.txt", "b.txt"] {
         first.open_file(folder.join(name).to_str().unwrap(), Opening::Keep, cx);
@@ -458,7 +458,7 @@ fn the_new_order_comes_back_when_the_folder_is_opened_again(cx: &mut TestAppCont
     first.drag_release(to, cx);
     assert_eq!(first.order(panel, cx), ["b.txt", "a.txt"]);
 
-    let second = open_list(cx, ALL, Some(&folder));
+    let second = open_keeping(cx, ALL, Some(&folder));
     second.wait_until("the kept tabs", cx, |a, cx| {
         cx.executor().advance_clock(Duration::from_millis(100));
         a.all_tabs(cx).len() == 3

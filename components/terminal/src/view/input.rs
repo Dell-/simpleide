@@ -2,7 +2,7 @@
 //! overtake what was typed before the shell was there.
 
 use gpui_kit::*;
-use terminal::{Key, Modifiers, Scroll, encode_key};
+use terminal::{Key, Modifiers, Scroll, encode_key, mac_key};
 
 use super::{TerminalView, to_key};
 use crate::held::Input;
@@ -23,11 +23,12 @@ pub(super) fn scroll_of(keystroke: &Keystroke) -> Option<Scroll> {
 /// The key press as input for the shell; none for one that sends it nothing.
 pub(crate) fn typed(keystroke: &Keystroke) -> Option<Input> {
     let m = keystroke.modifiers;
-    if m.platform || scroll_of(keystroke).is_some() {
+    if (m.platform && !terminal::MACOS) || scroll_of(keystroke).is_some() {
         return None;
     }
     let mods = Modifiers { shift: m.shift, ctrl: m.control, alt: m.alt };
     let key = to_key(keystroke)?;
+    let (key, mods) = if terminal::MACOS { mac_key(key, mods, m.platform)? } else { (key, mods) };
     // Whether a key sends anything does not depend on the cursor mode.
     encode_key(&key, mods, false).is_some().then_some(Input::Key(key, mods))
 }

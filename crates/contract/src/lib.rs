@@ -6,6 +6,8 @@ pub mod probe;
 mod launch;
 mod notice;
 pub mod renames;
+pub mod settings;
+pub mod shortcuts;
 mod ports;
 mod terminals;
 mod work_item;
@@ -13,7 +15,8 @@ mod work_item;
 pub use launch::{CannotRun, LaunchCheck, LaunchFacts, RuntimeFault, RuntimeProblem, Start};
 pub use notice::{Notice, NoticeAction, NoticeKey, NoticeRun, PostNotice, Tone};
 pub use ports::{
-    AddMode, CivilTime, Clock, Contributions, ItemKey, NoRoom, Placement, PlacementHost, Ports, Weekday,
+    AddMode, CivilTime, Clock, Contributions, ItemKey, NoRoom, Placement, PlacementHost, Ports, SideChoice, SideChosen,
+    SideFiles, SideFilesHost, Weekday,
 };
 
 pub use terminals::*;
@@ -30,7 +33,7 @@ pub use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::Task;
 
 /// The contract's version; raised only by a change an existing component must react to.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 8;
 
 /// Where a point lives: the host (`"frame"` or a component's id) and a kebab-case name, unique per host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -369,6 +372,9 @@ pub mod points {
     };
     use std::path::Path;
 
+    pub use super::settings::SettingsPages;
+    pub use super::shortcuts::Shortcuts;
+
     /// The side bar's view of the open folder; one place, the first contribution shows.
     pub struct SideView;
 
@@ -384,7 +390,7 @@ pub mod points {
         type Contribution = fn(&Path, &WindowParts, Ports, &mut App) -> SideViewMade;
     }
 
-    /// A button at the right end of the side bar's header, 28 x 28 (one place: the first shows).
+    /// The buttons at the right end of the side bar's header, 28 x 28 each (one place: the first shows).
     /// Made with the side view of each folder, right after it.
     pub struct SideHeaderElement;
 
@@ -493,17 +499,9 @@ pub mod points {
         type Contribution = crate::TerminalRoutes;
     }
 
-    /// App-wide setup, run once per process by the frame's process init, in component-id order, before the first
-    /// window: key bindings and actions in the component's own key contexts, nothing else.
-    pub struct AppSetup;
-
-    impl Point for AppSetup {
-        const ID: PointId = PointId { host: "frame", name: "app-setup" };
-        type Contribution = fn(&mut App);
-    }
-
     /// What the part does each time the window opens a folder, the first and every later one; the parts of the folder
-    /// before have ended. It must not delay the opening: no I/O on this thread.
+    /// before have ended. It comes after the check of the folder's `.side` and, where the user was asked, the answer.
+    /// It must not delay the opening: no I/O on this thread.
     pub struct FolderOpened;
 
     impl Point for FolderOpened {

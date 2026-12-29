@@ -10,15 +10,20 @@ use std::time::{Duration, Instant};
 use contract::{Saved, Unsaved};
 use contract::points::Running;
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::{Disableable as _, Icon, IconName, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, IconName, h_flex, v_flex};
 use gpui_kit::*;
 use layout::{ItemId, Panel};
 use workbench::close_text::{self, Row};
 
-use super::restart_confirm::{Ids, question_button, question_buttons, question_frame};
+use super::restart_confirm::{Ids, QUESTION_FONT_SIZE, QUESTION_PADDING, question_button, question_buttons, question_frame};
 use super::saving::{SAVING_LIMIT, within};
 use super::tab_strip::STRIP_HEIGHT;
 use super::{WorkArea, WorkAreaEvent};
+
+mod row;
+
+pub(crate) use row::{icon_row, row_text};
+use row::{ROW_INSET, row_runs};
 
 /// How long a check waits for the items' answers; no answer = `Unknown`.
 const CLOSING_CHECK_LIMIT: Duration = Duration::from_millis(500);
@@ -40,9 +45,8 @@ fn closing_check_limit(_cx: &App) -> Duration {
 
 /// How often an open question reads again.
 const RECHECK: Duration = Duration::from_secs(1);
-const WIDTH: f32 = 340.;
-/// Room kept below the popover's top edge: where it moves up to stay inside the window.
-const HEIGHT: f32 = 140.;
+const MIN_WIDTH: f32 = 340.;
+const ROW_LINE_HEIGHT: f32 = 19.;
 /// The close slot's size and the gap under it.
 const SLOT: f32 = 20.;
 const GAP: f32 = 4.;
@@ -108,25 +112,6 @@ impl Future for Handoff {
             }
         }
     }
-}
-
-/// A row's line with the program's name in the mono face; the line as is when no name was read.
-pub(crate) fn row_text(line: &str, running: &close_text::Running, window: &Window) -> StyledText {
-    let (close_text::Running::Front(Some(name)) | close_text::Running::Background(Some(name))) = running else {
-        return StyledText::new(line.to_string());
-    };
-    let Some(rest) = line.strip_prefix(name.as_str()) else { return StyledText::new(line.to_string()) };
-    let run = |len, font| TextRun { font, color: rgb(theme::FG).into(), ..window.text_style().to_run(len) };
-    let runs = vec![run(name.len(), theme::mono_font(window)), run(rest.len(), window.text_style().font())];
-    StyledText::new(line.to_string()).with_runs(runs)
-}
-
-pub(crate) fn icon_row(icon: IconName, tint: u32, lines: impl IntoElement) -> impl IntoElement {
-    h_flex()
-        .gap(px(8.))
-        .items_start()
-        .child(Icon::new(icon).w(px(16.)).h(px(16.)).mt(px(1.5)).flex_none().text_color(rgb(tint)))
-        .child(div().flex_1().child(lines))
 }
 
 fn unsaved_content(
@@ -501,8 +486,19 @@ impl WorkArea {
         ids: Ids,
         window: &Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> (impl IntoElement + use<>, f32) {
         let words = close_text::tab_question(row);
+        let warning = SharedString::from(words.row);
+        let runs = row_runs(&warning, &row.running, window).unwrap_or_else(|| {
+            vec![TextRun { color: rgb(theme::FG).into(), ..window.text_style().to_run(warning.len()) }]
+        });
+        let text_width = window
+            .text_system()
+            .shape_text(warning.clone(), px(QUESTION_FONT_SIZE), &runs, None, None)
+            .map(|lines| lines.iter().map(|line| line.size(px(ROW_LINE_HEIGHT)).width).max().unwrap_or_default())
+            .unwrap_or_default();
+        // Account for the icon, padding and the two 1 px frame borders.
+        let width = f32::from(text_width.ceil()) + ROW_INSET + 2. * (QUESTION_PADDING + 1.);
         let (icon, tint) = match row.running {
             close_text::Running::Idle => (IconName::CircleCheck, theme::FG_MUTED),
             _ => (IconName::TriangleAlert, theme::WARNING),
@@ -517,18 +513,19 @@ impl WorkArea {
             Self::cancel_close_question,
             cx,
         );
-        v_flex()
+        let content = v_flex()
             .gap(px(8.))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(words.title))
             // The row and its detail are one block, as the window's `Dialog` body.
             .child(
                 v_flex()
                     .gap(px(4.))
-                    .line_height(px(19.))
-                    .child(icon_row(icon, tint, row_text(&words.row, &row.running, window)))
-                    .child(div().pl(px(24.)).text_color(rgb(theme::FG_MUTED)).child(words.detail)),
+                    .line_height(px(ROW_LINE_HEIGHT))
+                    .child(icon_row(icon, tint, StyledText::new(warning).with_runs(runs)))
+                    .child(div().pl(px(ROW_INSET)).text_color(rgb(theme::FG_MUTED)).child(words.detail)),
             )
-            .child(buttons)
+            .child(buttons);
+        (content, width)
     }
 
     pub(super) fn close_confirm_view(
@@ -541,19 +538,23 @@ impl WorkArea {
         let tab = self.tabs.get(&question.item)?;
         let bounds = painted.iter().find(|(focus, _)| *focus == tab.focus).map(|(_, bounds)| *bounds);
         let (tab_left, tab_top) = bounds.map_or((0., 0.), |bounds| (f32::from(bounds.origin.x), f32::from(bounds.origin.y)));
-        let window_size = window.viewport_size();
-        let left = tab_left.min(f32::from(window_size.width) - INSET - WIDTH).max(0.) - f32::from(self.field.origin.x);
         let below_slot = tab_top + (STRIP_HEIGHT - SLOT) / 2. + SLOT + GAP;
-        let top = below_slot.min(f32::from(window_size.height) - HEIGHT).max(0.) - f32::from(self.field.origin.y);
+        let top = below_slot - f32::from(self.field.origin.y);
         let ids = Ids { popover: "close-confirm", accept: "close-confirm-accept", cancel: "close-confirm-cancel" };
-        let content = match &question.about {
-            About::Terminal(row) => self.terminal_content(question, row, ids, window, cx).into_any_element(),
+        let (content, requested_width) = match &question.about {
+            About::Terminal(row) => {
+                let (content, width) = self.terminal_content(question, row, ids, window, cx);
+                (content.into_any_element(), width.max(MIN_WIDTH))
+            }
             About::Unsaved { name, can_save, deleted, settled, saving } => {
                 let words = close_text::unsaved_tab_question(name, *can_save, *deleted, *settled);
-                unsaved_content(question, words, *settled, *saving, ids, cx).into_any_element()
+                (unsaved_content(question, words, *settled, *saving, ids, cx).into_any_element(), MIN_WIDTH)
             }
         };
-        Some(question_frame(ids, left, top, WIDTH, &question.container, Self::cancel_close_question, content, cx))
+        let window_width = f32::from(window.viewport_size().width);
+        let width = requested_width.min((window_width - 2. * INSET).max(1.));
+        let left = tab_left.min(window_width - INSET - width).max(0.) - f32::from(self.field.origin.x);
+        Some(question_frame(ids, left, top, width, &question.container, Self::cancel_close_question, content, cx))
     }
 }
 

@@ -9,7 +9,7 @@ use contract::{Component, LaunchFacts, RuntimeProblem};
 
 use super::starting::advance;
 use super::*;
-use crate::frame::app_setup::window_only;
+use crate::frame::process_init::window_only;
 
 const PARTS: &[Component] = &[file_tree_component::COMPONENT, terminal_component::COMPONENT];
 

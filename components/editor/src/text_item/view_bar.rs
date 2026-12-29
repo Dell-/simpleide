@@ -13,7 +13,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::TextView;
+use super::{TextView, TogglePreview};
 
 const ICON: f32 = 16.;
 
@@ -56,13 +56,23 @@ impl TextView {
             .text_sm()
             .text_color(rgb(theme::FG))
             .child(label)
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.preview = !this.preview;
-                this.focus.focus(window, cx);
-                this.refocus = true;
-                cx.notify();
-            }))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_preview(window, cx)))
             .test_support()
+    }
+
+    pub(super) fn preview_key(&mut self, _: &TogglePreview, window: &mut Window, cx: &mut Context<Self>) {
+        // Neither shows the preview's button.
+        if !self.is_markdown() || self.shown().is_some() {
+            return cx.propagate();
+        }
+        self.toggle_preview(window, cx);
+    }
+
+    fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.preview = !self.preview;
+        self.focus.focus(window, cx);
+        self.refocus = true;
+        cx.notify();
     }
 
     fn look_for_browsers(&mut self, cx: &mut Context<Self>) {

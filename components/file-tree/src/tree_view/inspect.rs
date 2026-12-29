@@ -14,6 +14,11 @@ impl TreeView {
         self.rows.iter().map(label).collect()
     }
 
+    /// The name of the first row in view.
+    pub fn top_row(&self) -> Option<String> {
+        self.rows.get(self.top_index()).map(label)
+    }
+
     pub fn selected(&self) -> Option<String> {
         self.rows.iter().find(|row| row.selected).map(label)
     }
@@ -36,6 +41,11 @@ impl TreeView {
     /// The window point the tree asked the menu to open at (before the menu keeps it 8 px inside the window).
     pub fn menu_at(&self) -> Option<(f32, f32)> {
         self.menu.as_ref().map(|open| open.at)
+    }
+
+    /// What the line about the last Hide says.
+    pub fn hidden_line_text(&self, cx: &App) -> Option<String> {
+        self.hidden.read(cx).said_in(crate::hidden_files::MadeIn::Tree).map(|said| said.text.to_string())
     }
 
     /// The tooltip of the row with this name.

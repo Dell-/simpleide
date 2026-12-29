@@ -20,6 +20,7 @@ use crate::project_list::{Chosen, Emptied, ProjectList};
 use crate::recent::checks::{CheckEvent, Checker};
 use crate::recent::{LocalTime, Origin, ProjectsSetup, Recent, RecentEvent};
 use crate::registry::{Launch, Registry};
+use crate::shortcuts::Shortcuts;
 use crate::work_area::{NewAt, WorkArea, WorkAreaEvent};
 use close_guard::Leave;
 
@@ -27,10 +28,14 @@ use close_guard::Leave;
 mod queries;
 #[cfg(feature = "test-support")]
 pub use queries::{DrawnLine, DrawnNotice, DrawnProject, OpenProjectButton, ShownNotice, ShownPopup, ShownProject};
+mod acts;
+mod arrived;
 mod close_guard;
 mod files;
 mod items;
 mod keep;
+mod key_files;
+pub(crate) use key_files::KEYS;
 mod open_files;
 mod open_folder;
 mod placement;
@@ -42,14 +47,23 @@ mod side_line;
 mod start_screen;
 pub(crate) use files::hand_over;
 pub(crate) use popup::POPUP_WIDTH;
+pub(crate) use screens::outlined_button;
 #[cfg(feature = "test-support")]
 pub(crate) use popup::popup_list_height;
 pub(crate) use start_screen::column_width;
 #[cfg(feature = "test-support")]
 pub(crate) use start_screen::list_height;
 
+/// The gear's tooltip and name, and the window's heading.
+pub(crate) const SETTINGS: &str = "Settings";
 /// The header button's tooltip and name.
 const OPEN_PROJECT: &str = "Open Project…";
+
+/// The keys in force and what of `.side` is refused may differ now: an answer about it, or its end without one, is
+/// followed by this.
+pub struct SideSettled;
+
+impl EventEmitter<SideSettled> for AppWindow {}
 
 /// What the frame knows about its own start: the incoming end of the restart handshake and the title's version. A
 /// part's own configuration is not here.
@@ -62,8 +76,9 @@ pub struct WindowSetup {
 
 pub type StartInstance = Rc<dyn Fn(&Path) -> std::io::Result<()>>;
 
-/// The focus of the three buttons: Open Project…, Open Folder… of the gone folder and of the start.
+/// The focus of the four buttons: the gear, Open Project…, Open Folder… of the gone folder and of the start.
 struct OpenFocus {
+    settings: FocusHandle,
     project: FocusHandle,
     gone: FocusHandle,
     primary: FocusHandle,
@@ -72,7 +87,7 @@ struct OpenFocus {
 impl OpenFocus {
     fn new(cx: &mut Context<AppWindow>) -> Self {
         let stop = |cx: &mut Context<AppWindow>| cx.focus_handle().tab_stop(true);
-        Self { project: stop(cx), gone: stop(cx), primary: stop(cx) }
+        Self { settings: stop(cx), project: stop(cx), gone: stop(cx), primary: stop(cx) }
     }
 }
 
@@ -88,6 +103,8 @@ pub struct AppWindow {
     side: Option<AnyView>,
     /// The handle the side view's maker gave, to focus the view.
     side_focus: Option<FocusHandle>,
+    /// The side view waits for the check of `.side`: the side bar is drawn with its header alone.
+    side_pending: bool,
     /// What a part put in the side bar's header, made and dropped with `side`.
     side_button: Option<AnyView>,
     /// The side bar's width in pixels; its right edge is dragged to change it.
@@ -110,6 +127,7 @@ pub struct AppWindow {
     work: Entity<WorkArea>,
     recent: Entity<Recent>,
     projects: Entity<ProjectList>,
+    keys: key_files::KeyFiles,
     /// The Open Project popup while it is open.
     popup: Option<popup::ProjectPopup>,
     time: Arc<dyn LocalTime>,
@@ -128,6 +146,7 @@ pub struct AppWindow {
     handle: AnyWindowHandle,
     /// The window's own close question.
     close: close_guard::Guard,
+    asking: arrived::Asking,
     /// The file `Restart` gave this process: removed after the first frame.
     restart_file: Option<PathBuf>,
     /// This window's own version, shown after the app's name in the title.
@@ -175,6 +194,7 @@ impl AppWindow {
         // The process exits with the window; ending what the parts hold is not left to the entities' drop.
         let this = cx.weak_entity();
         close_guard::watch(this.clone(), window, cx);
+        acts::watch(this.clone(), window, cx);
         let WindowSetup { own_version: version, restart_file } = setup;
         let parts = Rc::new(WindowParts::new());
         let restart = Self::restart_port_of(this.clone(), window.window_handle());
@@ -198,6 +218,7 @@ impl AppWindow {
             terminals,
             open_files,
             launch: registry.shared_facts(),
+            side_files: Self::side_files_port(this.clone()),
         };
         let title_elements =
             registry.of::<TitleBarElement>().iter().map(|make| make(&parts, &ports, restart.clone(), cx)).collect();
@@ -224,6 +245,7 @@ impl AppWindow {
         })
         .detach();
         let home = registry.facts().var("HOME").map(PathBuf::from);
+        let keys = key_files::KeyFiles::new(projects.places.clone());
         let recent = cx.new(|_| Recent::new(projects.places, projects.list_read_in_run, projects.clock, home.clone()));
         cx.subscribe(&recent, |this, _, event: &RecentEvent, cx| {
             match event {
@@ -263,6 +285,7 @@ impl AppWindow {
             side: None,
             side_button: None,
             side_focus: None,
+            side_pending: false,
             side_width: 280.,
             side_drag: false,
             kept_text: String::new(),
@@ -277,6 +300,7 @@ impl AppWindow {
             ports,
             recent,
             projects: list,
+            keys,
             popup: None,
             time,
             checker,
@@ -290,6 +314,7 @@ impl AppWindow {
             restart_file,
             handle: window.window_handle(),
             close: close_guard::Guard::default(),
+            asking: Default::default(),
             version,
             app_home: launch.app_home(),
             listener: None,
@@ -308,10 +333,12 @@ impl AppWindow {
         cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.check_list(cx);
+                this.read_keys(cx);
             }
         })
         .detach();
         this.check_list(cx);
+        this.follow_keys(cx);
         if let Some(arg) = folder_arg {
             this.open_argument(arg, cx);
         }
@@ -347,30 +374,23 @@ impl AppWindow {
 
     /// The one place where the window takes a checked folder and records the opening.
     fn open_here(&mut self, path: PathBuf, origin: Origin, cx: &mut Context<Self>) {
-        let made = self
-            .registry
-            .of::<SideView>()
-            .first()
-            .copied()
-            .map(|make| make(&path, &self.parts, self.ports.clone(), cx));
-        (self.side, self.side_focus) = made.map(|made| (made.view, made.focus)).unzip();
-        let button = self.registry.of::<SideHeaderElement>().first().copied();
-        self.side_button = button.filter(|_| self.side.is_some()).map(|make| make(&self.parts, cx));
+        (self.side, self.side_button, self.side_focus) = (None, None, None);
         self.work.update(cx, |work, cx| work.end_items(cx));
         let work = Self::new_work(&self.kinds, !self.registry.of::<SideView>().is_empty(), cx);
         let replaced = std::mem::replace(&mut self.work, work);
         self.work.update(cx, |work, cx| work.number_after(replaced.read(cx)));
-        let focus = self.side_focus.clone();
-        self.work.update(cx, |work, _| work.set_side_focus(focus));
-        self.work.update(cx, |work, _| work.set_roots(&path, self.home.clone()));
+        self.work.update(cx, |work, _| {
+            work.set_roots(&path, self.home.clone());
+            work.waits = true;
+        });
         self.kept_text.clear();
-        self.restore_layout(&path, cx);
-        if origin == Origin::ByUser {
-            self.recent.update(cx, |recent, cx| recent.opened(path.clone(), cx));
-        }
-        self.registry.of::<FolderOpened>().iter().for_each(|opened| opened(&path, &self.parts, &self.ports, cx));
+        self.restoring = true;
+        self.drop_question(cx);
+        self.asking.forget_folder();
+        self.drop_project_keys(cx);
         self.listen_for_files(&path, cx);
-        self.folder.open(path);
+        self.folder.open(path.clone());
+        self.open_checked_side(path, origin, cx);
         cx.notify();
     }
 
@@ -388,7 +408,13 @@ impl AppWindow {
         self.side = None;
         self.side_button = None;
         self.side_focus = None;
-        self.work.update(cx, |work, _| work.set_side_focus(None));
+        self.side_pending = false;
+        self.drop_question(cx);
+        self.drop_project_keys(cx);
+        self.work.update(cx, |work, _| {
+            work.waits = false;
+            work.set_side_focus(None);
+        });
         cx.notify();
     }
 }
@@ -423,10 +449,15 @@ impl AppWindow {
         self.folder.path().map(|p| display_path(p, self.home.as_deref())).unwrap_or_default()
     }
 
-    /// The title bar's own area: Open Project… at the left end, the title centred, the pill at the right end.
+    /// The title bar's own area: the gear and Open Project… at the left end, the title centred, the pill at the right end.
     /// The row is absolute so the bar's width never depends on the text; the right part never shrinks below the pill, so a long title moves
     /// left and then cuts the folder name.
-    fn title_row(&self, title: TitleBarText, project: Option<impl IntoElement>) -> impl IntoElement {
+    fn title_row(
+        &self,
+        title: TitleBarText,
+        settings: impl IntoElement,
+        project: Option<impl IntoElement>,
+    ) -> impl IntoElement {
         div().relative().flex_1().h_full().child(
             h_flex()
                 .absolute()
@@ -435,7 +466,7 @@ impl AppWindow {
                 .size_full()
                 .text_size(px(12.))
                 .text_color(rgb(theme::FG_MUTED))
-                .child(h_flex().flex_1().h_full().children(project))
+                .child(h_flex().flex_1().h_full().gap(px(4.)).child(settings).children(project))
                 .child(
                     h_flex()
                         .min_w_0()
@@ -469,7 +500,13 @@ impl AppWindow {
     }
 
     fn right_area(&self) -> impl IntoElement {
-        div().flex_1().min_w_0().h_full().bg(rgb(theme::BG_MAIN)).child(self.work.clone())
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(rgb(theme::BG_WINDOW_BAR))
+            .when(self.side_bar_drawn(), |area| area.pr(px(theme::PANEL_EDGE_INSET)).pb(px(theme::PANEL_EDGE_INSET)))
+            .child(self.work.clone())
     }
 }
 
@@ -499,10 +536,12 @@ impl Render for AppWindow {
             }
         }
         let title = self.folder.title_bar(&self.version);
+        let settings = self.settings_button(window, cx);
         let project = self.project_button(window, cx);
         let side = self.side_bar_drawn().then(|| match self.side.clone() {
             Some(side) => side.into_any_element(),
-            None => self.gone(window, cx).into_any_element(),
+            None if self.folder.is_gone() => self.gone(window, cx).into_any_element(),
+            None => div().into_any_element(),
         });
         let body = match side {
             Some(content) => h_flex()
@@ -517,6 +556,8 @@ impl Render for AppWindow {
             None => self.no_folder(window, cx).into_any_element(),
         };
         v_flex()
+            // The place of the keys that act wherever the focus is in the window; a dialog is drawn outside it.
+            .key_context("Window")
             .size_full()
             .relative()
             .when(self.side_drag, |d| d.cursor_col_resize())
@@ -527,11 +568,13 @@ impl Render for AppWindow {
             }))
             .bg(rgb(theme::BG_MAIN))
             .text_color(rgb(theme::FG))
+            // First, so that Tab from it goes to the first stop and Shift+Tab to the last, as with nothing focused.
+            .child(div().track_focus(&Shortcuts::anchor(cx)))
             .child(
                 close_guard::title_bar(cx.weak_entity())
                     .h(px(30.))
-                    .bg(rgb(theme::BG_CHROME))
-                    .child(self.title_row(title, project)),
+                    .bg(rgb(theme::BG_WINDOW_BAR))
+                    .child(self.title_row(title, settings, project)),
             )
             .child(theme::note_presses())
             .child(self.follow_side_line(cx))

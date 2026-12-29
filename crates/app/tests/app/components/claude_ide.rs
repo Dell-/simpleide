@@ -9,7 +9,7 @@ use tungstenite::client::IntoClientRequest as _;
 use tungstenite::{Message, WebSocket};
 
 use super::*;
-use crate::frame::app_setup::window_only;
+use crate::frame::process_init::window_only;
 use crate::frame::user_facts::UserFacts;
 
 const COMPONENTS: &[contract::Component] =

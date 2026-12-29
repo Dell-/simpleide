@@ -102,7 +102,11 @@ impl WorkItem for TerminalItem {
 
     fn tab_act(&self, cx: &App) -> Option<(&'static str, IconName)> {
         let agents = self.window.opened_by(self.row).is_some();
-        (!self.tab.read(cx).has_no_shell()).then_some(if agents { (KEEP, IconName::UserRound) } else { (GIVE, IconName::Bot) })
+        (!self.tab.read(cx).has_no_shell()).then_some(if agents {
+            (KEEP, IconName::UserRound)
+        } else {
+            (GIVE, IconName::Bot)
+        })
     }
 
     fn use_tab_act(&mut self, window: &mut Window, cx: &mut App) {
@@ -138,14 +142,15 @@ impl WorkItem for TerminalItem {
             (_, true) => "You have it now. ",
             _ => "",
         };
-        // The badge is not seen while another tab is on screen.
-        let lead = if asked { TabLead::Waiting(IconName::Bot) } else { TabLead::Icon(IconName::Bot) };
         TabLook {
             label: self.title(),
             description: None,
             mark: None,
             tooltip: (self.label.borrow().full(), by.as_ref().map(|by| format!("{state}{}", whose(by)))),
-            lead: by.map(|_| lead),
+            lead: match asked {
+                true => Some(TabLead::Waiting(IconName::Bot)),
+                false => tab.agents_have_it().then_some(TabLead::Icon(IconName::Bot)),
+            },
             icon_only: None,
         }
     }

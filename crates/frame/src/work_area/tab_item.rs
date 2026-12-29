@@ -19,9 +19,15 @@ use super::tab_strip::STRIP_HEIGHT;
 
 /// The gap before a description or a lock.
 const AFTER_LABEL: f32 = 6.;
+const TAB_HEIGHT: f32 = 28.;
+pub(super) const TAB_INSET_Y: f32 = (STRIP_HEIGHT - TAB_HEIGHT) / 2.;
+const TAB_SPACING: f32 = 4.;
 
 /// What the temporary tab's box adds to its width.
 pub(super) const PREVIEW_ROOM: f32 = 4.;
+
+/// The box of the temporary tab lies inside the card's border and the focus outline, so each of the three is seen.
+const BOX_INSET: f32 = 2.;
 
 /// The last line of the temporary tab's tooltip.
 const TEMPORARY_HINT: &str = "Temporary: the next file you click opens here. Double-click to keep it.";
@@ -37,7 +43,7 @@ impl WorkArea {
         panel: &Panel,
         item: ItemId,
         active: bool,
-        top_line: u32,
+        focused_panel: bool,
         pose: Pose,
         window: &Window,
         cx: &mut Context<Self>,
@@ -60,12 +66,19 @@ impl WorkArea {
         self.drawn.tab(item, &look, glyph, close_tooltip);
 
         let lead = match look.lead {
-            Some(TabLead::Icon(icon)) => Some((icon, theme::FG_MUTED)),
-            Some(TabLead::Waiting(icon)) => Some((icon, theme::WARNING)),
+            Some(TabLead::Icon(icon)) => Some((icon, theme::FG_MUTED, false)),
+            Some(TabLead::Waiting(icon)) => Some((icon, theme::WARNING, true)),
             _ => None,
         };
-        let lead = lead.map(|(icon, tint)| {
-            div().flex_none().mr(px(4.)).child(Icon::new(icon).size(px(12.)).text_color(rgb(tint)))
+        let lead = lead.map(|(icon, tint, asks)| {
+            let sign =
+                || div().id("tab-asks").test_support().text_color(rgb(tint)).font_weight(FontWeight::BOLD).child("?");
+            h_flex()
+                .flex_none()
+                .mr(px(4.))
+                .gap(px(1.))
+                .child(Icon::new(icon).size(px(12.)).text_color(rgb(tint)))
+                .when(asks, |lead| lead.child(sign()))
         });
         let plain = look.description.is_none() && look.mark != Some(TabMark::ReadOnly);
         let label = div()
@@ -104,6 +117,24 @@ impl WorkArea {
                 .child(self.drawn.probe(Part::Lock(item)))
         });
         let dot_color = if active { theme::FG_STRONG } else { theme::FG };
+        let background = match (active, focused_panel, hovered) {
+            (true, true, _) => theme::LIST_ACTIVE,
+            (true, false, _) => theme::TAB_INACTIVE_PANEL,
+            (false, _, true) => theme::LIST_HOVER,
+            (false, _, false) => theme::BG_CHROME,
+        };
+        let border = if active && focused_panel { theme::ACCENT } else { theme::WIDGET_BORDER };
+        let card = div()
+            .id(("tab-card", if active { border } else { 0 }))
+            .test_support()
+            .absolute()
+            .left_0()
+            .right(px(TAB_SPACING))
+            .top(px(TAB_INSET_Y))
+            .h(px(TAB_HEIGHT))
+            .rounded(px(6.))
+            .bg(rgb(background))
+            .when(active, |card| card.border_1().border_color(rgb(border)));
 
         let face = h_flex()
             .id(format!("tab-face-{}", item.0))
@@ -111,38 +142,32 @@ impl WorkArea {
             .flex_auto()
             .min_w_0()
             .h_full()
-            .pl(px(if preview { 13. } else { 12. }))
-            .pr(px(if preview { 9. } else { 6. }))
+            .pl(px(if preview { 12. } else { 10. }))
+            .pr(px(if preview { 10. } else { 8. }))
             .gap(px(4.))
             .items_center()
             .relative()
-            .border_r_1()
-            .border_color(rgb(theme::BORDER))
-            // The active tab is joined to the terminal: no bottom border.
-            .when(!active, |tab| tab.border_b_1())
-            .bg(rgb(if active || hovered { theme::BG_MAIN } else { theme::BG_CHROME }))
+            .when(pose.lift != Lift::Lifted, |tab| tab.child(card))
             .text_size(px(13.))
             .text_color(rgb(match (active, hovered) {
                 (true, _) => theme::FG_STRONG,
                 (false, true) => theme::FG,
                 (false, false) => theme::FG_MUTED,
             }))
-            .child(self.drawn.probe_box(Part::Tab(item), px(1.), px(if active { 0. } else { 1. })))
+            .child(self.drawn.probe(Part::Tab(item)))
             .when(theme::focus_visible(&self.tabs[&item].focus, window, cx), |tab| {
-                tab.child(theme::focus_outline(format!("focus-tab-{}", item.0)))
-            })
-            // A square line would stick out of the lifted tab's round corners; its border is the accent there.
-            .when(active && pose.lift != Lift::Lifted, |tab| {
                 tab.child(
                     div()
-                        .id(("tab-top-line", top_line))
+                        .id(format!("focus-tab-{}", item.0))
                         .test_support()
                         .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(1.))
-                        .bg(rgb(top_line)),
+                        .left(px(1.))
+                        .right(px(TAB_SPACING + 1.))
+                        .top(px(TAB_INSET_Y + 1.))
+                        .h(px(TAB_HEIGHT - 2.))
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(rgb(theme::ACCENT)),
                 )
             })
             .when(preview, |tab| {
@@ -151,13 +176,13 @@ impl WorkArea {
                         .id("tab-box")
                         .test_support()
                         .absolute()
-                        .left(px(4.))
-                        .right(px(4.))
-                        .top(px(5.))
-                        .h(px(STRIP_HEIGHT - 10.))
+                        .left(px(BOX_INSET))
+                        .right(px(TAB_SPACING + BOX_INSET))
+                        .top(px(TAB_INSET_Y + BOX_INSET))
+                        .h(px(TAB_HEIGHT - 2. * BOX_INSET))
+                        .rounded(px(4.))
                         .border_1()
-                        .border_color(rgb(theme::ICON_INACTIVE))
-                        .rounded(px(5.)),
+                        .border_color(rgb(theme::ICON_INACTIVE)),
                 )
             })
             .child(match self.rename_field(item, cx) {
@@ -216,7 +241,7 @@ impl WorkArea {
                                 .child(
                                     div()
                                         .relative()
-                                        .child(Icon::new(IconName::Close).size_4())
+                                        .child(Icon::new(IconName::Close).size(px(14.)))
                                         .child(self.drawn.probe(Part::Glyph(item))),
                                 )
                                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.forget_press()))
@@ -233,7 +258,7 @@ impl WorkArea {
             .id(format!("tab-{}", item.0))
             .test_support()
             .h(px(STRIP_HEIGHT))
-            .flex_shrink(1.)
+            .flex_shrink(0.)
             // The box takes its room from the padding, so that a long name keeps the room of an ordinary tab.
             .min_w(px(if preview { 80. + PREVIEW_ROOM } else { 80. }))
             .max_w(px(if preview { 200. + PREVIEW_ROOM } else { 200. }))
@@ -281,10 +306,6 @@ impl WorkArea {
                     })
                     .build(window, cx)
                 })
-            })
-            // The strip's bottom line, where the face has left the slot.
-            .when(pose.shift != px(0.), |slot| {
-                slot.child(div().absolute().left_0().bottom_0().w_full().h(px(1.)).bg(rgb(theme::BORDER)))
             })
             .child(posed(face, pose, active, cx))
     }

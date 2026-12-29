@@ -63,6 +63,11 @@ impl AgentsView {
             return self.close(window, cx);
         }
         self.open = true;
+        let close = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.close(window, cx);
+            true
+        };
+        theme::menu::closes_with_the_menus(cx.weak_entity(), close, window, cx);
         if let Some(agents) = self.window.upgrade() {
             agents.refresh(cx);
         }

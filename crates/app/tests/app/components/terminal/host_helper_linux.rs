@@ -123,9 +123,14 @@ struct Helper {
 
 impl Helper {
     fn start() -> Helper {
+        Helper::start_by(Command::new(HELPER))
+    }
+
+    /// `command` with the helper's arguments behind its own is or becomes the helper.
+    fn start_by(mut command: Command) -> Helper {
         let root = tempfile::tempdir().unwrap();
         let runtime = folder(root.path(), "rt", 0o700);
-        let child = Command::new(HELPER)
+        let child = command
             .arg("--runtime")
             .arg(&runtime)
             .envs(temp_home_env(root.path()))
@@ -213,6 +218,18 @@ fn the_client_starts_the_real_helper_and_a_session_over_it_echoes() {
     drop(session);
     drop(link);
     wait_until(LIMIT, "the helper's end", || std::fs::read_dir(&runtime).unwrap().next().is_none());
+}
+
+// Breaks (bug): what the program that started the window left open reaches every shell of its host.
+#[test]
+fn a_descriptor_the_helper_inherits_reaches_no_shell() {
+    let mut leaking = Command::new("/bin/sh");
+    leaking.args(["-c", r#"exec 7</dev/null; exec "$0" "$@""#, HELPER]);
+    let mut helper = Helper::start_by(leaking);
+    let open = |pid: u32| std::fs::symlink_metadata(format!("/proc/{pid}/fd/7")).is_ok();
+    let (_link, session) = helper.open();
+    let shell = shell_pid(&session);
+    assert!(!open(shell), "the shell has the descriptor");
 }
 
 // Breaks: the helper dies at once on a signal and leaves the user's programs running with no window.

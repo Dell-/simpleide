@@ -142,7 +142,7 @@ fn a_kept_active_tab_past_the_strips_edge_is_in_view_after_the_folder_is_opened_
     scratch();
     let (_guard, folder) = dir();
     let open_narrow = |cx: &mut TestAppContext| {
-        open_chosen_sized(cx, size(px(640.), px(800.)), layout_keep::ALL, &Choices::all_on(), Some(&folder))
+        open_keeping_sized(cx, size(px(640.), px(800.)), layout_keep::ALL, Some(&folder))
     };
     let first = open_narrow(cx);
     for _ in 0..8 {

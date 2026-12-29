@@ -278,24 +278,21 @@ impl AppWindow {
                     });
                 }
             };
+            // Closed here: the kit's own close on Enter gives the focus back late, and only if nothing took it.
             let enter = {
-                let (this, accept, discard) = (this.clone(), accept.clone(), discard.clone());
-                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    let answer = if accept.is_focused(window) {
-                        Answer::Accept
+                let (accept, discard) = (accept.clone(), discard.clone());
+                let on_accept = answer(Answer::Accept);
+                let on_discard = answer(Answer::Discard);
+                let on_cancel = answer(Answer::Cancel);
+                move |click: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    if accept.is_focused(window) {
+                        on_accept(click, window, cx);
                     } else if discard.is_focused(window) {
-                        Answer::Discard
+                        on_discard(click, window, cx);
                     } else {
-                        Answer::Cancel
-                    };
-                    let ended = this.update(cx, |this, cx| {
-                        let ends = this.answer_ends_question(answer, window, cx);
-                        if ends {
-                            this.close_question_ended(answer != Answer::Cancel, window, cx);
-                        }
-                        ends
-                    });
-                    ended.unwrap_or(true)
+                        on_cancel(click, window, cx);
+                    }
+                    false
                 }
             };
             let dismissed = {

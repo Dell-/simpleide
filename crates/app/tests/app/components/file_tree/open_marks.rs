@@ -255,8 +255,8 @@ fn the_mark_ends_the_row_after_the_link_icon_and_the_name_is_cut_earlier(cx: &mu
         let row = app.row_index(name, cx);
         let (row, mark) = (app.bounds_of(("row", row), cx), app.open_mark_bounds(name, cx));
         assert_eq!(mark.size.width, px(14.));
-        assert_eq!(mark.right(), row.right() - px(8.), "{name}: the link icon's margin");
-        assert!(mark.left() >= row.left() && mark.right() <= tree.right() - px(14.), "{name}: clear of the slider");
+        assert_eq!(mark.right(), row.right() - px(4.), "{name}: the link icon's margin");
+        assert!(mark.left() >= row.left() && mark.right() <= tree.right() - px(12.), "{name}: clear of the slider");
     }
     let link = app.bounds_of(("link", app.row_index("a-link", cx)), cx);
     assert!(link.right() < app.open_mark_bounds("a-link", cx).left(), "after the link icon");

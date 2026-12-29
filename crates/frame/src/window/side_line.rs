@@ -2,19 +2,20 @@
 
 use super::*;
 
+pub(super) const SIDEBAR_GAP: f32 = 5.;
+
 impl AppWindow {
     pub(super) fn side_line(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div()
             .id("side-divider")
             .test_support()
-            .w(px(4.))
-            .ml(px(0.))
-            .mr(px(-4.))
+            .w(px(SIDEBAR_GAP))
+            .ml(px(-SIDEBAR_GAP))
             .h_full()
             .flex_none()
             .cursor_col_resize()
-            .when(self.side_drag, |d| d.bg(rgb(0x007fd4)))
-            .hover(|d| d.bg(rgb(0x007fd4)))
+            .when(self.side_drag, |d| d.bg(rgb(theme::ACCENT)))
+            .hover(|d| d.bg(rgb(theme::ACCENT)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseDownEvent, _, cx| {
@@ -57,7 +58,7 @@ impl AppWindow {
         if event.pressed_button != Some(MouseButton::Left) {
             return self.drop_side_line(cx);
         }
-        let most = (f32::from(window.viewport_size().width) - 300.).max(160.);
+        let most = (f32::from(window.viewport_size().width) - 300. - theme::PANEL_EDGE_INSET).max(160.);
         self.side_width = f32::from(event.position.x).clamp(160., most);
         cx.notify();
     }

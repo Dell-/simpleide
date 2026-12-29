@@ -1,9 +1,11 @@
 //! The tree as data: only listed folders have children; commands return the listings they need.
 
+mod hiding;
+
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use crate::{DiskChange, Entry, EntryKind, ListError, RelPath};
+use crate::{DiskChange, Entry, EntryKind, Hidden, HideRules, ListError, RelPath, sort_entries};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoadState {
@@ -52,8 +54,16 @@ pub struct Row {
     pub selected: bool,
     /// Where a link points.
     pub target: Option<String>,
-    /// Set on the one message row below an expanded folder that cannot be read: why.
-    pub message: Option<std::io::ErrorKind>,
+    pub hidden: Hidden,
+    /// Set on the one message row below an expanded folder that shows no entry though it is not empty.
+    pub message: Option<Message>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Message {
+    CannotRead(std::io::ErrorKind),
+    /// How many entries the folder holds, all of them hidden.
+    OnlyHidden(usize),
 }
 
 struct Folder {
@@ -83,6 +93,8 @@ pub struct FileTree {
     next_ticket: u64,
     /// The kept folders still to expand, by the folder above them, whose listing each waits for.
     wanted: HashMap<RelPath, Vec<RelPath>>,
+    shows_hidden: bool,
+    hide_rules: HideRules,
 }
 
 impl Default for FileTree {
@@ -93,7 +105,14 @@ impl Default for FileTree {
 
 impl FileTree {
     pub fn new() -> Self {
-        Self { folders: HashMap::new(), selected: None, next_ticket: 1, wanted: HashMap::new() }
+        Self {
+            folders: HashMap::new(),
+            selected: None,
+            next_ticket: 1,
+            wanted: HashMap::new(),
+            shows_hidden: false,
+            hide_rules: HideRules::default(),
+        }
     }
 
     /// Asks for the listing of the open folder itself.
@@ -290,30 +309,124 @@ impl FileTree {
         self.selected = Some(path.to_path_buf());
     }
 
+    pub fn shows_hidden(&self) -> bool {
+        self.shows_hidden
+    }
+
+    /// A selected row that goes gives the selection to the next one that stays, else to the one before.
+    pub fn show_hidden(&mut self, show: bool) {
+        if !show && let Some(heir) = self.heir(|path| self.hides_any_part(path)) {
+            self.selected = Some(heir);
+        }
+        self.shows_hidden = show;
+    }
+
+    /// The row to take the selection from a selected one that `goes`: the next that stays, else the one before.
+    pub fn heir(&self, goes: impl Fn(&Path) -> bool) -> Option<RelPath> {
+        let rows = self.visible_rows();
+        let at = rows.iter().position(|row| row.selected)?;
+        if !goes(&rows[at].path) {
+            return None;
+        }
+        let stays = |row: &&Row| !goes(&row.path);
+        let heir = rows[at..].iter().find(stays).or_else(|| rows[..at].iter().rev().find(stays));
+        heir.map(|row| row.path.clone())
+    }
+
+    /// Follows a rename before any listing shows it: the entry, what is expanded below it and the selection move along.
+    /// Returns the listings to ask for again, those under way having been for the old paths.
+    pub fn renamed(&mut self, from: &Path, to: &Path) -> Vec<LoadRequest> {
+        let moved = |path: &Path| {
+            let below = path.strip_prefix(from).ok()?;
+            Some(if below.as_os_str().is_empty() { to.to_path_buf() } else { to.join(below) })
+        };
+        let entry = from.parent().zip(from.file_name()).and_then(|(dir, name)| {
+            let children = &mut self.folders.get_mut(dir)?.children;
+            let at = children.iter().position(|e| name == e.name.as_str())?;
+            Some(children.remove(at))
+        });
+        if let Some(mut entry) = entry
+            && let Some((dir, name)) = to.parent().zip(to.file_name())
+            && let Some(folder) = self.folders.get_mut(dir)
+        {
+            entry.name = name.to_string_lossy().into_owned();
+            folder.children.push(entry);
+            sort_entries(&mut folder.children);
+        }
+        let below: Vec<RelPath> = self.folders.keys().filter(|path| path.starts_with(from)).cloned().collect();
+        let mut requests = Vec::new();
+        for path in below {
+            let Some((folder, path)) = self.folders.remove(&path).zip(moved(&path)) else { continue };
+            let loading = folder.state == LoadState::Loading;
+            self.folders.insert(path.clone(), folder);
+            if loading {
+                requests.push(self.request(&path));
+            }
+        }
+        if let Some(selected) = self.selected.as_deref().and_then(moved) {
+            self.selected = Some(selected);
+        }
+        requests
+    }
+
+    /// Whether a folder that is shown holds an entry whose name is hidden.
+    pub fn anything_hidden(&self) -> bool {
+        self.holds_hidden(Path::new(""))
+    }
+
+    fn holds_hidden(&self, dir: &Path) -> bool {
+        let Some(folder) = self.folders.get(dir).filter(|folder| folder.expanded) else { return false };
+        folder.children.iter().any(|entry| {
+            let path = dir.join(&entry.name);
+            self.hide_rules.hides(&path, entry.system_hidden) || entry.kind.is_folder() && self.holds_hidden(&path)
+        })
+    }
+
+    /// The open folder shows nothing because all it holds is hidden: how many entries.
+    pub fn root_only_hidden(&self) -> Option<usize> {
+        self.folders.get(Path::new("")).and_then(|folder| self.only_hidden(Path::new(""), folder))
+    }
+
+    fn only_hidden(&self, dir: &Path, folder: &Folder) -> Option<usize> {
+        let hidden = |entry: &Entry| self.hide_rules.hides(&dir.join(&entry.name), entry.system_hidden);
+        let all = !self.shows_hidden && !folder.children.is_empty() && folder.children.iter().all(hidden);
+        all.then_some(folder.children.len())
+    }
+
     /// The entries that are visible, top to bottom.
     pub fn rows(&self) -> Vec<Row> {
         self.collect_rows(false)
     }
 
-    /// The rows with the message rows of unreadable folders, top to bottom.
+    /// The rows with the message rows, top to bottom.
     pub fn visible_rows(&self) -> Vec<Row> {
         self.collect_rows(true)
     }
 
     fn collect_rows(&self, messages: bool) -> Vec<Row> {
         let mut rows = Vec::new();
-        self.push_rows(Path::new(""), 0, messages, &mut rows);
+        self.push_rows(Path::new(""), 0, messages, false, &mut rows);
         rows
     }
 
-    fn push_rows(&self, dir: &Path, depth: usize, messages: bool, rows: &mut Vec<Row>) {
+    fn push_rows(&self, dir: &Path, depth: usize, messages: bool, inside: bool, rows: &mut Vec<Row>) {
         let Some(folder) = self.folders.get(dir) else { return };
-        if let (true, Some(kind)) = (messages, folder.error) {
-            rows.push(self.message_row(dir, depth, kind));
+        // The open folder itself has no row to put the count below: `root_only_hidden`.
+        let only_hidden = || self.only_hidden(dir, folder).filter(|_| depth > 0).map(Message::OnlyHidden);
+        if let (true, Some(message)) = (messages, folder.error.map(Message::CannotRead).or_else(only_hidden)) {
+            rows.push(self.message_row(dir, depth, message));
             return;
         }
         for entry in &folder.children {
             let path = dir.join(&entry.name);
+            let hidden = match () {
+                () if self.hide_rules.hides(&path, entry.system_hidden) => Hidden::Listed,
+                () if inside => Hidden::Inside,
+                () => Hidden::No,
+            };
+            if hidden != Hidden::No && !self.shows_hidden {
+                continue;
+            }
             let own = entry.kind.is_folder().then(|| self.folders.get(&path)).flatten();
             rows.push(Row {
                 name: entry.name.clone(),
@@ -323,17 +436,18 @@ impl FileTree {
                 state: own.map_or(LoadState::NotLoaded, |f| f.state),
                 selected: self.selected.as_deref() == Some(path.as_path()),
                 target: entry.target.clone(),
+                hidden,
                 message: None,
                 path: path.clone(),
             });
             if own.is_some_and(|f| f.expanded) {
-                self.push_rows(&path, depth + 1, messages, rows);
+                self.push_rows(&path, depth + 1, messages, hidden != Hidden::No, rows);
             }
         }
     }
 
     /// The row's path ends in a name no file can have, so it never equals an entry's path.
-    fn message_row(&self, dir: &Path, depth: usize, kind: std::io::ErrorKind) -> Row {
+    fn message_row(&self, dir: &Path, depth: usize, message: Message) -> Row {
         let path = dir.join("\0");
         Row {
             name: String::new(),
@@ -343,7 +457,8 @@ impl FileTree {
             state: LoadState::Loaded,
             selected: self.selected.as_deref() == Some(path.as_path()),
             target: None,
-            message: Some(kind),
+            hidden: Hidden::No,
+            message: Some(message),
             path,
         }
     }
@@ -402,7 +517,8 @@ impl FileTree {
     }
 
     /// Opens the folders above `target` that are listed and selects it (a folder too, which it expands). A folder still
-    /// being listed makes it wait; a path the listings do not hold changes nothing but the folders opened on the way.
+    /// being listed makes it wait; a path the listings do not hold changes nothing but the folders opened on the way. A
+    /// hidden target makes the tree show the hidden entries.
     pub fn reveal(&mut self, target: &Path) -> Reveal {
         let mut dir = RelPath::new();
         let mut parts = target.components().peekable();
@@ -419,6 +535,7 @@ impl FileTree {
             let last = parts.peek().is_none();
             if last {
                 self.selected = Some(path.clone());
+                self.shows_hidden |= self.hides_any_part(target);
             }
             if !self.is_folder(&path) {
                 return Reveal::Done;
@@ -456,7 +573,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn entry(name: &str, kind: EntryKind) -> Entry {
-        Entry { name: name.into(), kind, target: None }
+        Entry { name: name.into(), kind, target: None, system_hidden: name.starts_with('.') }
     }
 
     fn loaded_root() -> FileTree {
@@ -505,6 +622,111 @@ mod tests {
         assert_eq!(tree.rows().len(), 2);
         assert_eq!(tree.toggle(Path::new("src")), None);
         assert_eq!(tree.rows().len(), 4);
+    }
+
+    /// `.git` with `config` inside, `docs` with only `Thumbs.db`, `a.txt`; `.git` and `docs` are expanded.
+    fn with_hidden() -> FileTree {
+        let mut tree = FileTree::new();
+        let root = tree.root_request();
+        let entries =
+            vec![entry(".git", Folder), entry(".github", Folder), entry("docs", Folder), entry("a.txt", File)];
+        finish(&mut tree, &root.path, Ok(entries));
+        for (folder, inside) in [(".git", "config"), ("docs", "Thumbs.db")] {
+            tree.toggle(Path::new(folder));
+            finish(&mut tree, Path::new(folder), Ok(vec![entry(inside, File)]));
+        }
+        tree
+    }
+
+    // Breaks (bug): a project's own dot folder is hidden, or version control's shows; showing changes which folders are open.
+    #[test]
+    fn the_listed_names_are_hidden_until_they_are_shown_and_then_marked() {
+        let mut tree = with_hidden();
+        assert!(!tree.shows_hidden());
+        assert_eq!(names(&tree), [(".github".into(), 0), ("docs".into(), 0), ("a.txt".into(), 0)]);
+        tree.show_hidden(true);
+        let marks: Vec<_> = tree.rows().into_iter().map(|r| (r.name, r.hidden)).collect();
+        assert_eq!(
+            marks,
+            [
+                (".git".to_string(), Hidden::Listed),
+                ("config".to_string(), Hidden::Inside),
+                (".github".to_string(), Hidden::No),
+                ("docs".to_string(), Hidden::No),
+                ("Thumbs.db".to_string(), Hidden::Listed),
+                ("a.txt".to_string(), Hidden::No),
+            ]
+        );
+        tree.show_hidden(false);
+        assert_eq!(names(&tree).len(), 3);
+    }
+
+    // Breaks (bug): Hide leaves the row, or the selection on a row that is gone; an entry hidden by its path alone takes
+    // one of the same name with it.
+    #[test]
+    fn a_new_rule_acts_at_once_and_hands_the_selection_on() {
+        let mut tree = with_hidden();
+        tree.select(Path::new("docs"));
+        let hidden = tree.hide_rules().hiding(Path::new("docs"), false).expect("a plain path");
+        tree.set_hide_rules(HideRules::new(tree.hide_rules().global().clone(), hidden));
+        assert_eq!(names(&tree), [(".github".into(), 0), ("a.txt".into(), 0)]);
+        assert!(tree.rows().iter().any(|row| row.selected && row.name == "a.txt"));
+        tree.show_hidden(true);
+        let docs = tree.rows().into_iter().find(|row| row.name == "docs").expect("shown again");
+        assert_eq!((docs.hidden, docs.expanded), (Hidden::Listed, true));
+    }
+
+    // Breaks (bug): an open folder that holds only hidden entries looks empty.
+    #[test]
+    fn a_folder_with_only_hidden_entries_says_how_many() {
+        let mut tree = with_hidden();
+        let messages = |tree: &FileTree| tree.visible_rows().into_iter().filter_map(|r| r.message).collect::<Vec<_>>();
+        assert_eq!(messages(&tree), [Message::OnlyHidden(1)]);
+        assert_eq!(tree.root_only_hidden(), None);
+        tree.show_hidden(true);
+        assert_eq!(messages(&tree), []);
+
+        let mut bare = FileTree::new();
+        let root = bare.root_request();
+        finish(&mut bare, &root.path, Ok(vec![entry(".git", Folder), entry(".DS_Store", File)]));
+        assert_eq!(bare.root_only_hidden(), Some(2));
+        assert!(!bare.root_is_empty() && bare.visible_rows().is_empty());
+        bare.show_hidden(true);
+        assert_eq!(bare.root_only_hidden(), None);
+    }
+
+    // Breaks (bug): the keys act on a row that is not there; a selection that stays visible jumps.
+    #[test]
+    fn hiding_moves_the_selection_of_a_hidden_row_to_the_next_one() {
+        let mut tree = with_hidden();
+        for (selected, after) in [(".git/config", ".github"), ("docs/Thumbs.db", "a.txt"), ("docs", "docs")] {
+            tree.show_hidden(true);
+            tree.select(Path::new(selected));
+            tree.show_hidden(false);
+            assert_eq!(tree.selected.as_deref(), Some(Path::new(after)), "{selected}");
+        }
+    }
+
+    // Breaks (bug): "Show Open File in Tree" does nothing for a hidden file, or shows everything for a visible one.
+    #[test]
+    fn revealing_a_hidden_path_shows_the_hidden_ones() {
+        let mut tree = with_hidden();
+        assert_eq!(tree.reveal(Path::new("a.txt")), Reveal::Done);
+        assert_eq!(tree.reveal(Path::new(".git/gone")), Reveal::Done);
+        assert!(!tree.shows_hidden());
+        assert_eq!(tree.reveal(Path::new(".git/config")), Reveal::Done);
+        assert!(tree.shows_hidden() && tree.rows().iter().any(|r| r.selected && r.name == "config"));
+    }
+
+    // Breaks (bug): the button says that nothing is hidden while something is, or counts what a closed folder holds.
+    #[test]
+    fn only_the_folders_shown_count_for_whether_anything_is_hidden() {
+        let mut tree = loaded_root();
+        tree.toggle(Path::new("src"));
+        finish(&mut tree, Path::new("src"), Ok(vec![entry(".svn", Folder), entry("b", File)]));
+        assert!(tree.anything_hidden());
+        tree.toggle(Path::new("src"));
+        assert!(!tree.anything_hidden());
     }
 
     #[test]
@@ -725,7 +947,7 @@ mod tests {
         let rows = tree.visible_rows();
         assert_eq!(rows.len(), 3);
         let message = &rows[1];
-        assert_eq!(message.message, Some(std::io::ErrorKind::PermissionDenied));
+        assert_eq!(message.message, Some(Message::CannotRead(std::io::ErrorKind::PermissionDenied)));
         assert_eq!(message.depth, 1);
         assert_eq!(rows[0].message, None);
         assert_eq!(tree.rows().len(), 2, "rows() lists entries only");

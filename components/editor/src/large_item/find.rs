@@ -261,7 +261,7 @@ impl LargeView {
         }
     }
 
-    fn step(&mut self, forwards: bool) {
+    pub(crate) fn step(&mut self, forwards: bool) {
         // The thread drops it.
         if self.gone {
             return;

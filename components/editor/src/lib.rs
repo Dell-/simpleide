@@ -9,9 +9,9 @@ mod follow;
 mod highlighter;
 mod hold;
 mod image_item;
-mod keys;
 mod large_item;
 mod notice_bar;
+mod shortcuts;
 mod showing;
 mod text_item;
 mod text_menu;
@@ -20,7 +20,7 @@ mod watch;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use contract::points::{AppSetup, FileOpener, FolderOpened, Home, ItemKind, NewItem, PanelSize, WindowClose};
+use contract::points::{FileOpener, FolderOpened, Home, ItemKind, NewItem, PanelSize, Shortcuts, WindowClose};
 use contract::{
     AddMode, Component, Contributes, FileRequest, ItemKey, Notice, Opening, Placement, Point, Ports, Start, Tone,
     WindowParts,
@@ -64,7 +64,7 @@ pub const COMPONENT: Component = Component {
     id: "editor",
     name: "Editor",
     icon: IconName::FolderOpen,
-    written_for: 6,
+    written_for: 8,
     can_run: None,
     keeps: None,
     requires: &[],
@@ -72,7 +72,7 @@ pub const COMPONENT: Component = Component {
     contributes: &[
         Contributes { point: ItemKind::ID, what: "Work area: Editor panels" },
         Contributes { point: FileOpener::ID, what: "Opens a file in an Editor tab" },
-        Contributes { point: AppSetup::ID, what: "App-wide setup: Save on Ctrl+S, the large file view's keys" },
+        Contributes { point: Shortcuts::ID, what: "Settings: the Editor section of the keyboard shortcuts" },
         Contributes { point: FolderOpened::ID, what: "Open folder: unsaved edits come back, a page can open in a browser" },
         Contributes { point: WindowClose::ID, what: "Window close: keeps the unsaved edits" },
     ],
@@ -93,7 +93,7 @@ fn start(start: &mut Start) {
         panel_actions: &[],
     });
     start.contribute::<FileOpener>(FileOpener { kind: "editor", open });
-    start.contribute::<AppSetup>(keys::setup);
+    start.contribute::<Shortcuts>(shortcuts::SHORTCUTS);
     let home = start.facts().app_home().inspect_err(|why| log::warn!("unsaved edits are not kept: {why}")).ok();
     let browsers = Places::new(|name| start.facts().var(name));
     start.contribute::<FolderOpened>(Rc::new(move |_, parts, _, _| {

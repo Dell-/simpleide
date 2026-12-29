@@ -11,8 +11,8 @@ const OWN: &str = "0.3.0";
 /// space left of the pill (exactly, at the 12 px gap) and is not cut; 80 characters is the smallest round number that
 /// cuts there.
 const LONG_NAME: usize = 80;
-/// A title of about 1070 px in the headless font at 1280 px: past the centred limit, within the moved-left one.
-const MOVING_NAME: usize = 130;
+/// A title of about 1034 px in the headless font at 1280 px: past the centred limit, within the moved-left one.
+const MOVING_NAME: usize = 125;
 
 pub(crate) fn v(text: &str) -> Version {
     Version::parse(text).unwrap()
@@ -333,7 +333,7 @@ fn a_title_that_fits_stays_centred_and_a_longer_one_moves_left_to_keep_the_gap_w
     let bar = (12. + app.controls_left(cx)) / 2.;
     assert!((centre - bar).abs() <= 1., "centred over the bar's area: {centre} against {bar}");
 
-    // At 1280 px the longest centred title ends 12 px before the target at about 940 px; this one is 1070 px: too
+    // At 1280 px the longest centred title ends 12 px before the target at about 940 px; this one is 1034 px: too
     // long to stay centred, short enough to fit when moved left.
     let (_g, parent) = dir();
     let folder = parent.join("f".repeat(MOVING_NAME));

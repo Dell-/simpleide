@@ -2,6 +2,8 @@
 //! real `sleep` processes. The same pid lives after every way of cancelling and is gone within 2 s after a confirm;
 //! the Restart popover reads a background-only terminal as running.
 
+#![cfg(target_os = "linux")]
+
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
@@ -29,7 +31,6 @@ fn stays_alive(pid: u32, app: &Fixture, cx: &mut TestAppContext) {
 // Breaks: a way of cancelling that still ends the shell's process group (the close still happens, then the popover
 // is only decoration). A bug. After each way the same `sleep` pid is alive, and the question names the
 // real program: "sleep is running in sh 1."
-#[cfg(target_os = "linux")]
 #[gpui_kit::test]
 fn the_same_sleep_lives_after_every_way_of_cancelling(cx: &mut TestAppContext) {
     let (_guard, folder) = folder_with_go();
@@ -55,7 +56,6 @@ fn the_same_sleep_lives_after_every_way_of_cancelling(cx: &mut TestAppContext) {
 // Breaks: typed letters reach the shell while the popover is open (the keyboard is not the popover's), Enter right
 // after opening does not cancel, or Space on Close Terminal does not end the group within 2 s and close the tab. A
 // bug.
-#[cfg(target_os = "linux")]
 #[gpui_kit::test]
 fn keys_stay_in_the_popover_enter_cancels_and_space_on_close_terminal_ends_the_group(cx: &mut TestAppContext) {
     let (_guard, folder) = folder_with_go();
@@ -80,7 +80,6 @@ fn keys_stay_in_the_popover_enter_cancels_and_space_on_close_terminal_ends_the_g
 // Breaks: the hook is missed, the question does not list both real terminals, a way of cancelling ends a shell, or
 // Close Window leaves a process group behind. A bug. Expected: Cancel, Escape and the
 // overlay keep both pids; Close Window leaves no process group within 2 s. The title bar's button is the way in for the confirm.
-#[cfg(target_os = "linux")]
 #[gpui_kit::test]
 fn the_windows_question_keeps_both_sleeps_until_close_window_ends_them_within_two_seconds(cx: &mut TestAppContext) {
     let (_guard, folder) = folder_with_go();
@@ -127,7 +126,6 @@ const BACKGROUND_ROW: &str = "sleep is running in the background in sh 1.";
 // Breaks: the Restart popover reads a terminal with only `sleep 100 &` as idle ("No program is running"), or its
 // words changed. A bug (expected: "sleep is running in the background in sh 1.", from the
 // terminal's busy_probe through the frame's row builder).
-#[cfg(target_os = "linux")]
 #[gpui_kit::test]
 fn the_restart_popover_reads_a_background_only_terminal_as_running(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
@@ -161,7 +159,6 @@ fn the_restart_popover_reads_a_background_only_terminal_as_running(cx: &mut Test
 
 // Breaks: Close All asks tab by tab or not at all, a way of cancelling ends a shell, or Close Terminals leaves
 // a program running.
-#[cfg(target_os = "linux")]
 #[gpui_kit::test]
 fn close_all_asks_once_and_close_terminals_ends_every_program(cx: &mut TestAppContext) {
     let (_guard, folder) = folder_with_go();

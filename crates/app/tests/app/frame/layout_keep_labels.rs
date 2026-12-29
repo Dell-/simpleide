@@ -17,6 +17,8 @@ pub(super) fn open_shell(
     shell: &str,
     folder: &Path,
 ) -> Fixture {
+    cx.run_until_parked();
+    accept(state, folder);
     let variables = [("HOME", state.as_os_str())];
     open_with_variables(cx, components, &variables, shell, folder)
 }
@@ -72,7 +74,8 @@ pub(crate) fn seed_bytes(folder: &Path, bytes: &[u8]) -> PathBuf {
 pub(crate) fn seed_older(home: &Path, folder: &Path, text: &str) -> PathBuf {
     let variable = |name: &str| (name == "HOME").then(|| home.into());
     let file = workbench::private_file::folder_file(&variable, "layouts", folder).unwrap();
-    workbench::private_file::write_file(&file, text).unwrap();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, text).unwrap();
     file
 }
 

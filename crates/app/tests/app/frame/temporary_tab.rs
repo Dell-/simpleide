@@ -1,7 +1,7 @@
 //! The temporary (preview) tab stands first and looks different.
 
 use contract::Opening;
-use gpui_kit::{Bounds, Pixels};
+use gpui_kit::{Bounds, Hsla, Pixels, rgb};
 
 use ::frame::test_support::{DrawnRect, DrawnTab};
 
@@ -166,12 +166,14 @@ fn an_unsteady_click_after_the_gap_selects_the_pressed_tab(cx: &mut TestAppConte
     assert_eq!(app.order(panel, cx), ["d.txt", "a.txt", "b.txt", "c.txt"]);
 }
 
-/// The box of the temporary tab: 4 px inside the tab's sides (its right one is a 1 px line), 5 px from the strip's top
-/// and bottom.
+/// The box lies in the tab's card, inside its border and the focus outline.
 fn assert_boxed(app: &Fixture, tab: &DrawnTab, what: &str, cx: &mut TestAppContext) {
     let boxed = rect_of(app, "tab-box", cx).unwrap_or_else(|| panic!("{what}: no box"));
-    let expected = DrawnRect { x: tab.rect.x + 4., y: tab.rect.y + 5., w: tab.rect.w - 9., h: 25. };
+    let expected = DrawnRect { x: tab.rect.x + 2., y: tab.rect.y + 5.5, w: tab.rect.w - 8., h: 24. };
     assert_eq!(boxed, expected, "{what}");
+    let line: Hsla = rgb(theme::ICON_INACTIVE).into();
+    let painted = app.quads_on("tab-box", cx).iter().any(|quad| (quad.1, quad.2) == (line, 1.));
+    assert!(painted, "{what}: the box is painted");
     assert!(boxed.x < tab.label.rect.x && right(tab.slot_rect) <= right(boxed), "{what}: label and x inside");
 }
 
@@ -200,7 +202,7 @@ fn the_temporary_tab_is_boxed_and_followed_by_a_gap(cx: &mut TestAppContext) {
     preview(&short, cx);
     let tabs = strip(cx).tabs;
     assert_eq!(tabs[0].item, short.number.get());
-    assert_eq!((tabs[0].rect.x, tabs[0].rect.w), (strip(cx).panel_rect.x, 84.), "active");
+    assert_eq!((tabs[0].rect.x, tabs[0].rect.w), (strip(cx).panel_rect.x + 6., 84.), "active");
     assert_boxed(&app, &tabs[0], "active", cx);
     assert_gap(&app, &tabs[0], &tabs[1], "active", cx);
 

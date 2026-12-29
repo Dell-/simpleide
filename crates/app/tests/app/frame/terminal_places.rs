@@ -85,7 +85,7 @@ fn kept_terminals_that_cannot_start_stay_and_try_again_starts_them(cx: &mut Test
     second.close_tab("sh 2", cx);
     second.settle_layout(cx);
     assert_eq!(second.notices(cx), [SH_NOT_FOUND]);
-    assert!(!kept_text(state.path()).contains("sh 2"), "the kept file is written as usual");
+    assert!(!kept_text(&folder).contains("sh 2"), "the kept file is written as usual");
 
     second.change_shell("/bin/sh", cx);
     second.click("new-terminal", cx);

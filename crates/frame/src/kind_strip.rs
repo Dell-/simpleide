@@ -13,7 +13,7 @@ use crate::kinds::Kind;
 pub const STRIP_HEIGHT: f32 = 30.;
 /// An icon's width: the panel list's left edge is the icon's.
 pub const ICON_WIDTH: f32 = 40.;
-pub const STRIP_PADDING: f32 = 8.;
+pub const STRIP_PADDING: f32 = theme::PANEL_CORNER_RADIUS;
 const MAX_BADGE: usize = 99;
 
 /// What one kind's icon shows.
@@ -98,8 +98,10 @@ pub fn view(
     h_flex()
         .h(px(STRIP_HEIGHT))
         .flex_none()
-        .pl(px(STRIP_PADDING))
+        .px(px(STRIP_PADDING))
         .bg(rgb(theme::BG_CHROME))
+        .rounded_bl(px(theme::PANEL_CORNER_RADIUS))
+        .rounded_br(px(theme::PANEL_CORNER_RADIUS))
         .border_t_1()
         .border_color(rgb(theme::BORDER))
         .children(

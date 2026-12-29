@@ -95,6 +95,62 @@ pub struct Ports {
     /// the set differs: a part observes it.
     pub open_files: Entity<HashSet<PathBuf>>,
     pub launch: Arc<dyn LaunchFacts>,
+    pub side_files: SideFiles,
+}
+
+/// What the user chose for a part's file of `.side` that was changed outside while the project was open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SideChoice {
+    /// Write what the part holds over the file, now.
+    Restore,
+    /// The file shows at the next opening: write nothing until then.
+    Leave,
+    /// The file was answered about, here or in another window: a part that can apply it while the folder is open reads it
+    /// now and calls `SideFiles::keeps` again; for any other `Leave`, or nothing before it, still holds.
+    Read,
+}
+
+pub type SideChosen = Rc<dyn Fn(SideChoice, &mut App)>;
+
+pub trait SideFilesHost {
+    fn keeps(&self, concern: &'static str, chosen: SideChosen, cx: &mut App);
+    fn arrived(&self, cx: &mut App);
+    fn restored(&self, concern: &'static str, cx: &mut App);
+    fn settled(&self, cx: &mut App);
+}
+
+/// A part's files in the open folder's `.side`, as the frame has to know of them: it asks the user and tells him.
+#[derive(Clone)]
+pub struct SideFiles(Rc<dyn SideFilesHost>);
+
+impl SideFiles {
+    /// Only the frame makes one.
+    pub fn new(host: Rc<dyn SideFilesHost>) -> Self {
+        Self(host)
+    }
+
+    /// The part holds the file `concern` of the open folder. `chosen` runs after an answer about that file; "Stay on
+    /// Defaults" runs nothing, for the part's next change is written. `chosen` gets `Leave` at once when the
+    /// project's settings are not in use: the part then applies nothing of the file and writes nothing.
+    pub fn keeps(&self, concern: &'static str, chosen: impl Fn(SideChoice, &mut App) + 'static, cx: &mut App) {
+        self.0.keeps(concern, Rc::new(chosen), cx);
+    }
+
+    /// A write or a read of the part answered that the file is not known: the frame asks.
+    pub fn arrived(&self, cx: &mut App) {
+        self.0.arrived(cx);
+    }
+
+    /// A write of the part made a deleted file again: the frame tells.
+    pub fn restored(&self, concern: &'static str, cx: &mut App) {
+        self.0.restored(concern, cx);
+    }
+
+    /// The part read or wrote its file while the folder is open: a page of Settings that tells of refused files looks
+    /// again.
+    pub fn settled(&self, cx: &mut App) {
+        self.0.settled(cx);
+    }
 }
 
 /// What the frame does for a `Placement`: one implementation per window and kind, made by the frame.

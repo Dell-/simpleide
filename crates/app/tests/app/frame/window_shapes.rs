@@ -71,7 +71,8 @@ fn tab_reaches_open_project_without_the_tree(cx: &mut TestAppContext) {
     let (_guard, folder) = dir();
     let off = Choices::off(&["editor", "file-tree", "terminal"]);
     let none = open_chosen(cx, simple_ide::COMPONENTS, &off, Some(&folder));
-    none.keys("tab", cx);
+    // The first Tab reaches the gear, which stands before the button.
+    none.keys("tab tab", cx);
     none.frame(cx);
     none.press_enter(cx);
     assert!(none.popup_open(cx), "with no kind at all Tab still reaches the button");

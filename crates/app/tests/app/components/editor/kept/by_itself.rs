@@ -195,7 +195,8 @@ fn dont_save_stops_the_save_that_hangs(cx: &mut TestAppContext) {
         cx.run_until_parked();
         assert_eq!(on_disk(&path), "hello\nworld\n");
     }
-    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2, "no temporary file left");
+    let files = std::fs::read_dir(&folder).unwrap().filter(|entry| entry.as_ref().unwrap().file_name() != ".side");
+    assert_eq!(files.count(), 2, "no temporary file left");
     assert!(app.notices(cx).is_empty(), "{:?}", app.notices(cx));
 }
 

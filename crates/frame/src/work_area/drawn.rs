@@ -42,9 +42,6 @@ mod off {
         pub(in super::super) fn probe(&self, _: Part) -> impl IntoElement + use<> {
             Empty
         }
-        pub(in super::super) fn probe_box(&self, _: Part, _: Pixels, _: Pixels) -> impl IntoElement + use<> {
-            Empty
-        }
         pub(in super::super) fn probe_text(&self, _: Part, _: &str) -> impl IntoElement + use<> {
             Empty
         }
@@ -153,28 +150,6 @@ mod on {
                 .top_0()
                 .left_0()
                 .size_full()
-        }
-
-        /// A probe for a parent with borders: they lie outside the probe's box, so the recorded box grows by them.
-        pub(in super::super) fn probe_box(
-            &self,
-            part: Part,
-            right: Pixels,
-            bottom: Pixels,
-        ) -> impl IntoElement + use<> {
-            let notes = self.0.clone();
-            canvas(
-                move |mut bounds, _, _| {
-                    bounds.size.width += right;
-                    bounds.size.height += bottom;
-                    notes.borrow_mut().bounds.insert(part, bounds);
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
         }
 
         /// The same, and whether `text` in the parent's text style is wider than the parent (cut with an ellipsis).

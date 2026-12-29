@@ -10,7 +10,7 @@ use contract::{CannotRun, Component, LaunchFacts, RuntimeFault, RuntimeProblem, 
 use terminal_component::test_support::launch_check;
 
 use super::*;
-use crate::frame::app_setup::window_only;
+use crate::frame::process_init::window_only;
 
 const INSTALL: &str = "Terminal is off in this window. Install simple-ide again, then restart it.";
 

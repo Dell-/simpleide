@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::scratch_env::scratch;
 use crate::temp_home::temp_home_env;
+use workbench::places::Places;
+use workbench::signed::{self, Answer};
 use super::*;
 
 pub(crate) fn shell_of(view: Option<gpui_kit::AnyView>, cx: &gpui_kit::App) -> Option<Entity<TerminalView>> {
@@ -171,10 +173,46 @@ pub(crate) fn open_keeping(
     components: &'static [contract::Component],
     folder_arg: Option<&Path>,
 ) -> Fixture {
+    open_keeping_sized(cx, size(px(1280.), px(800.)), components, folder_arg)
+}
+
+pub(crate) fn open_keeping_sized(
+    cx: &mut TestAppContext,
+    window_size: gpui_kit::Size<gpui_kit::Pixels>,
+    components: &'static [contract::Component],
+    folder_arg: Option<&Path>,
+) -> Fixture {
     let home = tempfile::tempdir().unwrap();
     let variables = [("HOME", home.path().as_os_str())];
-    let (size, projects) = (size(px(1280.), px(800.)), ProjectsSetup::none());
-    open_launched(cx, size, components, &Choices::all_on(), &variables, "/bin/sh", projects, folder_arg)
+    if let Some(folder) = folder_arg {
+        // A window that is still open writes what it has pending before the next one looks.
+        cx.run_until_parked();
+        accept(home.path(), folder);
+    }
+    let (choices, setup) = (&Choices::all_on(), ProjectsSetup::none());
+    let app = open_launched(cx, window_size, components, choices, &variables, "/bin/sh", setup, folder_arg);
+    // Each write of the window reads the key under this home.
+    KEPT_HOMES.with_borrow_mut(|homes| homes.push(home));
+    app
+}
+
+thread_local! {
+    static KEPT_HOMES: RefCell<Vec<tempfile::TempDir>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The user's yes to what a test put into the `.side` of `folder`, under the home `home`.
+pub(crate) fn accept(home: &Path, folder: &Path) {
+    answer_side(&home.join(".simple-ide"), folder, Answer::Accept);
+}
+
+/// `app_home` is the program's own folder, `.simple-ide` of a home.
+pub(crate) fn answer_side(app_home: &Path, folder: &Path, answer: Answer) {
+    if !folder.join(".side").is_dir() {
+        return;
+    }
+    let places = Places::at(app_home);
+    let arrived = signed::check(&places, folder).unwrap().arrived;
+    signed::answer(&places, folder, &arrived, answer).unwrap();
 }
 
 /// `open_chosen_sized` with the window's clock and time zone of `projects`.

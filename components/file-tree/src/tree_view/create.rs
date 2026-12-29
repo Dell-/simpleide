@@ -4,13 +4,14 @@
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
-use contract::{FileRequest, Notice, Opening, Tone};
+use contract::{FileRequest, Opening};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::*;
 
 use super::TreeView;
-use file_tree::ops;
+use file_tree::{DiskChange, ops};
 use super::sniff::{kind_of, uuid_v4};
+use crate::notice::post_error;
 
 #[derive(Clone, Copy)]
 enum Answer {
@@ -196,7 +197,7 @@ impl TreeView {
             div()
                 .id("tree-paste-conflict")
                 .test_support()
-                .px(px(8.))
+                .px(px(theme::SIDEBAR_CONTENT_INSET))
                 .py(px(6.))
                 .bg(rgb(theme::BG_CHROME))
                 .text_color(rgb(0xcccccc))
@@ -296,6 +297,7 @@ impl TreeView {
             );
             return;
         }
+        let tree = cx.weak_entity();
         if let Some(source) = creating.rename {
             if source == target {
                 return;
@@ -307,7 +309,10 @@ impl TreeView {
                     move || ops::rename(&source, &target)
                 },
                 move |moved, cx| match moved {
-                    Ok(()) => contract::renames::announce(source, target, cx),
+                    Ok(()) => {
+                        contract::renames::announce(source.clone(), target.clone(), cx);
+                        tree.update(cx, |this, cx| this.follow_rename(&source, &target, cx)).ok();
+                    }
                     Err(error) => {
                         post_error(&ports, format!("Cannot rename {}", source.display()), error.to_string(), cx);
                     }
@@ -323,11 +328,13 @@ impl TreeView {
                 move || ops::create(&target, folder)
             },
             move |made, cx| match made {
-                Ok(()) if !folder => {
-                    let request = FileRequest { path: target, at: None, opening: Opening::Keep };
-                    (ports.open_file)(request, cx);
+                Ok(()) => {
+                    tree.update(cx, |this, cx| this.show_made(&target, cx)).ok();
+                    if !folder {
+                        let request = FileRequest { path: target, at: None, opening: Opening::Keep };
+                        (ports.open_file)(request, cx);
+                    }
                 }
-                Ok(()) => {}
                 Err(error) => {
                     let what = if folder { "folder" } else { "file" };
                     post_error(&ports, format!("Cannot create the {what} {}", target.display()), error.to_string(), cx);
@@ -336,13 +343,39 @@ impl TreeView {
         );
     }
 
+    fn follow_rename(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
+        let (Some(old), Some(new)) = (self.relative(from), self.relative(to)) else { return };
+        for request in self.tree.renamed(&old, &new) {
+            self.load(request, None, cx);
+        }
+        self.sync_watch();
+        self.changed(None, cx);
+        // A name with `/` moved it into another folder, which may not be open or listed yet.
+        if old.parent() != new.parent() {
+            self.show_made(to, cx);
+        }
+    }
+
+    /// Selects what an act of the tree made, alone, opening the folders on the way.
+    fn show_made(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some(relative) = self.relative(path) else { return };
+        self.marked.clear();
+        // A reveal waits only for a listing that was asked for, and the watch may not have asked yet.
+        for dir in relative.ancestors().skip(1) {
+            for request in self.tree.refresh(&DiskChange::Dir(dir.to_path_buf())) {
+                self.load(request, None, cx);
+            }
+        }
+        self.reveal(path, cx);
+    }
+
     pub(super) fn create_bar(&self) -> Option<impl IntoElement> {
         let creating = self.creating.as_ref()?;
         Some(
             div()
                 .id("tree-create")
                 .test_support()
-                .px(px(8.))
+                .px(px(theme::SIDEBAR_CONTENT_INSET))
                 .py(px(4.))
                 .bg(rgb(theme::BG_CHROME))
                 .child(Input::new(&creating.input)),
@@ -354,40 +387,10 @@ pub(super) fn copy(text: String, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text));
 }
 
-/// Moves `path` to the desktop's trash; a failure is told in a notice. The tree follows the disk.
-pub(super) fn trash(path: PathBuf, ports: contract::Ports, cx: &mut App) {
-    let task = cx.background_spawn({
-        let path = path.clone();
-        async move { ops::to_trash(&path) }
-    });
-    cx.spawn(async move |cx| {
-        if let Err(error) = task.await {
-            cx.update(|cx| {
-                let notice = Notice {
-                    title: format!("Cannot move {} to the trash", path.display()),
-                    detail: error,
-                    path: None,
-                    detail_path: None,
-                    tone: Tone::Error,
-                    actions: Vec::new(),
-                };
-                ports.notices.post(notice, cx);
-            });
-        }
-    })
-    .detach();
-}
-
 impl TreeView {
-    fn post_error(&self, title: String, detail: &str, cx: &mut App) {
+    pub(super) fn post_error(&self, title: String, detail: &str, cx: &mut App) {
         post_error(&self.ports, title, detail.to_string(), cx);
     }
-}
-
-fn post_error(ports: &contract::Ports, title: String, detail: String, cx: &mut App) {
-    let notice =
-        Notice { title, detail, path: None, detail_path: None, tone: Tone::Error, actions: Vec::new() };
-    ports.notices.post(notice, cx);
 }
 
 /// Runs `work` on a background thread and `done` with its result on the UI thread.

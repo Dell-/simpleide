@@ -66,7 +66,7 @@ pub(super) fn pill(
                 .flex()
                 .items_center()
                 .rounded(px(11.))
-                .bg(rgb(if open { theme::PRIMARY_BUTTON_HOVER } else { theme::ACCENT }))
+                .bg(rgb(if open { theme::PRIMARY_BUTTON_HOVER } else { theme::PRIMARY_BUTTON }))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(press)
                 .hover(|style| style.bg(rgb(theme::PRIMARY_BUTTON_HOVER)))

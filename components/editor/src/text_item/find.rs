@@ -21,7 +21,7 @@ mod search;
 
 use search::{Answer, Found, search};
 
-use super::TextView;
+use super::{NextMatch, PreviousMatch, TextView};
 use crate::find_bar::{Asked, BESIDE, Current, FindBar, FindStatus, for_field};
 use crate::hold;
 
@@ -232,6 +232,8 @@ impl TextView {
     pub(super) fn find_keys(&self, root: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         root.on_action(cx.listener(|this, _: &Search, window, cx| this.open_find(false, window, cx)))
             .on_action(cx.listener(|this, _: &Replace, window, cx| this.open_find(true, window, cx)))
+            .on_action(cx.listener(|this, _: &NextMatch, window, cx| this.ask(Ask::Next, window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousMatch, window, cx| this.ask(Ask::Previous, window, cx)))
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
                 if this.find.as_ref().is_some_and(|find| find.open) {
                     this.close_find(true, window, cx);

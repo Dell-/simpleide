@@ -187,8 +187,8 @@ fn the_marks_hold_the_part_on_screen_and_one_view_each_side(cx: &mut TestAppCont
     app.frame(cx);
     assert_eq!(app.status(cx), "1/60000");
     let area = app.text_view(cx, |view, cx| view.text_bounds(cx)).flatten().expect("a text");
-    // Rows of 19 px; one more for a row cut at an edge.
-    let rows = (f32::from(area.size.height) / 19.).ceil() as usize + 1;
+    // One extra row for a row cut at an edge.
+    let rows = (f32::from(area.size.height) / theme::EDITOR_LINE_HEIGHT).ceil() as usize + 1;
     let lines_marked = |app: &Fixture, cx: &mut TestAppContext| {
         let (current, others) = app.find_marks(cx);
         assert!(current.len() + others.len() <= 20_000, "{}", others.len());
@@ -309,12 +309,13 @@ fn the_marks_that_are_left_out_are_not_those_on_screen(cx: &mut TestAppContext) 
     app.paste("a", cx);
     app.frame(cx);
     let editor = app.text_view(cx, |view, _| view.editor_state()).flatten().expect("a text");
-    // Far from the current match, the first of the text. Rows of 19 px.
-    cx.update(|cx| editor.update(cx, |state, cx| state.set_scroll_y_f64(-300. * 19., cx)));
+    // Far from the current match at the start of the text.
+    let offset = -300. * f64::from(theme::EDITOR_LINE_HEIGHT);
+    cx.update(|cx| editor.update(cx, |state, cx| state.set_scroll_y_f64(offset, cx)));
     app.frame(cx);
     app.frame(cx);
     let area = app.text_view(cx, |view, cx| view.text_bounds(cx)).flatten().expect("a text");
-    let rows = (f32::from(area.size.height) / 19.) as usize;
+    let rows = (f32::from(area.size.height) / theme::EDITOR_LINE_HEIGHT) as usize;
     let (current, others) = app.find_marks(cx);
     assert!(current.len() + others.len() <= 20_000, "{}", others.len());
     assert!((rows * 3) * WIDE > 20_000, "precondition: {rows} rows");

@@ -11,7 +11,7 @@ use contract::{
 };
 use gpui_kit::component::IconName;
 use ::frame::registry::{Launch, Registry, RegistryError};
-use super::app_setup::window_only;
+use super::process_init::window_only;
 
 /// A point of the tests' own: contributions are plain strings.
 struct Tag;

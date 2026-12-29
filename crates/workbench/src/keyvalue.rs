@@ -66,7 +66,7 @@ fn unescape(raw: &[u8]) -> Option<Vec<u8>> {
     Some(value)
 }
 
-fn hex_digit(digit: u8) -> Option<u8> {
+pub(crate) fn hex_digit(digit: u8) -> Option<u8> {
     char::from(digit).to_digit(16).map(|value| value as u8)
 }
 

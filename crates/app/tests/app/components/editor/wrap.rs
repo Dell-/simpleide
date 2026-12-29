@@ -108,7 +108,8 @@ fn a_long_line_pasted_with_its_line_ending_wraps(cx: &mut TestAppContext) {
         app.type_key("ctrl-v", None, cx);
         app.type_key("ctrl-end", None, cx);
         let (row, area) = app.cursor_and_area(cx).unwrap();
-        let row_number = (f64::from(f32::from(row.top() - area.top())) - app.scrolled(cx)) / 19.;
+        let distance = f64::from(f32::from(row.top() - area.top())) - app.scrolled(cx);
+        let row_number = distance / f64::from(f32::from(row.size.height));
         let lines = app.editor_text(cx).unwrap().split('\n').count();
         assert!(row_number > lines as f64, "{lines} lines, the last on row {row_number}");
     }

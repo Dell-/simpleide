@@ -4,7 +4,8 @@ use super::*;
 
 pub(crate) mod agent_tools;
 mod claude_ide;
-mod editor;
+pub(crate) mod editor;
 mod file_tree;
+mod git;
 mod terminal;
 pub(crate) mod updates;

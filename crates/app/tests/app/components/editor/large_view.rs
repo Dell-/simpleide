@@ -8,7 +8,7 @@ use gpui_kit::{Keystroke, px};
 use super::large::{BLOCK, CAP, Release, folder_with, large_setup, numbered_lines, numbers, size_limit};
 use super::large_support::{NOTCH_DOWN, SMALL_BLOCK, in_the_middle, right_end};
 use super::*;
-use crate::frame::app_setup::{init_once, window_only};
+use crate::frame::process_init::{init_once, window_only};
 
 const WITH_TERMINAL: &[contract::Component] =
     &[file_tree_component::COMPONENT, editor_component::COMPONENT, terminal_component::COMPONENT];
@@ -64,8 +64,6 @@ fn the_navigation_keys_move_the_large_view_and_nothing_else(cx: &mut TestAppCont
         ("down", end),
         ("ctrl-home", 1),
         ("up", 1),
-        ("cmd-down", end),
-        ("cmd-up", 1),
     ] {
         app.view_key(key, cx);
         app.wait_for_first(first, cx);
@@ -118,13 +116,9 @@ fn the_large_views_keys_are_bound_once_per_process_in_its_own_context(cx: &mut T
         ("pagedown", "PageDown"),
         ("ctrl-home", "First"),
         ("ctrl-end", "Last"),
-        ("cmd-up", "First"),
-        ("cmd-down", "Last"),
         ("ctrl-a", "SelectAll"),
-        ("cmd-a", "SelectAll"),
         ("ctrl-c", "Copy"),
         ("ctrl-insert", "Copy"),
-        ("cmd-c", "Copy"),
         ("shift-up", "SelectUp"),
         ("shift-down", "SelectDown"),
         ("shift-pageup", "SelectPageUp"),
@@ -133,8 +127,6 @@ fn the_large_views_keys_are_bound_once_per_process_in_its_own_context(cx: &mut T
         ("shift-end", "SelectEnd"),
         ("ctrl-shift-home", "SelectFirst"),
         ("ctrl-shift-end", "SelectLast"),
-        ("cmd-shift-up", "SelectFirst"),
-        ("cmd-shift-down", "SelectLast"),
     ]
     .map(|(keys, action)| {
         let keys = vec![Keystroke::parse(keys).unwrap()];

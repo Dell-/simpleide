@@ -4,7 +4,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::h_flex;
 use gpui_kit::*;
 
-use super::AppWindow;
+use super::{AppWindow, outlined_button};
 use crate::project_list::{FIELD_HEIGHT, ProjectList};
 
 /// The widest column of the list screen and its margin to the window's sides.
@@ -41,7 +41,7 @@ impl AppWindow {
     }
 
     fn open_primary(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.open_button(
+        outlined_button(
             "open-folder-primary",
             &self.open_focus.primary,
             Button::new("open-folder-primary").primary().label("Open Folder…").h(px(32.)).min_w(px(OPEN_WIDTH)).on_click(cx.listener(|this, _, window, cx| this.open_dialog(window, cx))),

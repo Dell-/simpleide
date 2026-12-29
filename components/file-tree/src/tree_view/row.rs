@@ -1,6 +1,7 @@
 //! One row of the tree: its measures, what it draws and what it says under the pointer.
 
-use file_tree::{broken_link_tooltip, cannot_read, link_tooltip};
+use file_tree::{Hidden, Message, broken_link_tooltip, cannot_read, link_tooltip, only_hidden};
+use file_tree_points::StateKind;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, IconName, h_flex};
@@ -8,39 +9,45 @@ use gpui_kit::component::{Icon, IconName, h_flex};
 use super::*;
 use crate::file_icon;
 
-pub(super) const ROW_HEIGHT: f32 = 34.;
+pub(super) const ROW_HEIGHT: f32 = 24.;
 // The row's layout: the label starts after the indent, the twistie box and the gap; the icons of a link and of
 // an open file end it.
-const ROW_INSET: f32 = 20.;
-const INDENT: f32 = 12.;
+const ROW_INSET: f32 = 38.;
+const INDENT: f32 = 19.;
 const TWISTIE: f32 = 16.;
-const GAP: f32 = 5.;
+const GAP: f32 = 4.;
 const END_ICON: f32 = 14.;
-const END_MARGIN: f32 = 8.;
-const LABEL_SIZE: f32 = 16.;
+const END_MARGIN: f32 = 4.;
+const LABEL_SIZE: f32 = 13.;
 const CHEVRON: f32 = 14.;
 const LOCK: f32 = 14.;
 const GUIDE: f32 = 1.;
 const BAR: f32 = 3.;
+/// How strong the icons of a hidden entry are.
+const HIDDEN_ICONS: f32 = 0.6;
 
 impl TreeView {
-    /// What the row says under the pointer: its path when the label is cut, then a link's target.
+    /// What the row says under the pointer: its path when the label is cut, a link's target and its state.
     pub(super) fn row_tooltip(&self, row: &Row, has_tab: bool, window: &Window) -> Option<String> {
-        let link = link_text(row);
-        if row.message.is_some() || !self.label_is_cut(row, has_tab, window) {
-            return link;
+        if row.message.is_some() {
+            return link_text(row);
         }
-        let path = row.path.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/");
-        Some(link.map_or_else(|| path.clone(), |link| format!("{path}\n{link}")))
+        let state = self.states.of(&row.path).map(|state| state.words.to_string());
+        let path = self.label_is_cut(row, has_tab, window).then(|| {
+            row.path.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/")
+        });
+        let hidden = (row.hidden == Hidden::Listed).then(|| self.hidden_by(&row.path)).flatten();
+        let lines: Vec<_> = path.into_iter().chain(link_text(row)).chain(state).chain(hidden).collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
     /// The label is wider than the room its row leaves it, so the row shows "…". The list reports its width once it
     /// has been laid out; before that nothing is cut.
     fn label_is_cut(&self, row: &Row, has_tab: bool, window: &Window) -> bool {
         let Some(size) = self.scroll.0.borrow().last_item_size else { return false };
-        let icons = usize::from(row.target.is_some()) + usize::from(has_tab);
+        let icons = usize::from(row.target.is_some()) + usize::from(row.hidden == Hidden::Listed) + usize::from(has_tab);
         let ends = icons as f32 * (GAP + END_ICON + END_MARGIN);
-        let room = size.item.width - px(name_x(row.depth) + ends);
+        let room = size.item.width - px(2. * theme::SIDEBAR_CONTENT_INSET + name_x(row.depth) + ends);
         let style = window.text_style();
         let run = TextRun {
             len: row.name.len(),
@@ -65,8 +72,11 @@ impl TreeView {
         let row = &self.rows[index];
         let menu_open = self.menu.as_ref().is_some_and(|open| open.path == row.path);
         let marked = self.marked.contains(&row.path);
-        let unreadable = row.message.is_some();
+        let message = row.message.is_some();
+        let unreadable = matches!(row.message, Some(Message::CannotRead(_)));
+        let hidden = row.hidden != Hidden::No;
         let broken = row.kind == EntryKind::BrokenLink;
+        let state_colour = self.states.of(&row.path).map(|state| state_colour(state.kind));
         let selected_bg = if outlined.is_some() { theme::LIST_ACTIVE } else { theme::LIST_INACTIVE };
         let label = div()
             .id(("name", index))
@@ -75,7 +85,8 @@ impl TreeView {
             .min_w_0()
             .truncate()
             .child(label(row))
-            .when(unreadable, |d| d.text_size(px(14.)).italic());
+            .when(message, |d| d.italic())
+            .when_some(state_colour.filter(|_| !message && !broken), |d, colour| d.text_color(rgb(colour)));
         let link = link_text(row).map(|_| {
             let icon = if broken { Lucide::Link2Off } else { Lucide::Link };
             end_icon(("link", index), icon, if broken { theme::ERROR } else { theme::FG_MUTED })
@@ -84,35 +95,55 @@ impl TreeView {
         let shown = has_tab && self.is_shown(row);
         let colour = match () {
             () if broken || unreadable => theme::ERROR,
+            () if hidden || message => theme::FG_MUTED,
             () if has_tab => theme::FG_STRONG,
             () => theme::FG,
         };
         #[cfg(feature = "test-support")]
         self.mark_lookups.set(self.mark_lookups.get() + 1);
         let open_mark = has_tab.then(|| end_icon(("open-mark", index), Lucide::Bookmark, theme::FG_STRONG));
-        h_flex()
+        let hidden_mark = (row.hidden == Hidden::Listed)
+            .then(|| end_icon(("hidden-mark", index), Lucide::EyeOff, theme::FG_MUTED));
+        let lane = SharedString::from(format!("row-lane-{index}"));
+        let card = h_flex()
             .id(("row", index))
             .test_support()
             .relative()
             .h(px(ROW_HEIGHT))
             .w_full()
+            .rounded(px(4.))
             .pl(px(ROW_INSET + INDENT * row.depth as f32))
             .gap(px(GAP))
-            .cursor_pointer()
             .text_size(px(LABEL_SIZE))
             .text_color(rgb(colour))
             .when(row.selected || marked, |d| d.bg(rgb(selected_bg)))
-            .when(!row.selected && !marked, |d| d.hover(|s| s.bg(rgb(theme::LIST_HOVER))))
+            .when(!row.selected && !marked, |d| {
+                d.group_hover(lane.clone(), |s| s.bg(rgb(theme::LIST_HOVER)))
+            })
             .when(!row.selected && menu_open, |d| d.bg(rgb(theme::LIST_HOVER)))
             // Before the chevron and the icons: they are drawn over the guides.
             .children((0..row.depth).map(|level| guide(index, level)))
             .children(chevron(index, row))
-            .child(box_icon(index, row, &self.ports).w(px(TWISTIE)).flex_none())
+            .child(
+                box_icon(index, row, &self.ports)
+                    .w(px(TWISTIE))
+                    .flex_none()
+                    .when(hidden, |d| d.opacity(HIDDEN_ICONS)),
+            )
             .child(label)
             .children(link)
+            .children(hidden_mark)
             .children(open_mark)
             .when(outlined == Some(index), |d| d.child(theme::focus_outline(("focus-row", index))))
-            .when(shown, |d| d.child(shown_bar(index)))
+            .when(shown, |d| d.child(shown_bar(index)));
+        // The row answers across the whole side bar, also beside its card.
+        div()
+            .id(lane.clone())
+            .group(lane)
+            .w_full()
+            .px(px(theme::SIDEBAR_CONTENT_INSET))
+            .cursor_pointer()
+            .child(card)
             .when_some(self.row_tooltip(row, has_tab, window), |d, text| {
                 d.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx))
             })
@@ -142,10 +173,23 @@ impl TreeView {
     }
 }
 
+fn state_colour(kind: StateKind) -> u32 {
+    match kind {
+        StateKind::Modified => theme::LINK,
+        StateKind::Added => theme::GIT_ADDED,
+        StateKind::Deleted => theme::ERROR,
+        StateKind::Conflicted => theme::GIT_CONFLICTED,
+        StateKind::Renamed => theme::GIT_RENAMED,
+        StateKind::Untracked => theme::GIT_UNTRACKED,
+        StateKind::Ignored => theme::GIT_IGNORED,
+    }
+}
+
 /// The content of the row's 16 px box.
 fn box_icon(index: usize, row: &Row, ports: &Ports) -> Div {
-    if row.message.is_some() {
-        return div().child(Icon::new(Lucide::Lock).w(px(LOCK)).h(px(LOCK)));
+    if let Some(message) = row.message {
+        let icon = if matches!(message, Message::CannotRead(_)) { Lucide::Lock } else { Lucide::EyeOff };
+        return div().child(Icon::new(icon).w(px(LOCK)).h(px(LOCK)));
     }
     match (row.kind.is_folder(), row.expanded) {
         (true, expanded) => {
@@ -155,7 +199,8 @@ fn box_icon(index: usize, row: &Row, ports: &Ports) -> Div {
             div().child(div().id((id, index)).test_support().child(icon))
         }
         (false, _) => {
-            file_icon::choose(row, ports).map_or_else(div, |icon| file_icon::element(index, icon, TWISTIE))
+            file_icon::choose(row, ports)
+                .map_or_else(|| file_icon::plain(index, TWISTIE), |icon| file_icon::element(index, icon, TWISTIE))
         }
     }
 }
@@ -171,6 +216,7 @@ fn chevron(index: usize, row: &Row) -> Option<impl IntoElement> {
         .absolute()
         .left(px(ROW_INSET + INDENT * row.depth as f32 - GAP - CHEVRON))
         .top(px((ROW_HEIGHT - CHEVRON) / 2.))
+        .when(row.hidden != Hidden::No, |d| d.opacity(HIDDEN_ICONS))
         .child(Icon::new(icon).w(px(CHEVRON)).h(px(CHEVRON)).text_color(rgb(theme::FG)));
     Some(chevron)
 }
@@ -215,7 +261,11 @@ fn end_icon(id: (&'static str, usize), icon: Lucide, colour: u32) -> impl IntoEl
 }
 
 pub(super) fn label(row: &Row) -> String {
-    row.message.map_or_else(|| row.name.clone(), cannot_read)
+    match row.message {
+        Some(Message::CannotRead(kind)) => cannot_read(kind),
+        Some(Message::OnlyHidden(count)) => only_hidden(count),
+        None => row.name.clone(),
+    }
 }
 
 /// The tooltip of a link row.

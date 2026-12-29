@@ -12,6 +12,8 @@ use layout::{ItemId, PanelId};
 use super::{WorkArea, WorkAreaEvent};
 use theme::popup;
 
+pub(super) const QUESTION_PADDING: f32 = 12.;
+pub(super) const QUESTION_FONT_SIZE: f32 = 13.;
 const WIDTH: f32 = 300.;
 /// Room kept below the popover's top edge: where it moves up to stay inside the window.
 const HEIGHT: f32 = 140.;
@@ -203,9 +205,9 @@ pub(super) fn question_frame<C: IntoElement>(
         .track_focus(container)
         .tab_stop(false)
         .w_full()
-        .p(px(12.))
+        .p(px(QUESTION_PADDING))
         .gap(px(8.))
-        .text_size(px(13.))
+        .text_size(px(QUESTION_FONT_SIZE))
         .text_color(rgb(theme::FG))
         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
             if event.keystroke.key == "escape" {
@@ -215,7 +217,9 @@ pub(super) fn question_frame<C: IntoElement>(
         .on_mouse_down_out(cx.listener(move |this, _, _, cx| on_cancel(this, cx)))
         .child(content)
         .focus_trap(format!("{}-trap", ids.popover), container);
-    let popover = div().id(ids.popover).test_support().absolute().left(px(left)).top(px(top)).w(px(width));
+    let popover = div().id(ids.popover).test_support().w(px(width)).child(body);
     // The backdrop takes the clicks the work area would act on.
-    div().absolute().size_full().occlude().child(popover.child(body))
+    div().absolute().size_full().occlude().child(
+        div().absolute().left(px(left)).top(px(top)).child(anchored().snap_to_window().child(popover)),
+    )
 }

@@ -2,6 +2,7 @@
 
 mod disk;
 mod file_type;
+mod hidden;
 mod kept;
 mod model;
 pub mod ops;
@@ -12,11 +13,13 @@ mod text;
 
 pub use disk::{FolderWatch, WatchError, below_linked_folder, list_directory, list_directory_counting};
 pub use file_type::{FILE_TYPES, FileType, file_type};
+pub use hidden::{Hidden, HiddenBy, HideList, HideRow, HideRules, Rule, RuleFault};
 pub use kept::{KEPT_BYTES, read_kept, write_kept};
-pub use model::{FileTree, LoadOutcome, LoadRequest, LoadState, Reveal, Row};
+pub use os::{SYSTEM_HIDES, is_system_hidden_name};
+pub use model::{FileTree, LoadOutcome, LoadRequest, LoadState, Message, Reveal, Row};
 pub use reading::Reading;
 use sort::sort_entries;
-pub use text::{EMPTY_FOLDER, broken_link_tooltip, cannot_read, link_tooltip, reading_folder};
+pub use text::{EMPTY_FOLDER, broken_link_tooltip, cannot_read, link_tooltip, only_hidden, reading_folder};
 
 use std::path::PathBuf;
 
@@ -45,6 +48,8 @@ pub struct Entry {
     pub kind: EntryKind,
     /// Where a link points, as the link says it; None for everything else.
     pub target: Option<String>,
+    /// The system hides it: a dot in front of the name, or the attribute on Windows.
+    pub system_hidden: bool,
 }
 
 /// What the disk says changed, relative to the open folder; absolute for `FolderWatch::start_folders`.

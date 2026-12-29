@@ -1,6 +1,7 @@
 //! The menu of the text: the clipboard, Select All and the entries of other parts (`TextMenu`).
 
 use editor_points::{Selection, TextMenuEntry, TextPlace};
+use gpui_kit::component::input::InputHitArea;
 use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::*;
 
@@ -14,6 +15,10 @@ pub(super) struct UseEntry(pub(super) usize);
 
 impl TextView {
     pub(super) fn menu(&self, menu: NativeMenu, cx: &App) -> NativeMenu {
+        self.menu_at(menu, false, cx)
+    }
+
+    pub(super) fn menu_at(&self, menu: NativeMenu, blame_column: bool, cx: &App) -> NativeMenu {
         let Some(editor) = &self.editor else { return menu };
         let mut menu = text_menu::clipboard(menu, editor, cx);
         for (place, TextMenuEntry { label, icon, disabled, .. }) in self.showing.entries().iter().enumerate() {
@@ -29,7 +34,20 @@ impl TextView {
                 None => menu.menu_with_disabled(label, off, used),
             };
         }
-        menu
+        let Some(history) = self.history() else { return menu };
+        let gutter = blame_column
+            || editor.read(cx).context_menu_hit().is_some_and(|hit| matches!(hit.area, InputHitArea::Gutter { .. }));
+        #[cfg(feature = "test-support")]
+        self.blame.menu_offer.set(gutter.then(|| self.blame.is_enabled()));
+        if gutter {
+            menu.separator().menu_with_check(
+                history.blame_label,
+                self.blame.is_enabled(),
+                Box::new(super::blame::ToggleBlame),
+            )
+        } else {
+            menu
+        }
     }
 
     pub(super) fn use_entry(&mut self, entry: &UseEntry, _: &mut Window, cx: &mut Context<Self>) {

@@ -11,7 +11,7 @@ pub(super) const SMALL_BLOCK: usize = 1024;
 pub(super) const NOTCH_DOWN: (f32, f32) = (0., -3.);
 
 impl Fixture {
-    pub(super) fn window_context(&self, cx: &mut TestAppContext) -> VisualTestContext {
+    pub(crate) fn window_context(&self, cx: &mut TestAppContext) -> VisualTestContext {
         VisualTestContext::from_window(self.window.into(), cx)
     }
 

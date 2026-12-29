@@ -1,7 +1,7 @@
 # Simple IDE
 
 A small, fast desktop IDE: a file tree, terminals and a text editor in one window. Native, GPU-drawn, written in Rust on
-GPUI. Dark, in the look of VS Code.
+GPUI. Dark.
 
 # [▶ Demo](docs/demos/README.md)
 

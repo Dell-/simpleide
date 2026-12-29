@@ -13,7 +13,7 @@ use super::hosted::releasing;
 use super::start_failed::AGAIN;
 use super::starting::{Gate, advance};
 use super::*;
-use crate::frame::app_setup::window_only;
+use crate::frame::process_init::window_only;
 use crate::warnings::warnings;
 
 fn toast(title: &str, detail: &str, button: bool) -> Toast {

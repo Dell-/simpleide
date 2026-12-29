@@ -1,12 +1,13 @@
 //! The `.side` store: the only code that writes into a user's project (AR-18). The merge is three-way against the baseline.
 
 use crate::keyvalue::{self, Line};
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-const SIDE_FOLDER: &str = ".side";
+pub(crate) const SIDE_FOLDER: &str = ".side";
 const FORMAT_KEY: &str = "format";
 const FORMAT: u64 = 1;
 /// How many temporary names one write tries before it gives up.
@@ -14,16 +15,22 @@ const MAX_TEMPORARY_NAMES: u32 = 1000;
 /// A temporary file older than this was left by a window that died.
 const LEFTOVER_AGE: Duration = Duration::from_secs(60);
 
-/// A concern file larger than this is unreadable, like a malformed one (checked before it is read into memory).
+/// A concern file larger than this is unreadable, like a malformed one (never read into memory beyond this).
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
-type Pairs = Vec<(String, Vec<u8>)>;
+/// The keys and values of a file's lines, in their order.
+pub type Pairs = Vec<(String, Vec<u8>)>;
+
+/// The files of `.side` that the app reads, each only by exactly this name.
+pub(crate) const KEYS: &str = "keys";
+pub(crate) const HIDDEN: &str = "hidden";
+pub(crate) const CONCERNS: [&str; 4] = [KEYS, "layout", "tree", HIDDEN];
 
 /// The lines of one concern file; the caller sees key / value pairs only.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Document {
     header: String,
-    owned_keys: &'static [&'static str],
+    owned_keys: BTreeSet<String>,
     pairs: Pairs,
     baseline: Option<Baseline>,
 }
@@ -38,6 +45,36 @@ pub enum Written {
     Unchanged,
     Created(Baseline),
     Replaced(Baseline),
+    /// Made again although it was here: it was deleted outside. A write judged by its signature alone answers this.
+    Restored(Baseline),
+}
+
+/// The file that a judged write finds, as the very bytes that it would merge.
+#[derive(Clone, Copy)]
+pub(crate) enum Found<'a> {
+    /// Bytes that read as lines.
+    Lines(&'a [u8]),
+    /// Bytes that do not.
+    Unreadable(&'a [u8]),
+    /// A file whose bytes cannot be had, and why.
+    NoBytes(&'a str),
+}
+
+/// What is known about a found file.
+pub(crate) enum Standing {
+    /// Written or accepted here: merged.
+    Signed,
+    /// Refused by the user, or unreadable and already told of: replaced whole.
+    Refused,
+    /// Neither: not touched.
+    Unknown,
+}
+
+/// What a judged write asks; the store itself knows no key and no record.
+pub(crate) trait Seal {
+    fn standing(&self, found: Found) -> Standing;
+    /// Called for the bytes about to be written, before they replace the file.
+    fn sign(&self, bytes: &[u8]) -> Result<(), SideError>;
 }
 
 /// Why the store could not read or write; every case carries the path.
@@ -49,6 +86,11 @@ pub enum SideError {
     /// The file is of a newer format.
     Newer { path: PathBuf, format: u64 },
     Write { path: PathBuf, kind: io::ErrorKind },
+    /// The file is neither signed here nor answered about.
+    Unsigned { path: PathBuf },
+    Locked { path: PathBuf },
+    /// More than will be looked at.
+    TooMuch { path: PathBuf, reason: String },
 }
 
 impl SideError {
@@ -57,7 +99,10 @@ impl SideError {
             SideError::Read { path, .. }
             | SideError::Format { path, .. }
             | SideError::Newer { path, .. }
-            | SideError::Write { path, .. } => path,
+            | SideError::Write { path, .. }
+            | SideError::Unsigned { path }
+            | SideError::Locked { path }
+            | SideError::TooMuch { path, .. } => path,
         }
     }
 
@@ -68,6 +113,9 @@ impl SideError {
             SideError::Format { line, .. } => format!("line {line} is not valid"),
             SideError::Newer { .. } => "made by a newer version".into(),
             SideError::Read { kind, .. } | SideError::Write { kind, .. } => kind.to_string().to_lowercase(),
+            SideError::Unsigned { .. } => "it was changed outside".into(),
+            SideError::Locked { .. } => "it stayed locked for 2 s".into(),
+            SideError::TooMuch { reason, .. } => reason.clone(),
         }
     }
 }
@@ -75,7 +123,8 @@ impl SideError {
 impl Document {
     /// `header_comment` is the whole `#` line; `owned_keys` are the keys the caller owns; `pairs` the caller's pairs
     /// in order. The store adds `format = 1`.
-    pub fn new(header_comment: &str, owned_keys: &'static [&'static str], pairs: Pairs) -> Self {
+    pub fn new(header_comment: &str, owned_keys: &[&str], pairs: Pairs) -> Self {
+        let owned_keys = owned_keys.iter().map(|key| key.to_string()).collect();
         Document { header: header_comment.to_string(), owned_keys, pairs, baseline: None }
     }
 
@@ -90,7 +139,7 @@ impl Document {
     }
 
     fn owns(&self, key: &str) -> bool {
-        self.owned_keys.contains(&key)
+        self.owned_keys.contains(key)
     }
 }
 
@@ -130,7 +179,7 @@ fn parse(bytes: &[u8]) -> Result<(String, Pairs), Unusable> {
     }
 }
 
-fn side_folder(project: &Path) -> PathBuf {
+pub fn side_folder(project: &Path) -> PathBuf {
     project.join(SIDE_FOLDER)
 }
 
@@ -142,11 +191,24 @@ fn concern_file(project: &Path, concern: &str) -> PathBuf {
     side_folder(project).join(concern)
 }
 
+/// Never more than the limit, and nothing but a file: a clone can hold a link to an endless device, whose length is 0,
+/// or to a pipe, whose opening blocks. `InvalidInput` for those.
 fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {
-    if fs::metadata(path)?.len() > MAX_FILE_BYTES {
+    let meta = fs::metadata(path)?;
+    if !meta.is_file() && !meta.is_dir() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    read_limited(fs::File::open(path)?)
+}
+
+/// `FileTooLarge` for more than `MAX_FILE_BYTES`; one byte past them is all that is taken to see it.
+fn read_limited(from: impl io::Read) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    from.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
-    fs::read(path)
+    Ok(bytes)
 }
 
 /// Where a concern of `project` is kept.
@@ -154,55 +216,125 @@ pub fn file(project: &Path, concern: &'static str) -> PathBuf {
     concern_file(project, concern)
 }
 
-/// `Ok(None)`: no file. Debug-asserts that `concern` names no path outside `.side`.
-pub fn read(project: &Path, concern: &'static str) -> Result<Option<Document>, SideError> {
-    let path = concern_file(project, concern);
-    let bytes = match read_bytes(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) if error.kind() == io::ErrorKind::FileTooLarge => {
-            return Err(SideError::Format { path, line: 0, reason: "the file is too large".to_string() });
+/// What stands at the path of a file, read once.
+pub(crate) enum Stands {
+    Nothing,
+    Lines(Vec<u8>),
+    Unreadable(Vec<u8>),
+    NoBytes(io::ErrorKind, String),
+}
+
+impl Stands {
+    pub(crate) fn at(path: &Path) -> Stands {
+        match read_bytes(path) {
+            Ok(bytes) if parse(&bytes).is_ok() => Stands::Lines(bytes),
+            Ok(bytes) => Stands::Unreadable(bytes),
+            // `NotADirectory`: `.side` is a file, so nothing stands in it.
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
+                Stands::Nothing
+            }
+            Err(error) => {
+                let reason = match error.kind() {
+                    io::ErrorKind::FileTooLarge => "the file is too large".to_string(),
+                    io::ErrorKind::InvalidInput => "it is not a regular file".to_string(),
+                    kind => kind.to_string(),
+                };
+                Stands::NoBytes(error.kind(), reason)
+            }
         }
-        Err(error) => return Err(SideError::Read { path, kind: error.kind() }),
-    };
-    match parse(&bytes) {
-        Ok((header, pairs)) => Ok(Some(Document { header, owned_keys: &[], pairs, baseline: Some(Baseline(bytes)) })),
-        Err(Unusable::Format { line, reason }) => Err(SideError::Format { path, line, reason: reason.to_string() }),
-        Err(Unusable::Newer(format)) => Err(SideError::Newer { path, format }),
+    }
+
+    /// `None`: there is no file.
+    pub(crate) fn found(&self) -> Option<Found<'_>> {
+        match self {
+            Stands::Nothing => None,
+            Stands::Lines(bytes) => Some(Found::Lines(bytes)),
+            Stands::Unreadable(bytes) => Some(Found::Unreadable(bytes)),
+            Stands::NoBytes(_, reason) => Some(Found::NoBytes(reason)),
+        }
+    }
+
+    /// The document of exactly these bytes, or why there is none.
+    pub(crate) fn document(self, path: PathBuf) -> Result<Option<Document>, SideError> {
+        let bytes = match self {
+            Stands::Nothing => return Ok(None),
+            Stands::Lines(bytes) | Stands::Unreadable(bytes) => bytes,
+            Stands::NoBytes(io::ErrorKind::FileTooLarge | io::ErrorKind::InvalidInput, reason) => {
+                return Err(SideError::Format { path, line: 0, reason });
+            }
+            Stands::NoBytes(kind, _) => return Err(SideError::Read { path, kind }),
+        };
+        match parse(&bytes) {
+            Ok((header, pairs)) => {
+                Ok(Some(Document { header, owned_keys: BTreeSet::new(), pairs, baseline: Some(Baseline(bytes)) }))
+            }
+            Err(Unusable::Format { line, reason }) => {
+                Err(SideError::Format { path, line, reason: reason.to_string() })
+            }
+            Err(Unusable::Newer(format)) => Err(SideError::Newer { path, format }),
+        }
     }
 }
 
-/// Writes only when the bytes change (AR-18); a three-way merge of unknown lines against `baseline`.
-pub fn write(
+/// Reads a format-1 file at any path; `Ok(None)`: there is none.
+pub(crate) fn read_document(path: PathBuf) -> Result<Option<Document>, SideError> {
+    Stands::at(&path).document(path)
+}
+
+/// Writes only when the bytes change (AR-18), merging unknown lines three ways against `baseline`. It takes the file
+/// it finds only as far as `seal` knows it, and signs what it writes.
+pub(crate) fn write_sealed(
     project: &Path,
     concern: &'static str,
     document: &Document,
     baseline: Option<&Baseline>,
+    seal: &dyn Seal,
 ) -> Result<Written, SideError> {
     let path = concern_file(project, concern);
     let folder = side_folder(project);
     let folder_exists = check_folder(&folder)?;
     sweep_leftovers(project, concern);
-    // A file too large to read counts as unreadable: it is there, and replaced whole.
-    let current = match read_bytes(&path) {
-        Ok(bytes) => Some(bytes),
-        Err(error) if error.kind() == io::ErrorKind::FileTooLarge => Some(Vec::new()),
-        Err(_) => None,
-    };
-    let pairs = match current.as_deref().map(parse) {
-        Some(Ok((_, current_pairs))) => merge(document, current_pairs, baseline),
+    // Read once: the bytes that are judged are the bytes that are merged.
+    let stands = Stands::at(&path);
+    let standing = stands.found().map(|found| seal.standing(found));
+    let linked = is_link(&path);
+    let pairs = match (&standing, &stands) {
+        (Some(Standing::Unknown), _) => {
+            // The window holds what it last read or wrote: there is nothing to save, so nothing to ask about.
+            let own = render(&document.header, &document.pairs);
+            if baseline.is_some_and(|base| base.0 == own) {
+                return Ok(Written::Unchanged);
+            }
+            return Err(SideError::Unsigned { path });
+        }
+        // No line of a file elsewhere is copied into the project.
+        (Some(Standing::Signed), Stands::Lines(bytes)) if !linked => match parse(bytes) {
+            Ok((_, current)) => merge(document, current, baseline),
+            Err(_) => document.pairs.clone(),
+        },
         _ => document.pairs.clone(),
     };
     let bytes = render(&document.header, &pairs);
     // Nothing changed for the user (the baseline) or for the file: no write, no folder (AR-18).
-    if current.as_deref() == Some(bytes.as_slice()) || baseline.is_some_and(|base| base.0 == bytes) {
+    let on_disk = matches!(&stands, Stands::Lines(current) if *current == bytes);
+    if on_disk && matches!(standing, Some(Standing::Refused)) {
+        // The user's own setting now: a file left refused would be dropped at the next opening.
+        seal.sign(&bytes)?;
+    }
+    if on_disk || baseline.is_some_and(|base| base.0 == bytes) {
         return Ok(Written::Unchanged);
     }
+    // Before the file: a crash between them leaves a signature of a version that nobody sees.
+    seal.sign(&bytes)?;
     if !folder_exists {
         make_folder(&folder)?;
     }
     replace_file(project, concern, &path, &bytes)?;
-    Ok(if current.is_some() { Written::Replaced(Baseline(bytes)) } else { Written::Created(Baseline(bytes)) })
+    Ok(if standing.is_some() { Written::Replaced(Baseline(bytes)) } else { Written::Created(Baseline(bytes)) })
+}
+
+pub(crate) fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink())
 }
 
 /// Whether `.side` is a real folder; a link or a file in its place is refused: nothing is written through it (AR-18).
@@ -224,11 +356,11 @@ fn make_folder(folder: &Path) -> Result<(), SideError> {
     }
 }
 
-fn write_error(path: &Path, error: &io::Error) -> SideError {
+pub(crate) fn write_error(path: &Path, error: &io::Error) -> SideError {
     SideError::Write { path: path.to_path_buf(), kind: error.kind() }
 }
 
-fn render(header: &str, pairs: &Pairs) -> Vec<u8> {
+pub(crate) fn render(header: &str, pairs: &Pairs) -> Vec<u8> {
     let mut lines = vec![
         Line::Comment(header.to_string()),
         Line::Pair { key: FORMAT_KEY.to_string(), value: FORMAT.to_string().into_bytes() },
@@ -239,15 +371,19 @@ fn render(header: &str, pairs: &Pairs) -> Vec<u8> {
 
 /// The new document's pairs, plus the unknown pairs of the current file that the baseline did not hold (lines another
 /// window added since the read), each right after as many owned pairs as preceded it in the file (clamped to the end).
-fn merge(document: &Document, current: Pairs, baseline: Option<&Baseline>) -> Pairs {
-    let mut known = baseline.and_then(|base| parse(&base.0).ok()).map_or_else(Vec::new, |(_, pairs)| pairs);
+pub(crate) fn merge(document: &Document, current: Pairs, baseline: Option<&Baseline>) -> Pairs {
+    // How often each pair stood in the baseline: it can stand there more than once.
+    let mut known: HashMap<(String, Vec<u8>), usize> = HashMap::new();
+    for pair in baseline.and_then(|base| parse(&base.0).ok()).into_iter().flat_map(|(_, pairs)| pairs) {
+        *known.entry(pair).or_default() += 1;
+    }
     let mut added = Vec::new();
     let mut owned_before = 0;
     for pair in current {
         if document.owns(&pair.0) {
             owned_before += 1;
-        } else if let Some(position) = known.iter().position(|old| *old == pair) {
-            known.remove(position);
+        } else if let Some(left) = known.get_mut(&pair).filter(|left| **left > 0) {
+            *left -= 1;
         } else {
             added.push((owned_before, pair));
         }
@@ -301,30 +437,48 @@ fn replace_file(project: &Path, concern: &str, path: &Path, bytes: &[u8]) -> Res
     })
 }
 
+/// Whether `name` is `.<concern>.<pid>.<n>.tmp` or `.<concern>.<pid>.tmp`.
+fn is_temporary(name: &str, concern: &str) -> bool {
+    let numbers = name.strip_prefix('.').and_then(|name| name.strip_prefix(concern)?.strip_prefix('.'));
+    let Some(numbers) = numbers.and_then(|rest| rest.strip_suffix(".tmp")) else { return false };
+    let counted = numbers.split('.').all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()));
+    counted && numbers.split('.').count() <= 2
+}
+
 /// Removes `.<concern>.<pid>.<n>.tmp` (and `.<concern>.<pid>.tmp`) files older than `LEFTOVER_AGE`; nothing else of
 /// `.side` is touched.
 fn sweep_leftovers(project: &Path, concern: &str) {
     let Ok(entries) = fs::read_dir(side_folder(project)) else { return };
-    let prefix = format!(".{concern}.");
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let Some(numbers) = name.to_str().and_then(|name| name.strip_prefix(&prefix)?.strip_suffix(".tmp")) else {
+        if !name.to_str().is_some_and(|name| is_temporary(name, concern)) {
             continue;
-        };
+        }
         let old = entry
             .metadata()
             .and_then(|meta| meta.modified())
             .is_ok_and(|time| SystemTime::now().duration_since(time).is_ok_and(|age| age > LEFTOVER_AGE));
-        let counted = numbers.split('.').all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()));
-        if old && counted && numbers.split('.').count() <= 2 {
+        if old {
             let _ = fs::remove_file(entry.path());
         }
     }
 }
 
+mod entries;
+#[cfg(test)]
+pub(crate) use entries::Listing;
+pub(crate) use crate::os::Kind;
+pub(crate) use entries::entries;
+
+#[cfg(test)]
+mod entries_tests;
 #[cfg(test)]
 mod fixtures_tests;
+#[cfg(test)]
+mod judged_tests;
 #[cfg(test)]
 mod merge_tests;
 #[cfg(test)]
 mod side_tests;
+#[cfg(test)]
+mod unsigned_tests;

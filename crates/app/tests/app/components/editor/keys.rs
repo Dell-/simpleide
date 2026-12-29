@@ -1,7 +1,10 @@
 //! The Editor's keys, as data and in the window.
 
+use workbench::shortcuts::System;
+
+use super::large::{BLOCK, large_setup, numbered_lines, size_limit};
 use super::*;
-use crate::frame::app_setup::{init_once, window_only};
+use crate::frame::process_init::{init_on_once, init_once, window_only};
 
 const WITH_TERMINAL: &[contract::Component] =
     &[file_tree_component::COMPONENT, editor_component::COMPONENT, terminal_component::COMPONENT];
@@ -14,13 +17,13 @@ impl Fixture {
     }
 }
 
-/// (keystrokes, action, context) of every binding of the Editor's own actions.
-fn editor_bindings(cx: &mut TestAppContext) -> Vec<(Vec<Keystroke>, String, String)> {
+/// (keystrokes, action, context) of every binding of `Save`.
+fn save_bindings(cx: &mut TestAppContext) -> Vec<(Vec<Keystroke>, String, String)> {
     let mut found: Vec<_> = cx.update(|cx| {
         cx.key_bindings()
             .borrow()
             .bindings()
-            .filter(|binding| binding.action().name().starts_with("editor_text::"))
+            .filter(|binding| binding.action().name() == "editor_text::Save")
             .map(|binding| {
                 let keys: Vec<Keystroke> = binding.keystrokes().iter().map(|key| key.inner().clone()).collect();
                 let context = binding.predicate().map(|predicate| predicate.to_string()).unwrap_or_default();
@@ -43,9 +46,7 @@ fn save_is_bound_once_per_process_in_the_text_views_context_only(cx: &mut TestAp
     let bound = |keys: &'static str| {
         (vec![Keystroke::parse(keys).unwrap()], "editor_text::Save".to_string(), "TextItem".to_string())
     };
-    let mut expected = [bound("ctrl-s"), bound("cmd-s")];
-    expected.sort_by_key(|(keys, ..)| format!("{keys:?}"));
-    assert_eq!(editor_bindings(cx), expected);
+    assert_eq!(save_bindings(cx), [bound("ctrl-s")]);
 
     let path = folder.join("a.txt");
     second.keep_open(&path, "hello\nworld\n", cx);
@@ -173,8 +174,13 @@ fn shift_tab_over_lines_of_different_indents_is_one_undo_step(cx: &mut TestAppCo
     assert_eq!(app.editor_text(cx).as_deref(), Some(after));
     press(&app, &["ctrl-z"], cx);
     assert_eq!(app.editor_text(cx).as_deref(), Some(before));
+    for redo in ["ctrl-y", "ctrl-shift-z"] {
+        press(&app, &[redo], cx);
+        assert_eq!(app.editor_text(cx).as_deref(), Some(after), "{redo}");
+        press(&app, &["ctrl-z"], cx);
+        assert_eq!(app.editor_text(cx).as_deref(), Some(before));
+    }
     press(&app, &["ctrl-y"], cx);
-    assert_eq!(app.editor_text(cx).as_deref(), Some(after));
     press(&app, &["ctrl-z", "ctrl-home", "end", "shift-tab", "ctrl-z"], cx);
     app.type_key("x", Some("x"), cx);
     assert_eq!(app.editor_text(cx), Some(before.replacen("two", "twox", 1)), "the cursor is back at its place");
@@ -197,4 +203,81 @@ fn tab_in_a_line_and_enter_after_a_bracket_write_four_spaces(cx: &mut TestAppCon
     let (_guard, app) = editing("c.rs", "fn a() {\n  b();\n}\n", cx);
     press(&app, &["end", "enter"], cx);
     assert_eq!(app.editor_text(cx).as_deref(), Some("fn a() {\n  \n  b();\n}\n"));
+}
+
+// Breaks (bug, data loss): after a click into a file, its find field or a large file's view the window's keys still act
+// on the terminal used before: the close key ends its shell.
+fn after_a_click_into_a_file_the_window_keys_act_on_it(
+    cx: &mut TestAppContext,
+    system: System,
+    [close, next, split, find]: [&'static str; 4],
+) {
+    let (_guard, folder) = two_files();
+    std::fs::write(folder.join("big.log"), numbered_lines(100)).unwrap();
+    let _home = init_on_once(cx, WITH_TERMINAL, system);
+    let app = window_only(cx, Some(&folder));
+    large_setup(cx, size_limit(100), BLOCK);
+    for (name, text) in [("a.txt", "hello\nworld\n"), ("b.txt", "second\n")] {
+        app.keep_open(&folder.join(name), text, cx);
+    }
+    app.click("kind-terminal", cx);
+    app.wait_for_shells(cx);
+    app.frame(cx);
+    let files = |cx: &mut TestAppContext| {
+        let is_shell = |tab: &String| tab.starts_with("sh ");
+        app.panels(cx).into_iter().find(|panel| !panel.tabs.iter().any(is_shell)).expect("the files' panel")
+    };
+    let from_the_terminal_to_the_text = |cx: &mut TestAppContext| {
+        app.select_tab("sh 1", cx);
+        app.frame(cx);
+        app.click_text(cx);
+    };
+    let shell_is_there = |cx: &mut TestAppContext| app.panels(cx).iter().any(|p| p.tabs.iter().any(|t| t == "sh 1"));
+    let press = |key: &str, cx: &mut TestAppContext| {
+        app.keys(key, cx);
+        app.frame(cx);
+    };
+
+    from_the_terminal_to_the_text(cx);
+    press(next, cx);
+    assert_eq!(files(cx).active, "a.txt", "{next}");
+
+    from_the_terminal_to_the_text(cx);
+    press(split, cx);
+    assert_eq!(app.panels(cx).len(), 2, "{split}: a panel of files has no second one");
+
+    from_the_terminal_to_the_text(cx);
+    press(close, cx);
+    app.wait_until("a.txt to close", cx, |_, cx| files(cx).tabs == ["b.txt"]);
+    assert!(shell_is_there(cx), "{close}");
+
+    app.keep_open(&folder.join("a.txt"), "hello\nworld\n", cx);
+    app.click_text(cx);
+    press(find, cx);
+    app.select_tab("sh 1", cx);
+    app.frame(cx);
+    app.click("find-field", cx);
+    app.frame(cx);
+    press(close, cx);
+    app.wait_until("a.txt to close from its find field", cx, |_, cx| files(cx).tabs == ["b.txt"]);
+    assert!(shell_is_there(cx), "{close} in the find field");
+
+    app.open_kept(&folder.join("big.log"), cx);
+    app.wait_for_rows(cx);
+    from_the_terminal_to_the_text(cx);
+    press(close, cx);
+    app.wait_until("big.log to close", cx, |_, cx| files(cx).tabs == ["b.txt"]);
+    assert!(shell_is_there(cx), "{close} in the large view");
+}
+
+#[gpui_kit::test]
+fn linux_keys_after_a_click_into_a_file_act_on_it(cx: &mut TestAppContext) {
+    let keys = ["ctrl-w", "ctrl-pagedown", "ctrl-\\", "ctrl-f"];
+    after_a_click_into_a_file_the_window_keys_act_on_it(cx, System::Linux, keys);
+}
+
+#[gpui_kit::test]
+fn macos_keys_after_a_click_into_a_file_act_on_it(cx: &mut TestAppContext) {
+    let keys = ["cmd-w", "cmd-}", "cmd-\\", "cmd-f"];
+    after_a_click_into_a_file_the_window_keys_act_on_it(cx, System::Macos, keys);
 }

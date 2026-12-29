@@ -9,7 +9,7 @@ use contract::{Component, Opening};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::frame::app_setup::window_only;
+use crate::frame::process_init::window_only;
 use crate::frame::user_facts::UserFacts;
 
 #[cfg(unix)]
@@ -119,6 +119,25 @@ fn the_user_switches_the_tools_on_and_off(cx: &mut TestAppContext) {
     app.click("agent-tools-switch", cx);
     app.wait_until("no server", cx, |_, _| servers(&home) == 0);
     assert!(!switch::is_on(&agents));
+}
+
+// Breaks (bug): the box stays over the window while a window key takes the keyboard away, or takes it back.
+#[gpui_kit::test]
+fn a_window_key_closes_the_box_and_acts(cx: &mut TestAppContext) {
+    const WITH_TERMINAL: &[Component] = &[agent_tools_component::COMPONENT, terminal_component::COMPONENT];
+    let ((_home, home), (_guard, folder)) = (dir(), dir());
+    let app = window_with(WITH_TERMINAL, &home, &folder, cx);
+    app.wait_for_shells(cx);
+    app.click("agent-tools", cx);
+    app.frame(cx);
+    assert!(app.shows("agent-tools-box", cx));
+
+    app.keys("ctrl-~", cx);
+    app.wait_for_shells(cx);
+    app.frame(cx);
+    assert!(!app.shows("agent-tools-box", cx));
+    assert_eq!(app.active_tab(cx).as_deref(), Some("sh 2"));
+    assert!(app.terminal_focused(cx));
 }
 
 // Breaks (bug): an agent gets another file or selection than the user sees, cannot show a file, or reaches a file outside

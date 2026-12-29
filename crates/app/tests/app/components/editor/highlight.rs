@@ -126,22 +126,22 @@ fn the_point_has_its_id_and_its_sixteen_classes() {
 #[test]
 fn each_class_has_its_colour_and_only_a_heading_is_bold() {
     for (name, rgb) in [
-        ("keyword", 0x569cd6),
-        ("keyword.control", 0xc586c0),
-        ("type", 0x4ec9b0),
-        ("function", 0xdcdcaa),
-        ("string", 0xce9178),
-        ("string.escape", 0xd7ba7d),
-        ("number", 0xb5cea8),
-        ("constant", 0x569cd6),
-        ("comment", 0x6a9955),
-        ("property", 0x9cdcfe),
-        ("tag", 0x569cd6),
-        ("heading", 0x569cd6),
-        ("list", 0x6796e6),
-        ("inserted", 0xb5cea8),
-        ("deleted", 0xce9178),
-        ("regexp", 0xd16969),
+        ("keyword", 0xc59172),
+        ("keyword.control", 0xc59172),
+        ("type", 0xb4b9d9),
+        ("function", 0x6ba6ef),
+        ("string", 0x79a978),
+        ("string.escape", 0xcd9d72),
+        ("number", 0x56a9b6),
+        ("constant", 0xbd80b8),
+        ("comment", 0x8c8f96),
+        ("property", 0xc59172),
+        ("tag", 0xc59172),
+        ("heading", 0x6ba6ef),
+        ("list", 0x6ba6ef),
+        ("inserted", 0x79a978),
+        ("deleted", 0xd98282),
+        ("regexp", 0xd98282),
     ] {
         let style = theme::syntax_style(name);
         assert_eq!(style.color, Some(color(rgb)), "{name}");
@@ -165,7 +165,7 @@ fn coloured(text: &str, range: std::ops::Range<usize>) -> Vec<(&str, Hsla)> {
 // Breaks (bug): colours shifted by the bytes of the lines above, a `\r` coloured, a long line that shifts what follows.
 #[test]
 fn the_runs_of_a_group_of_lines_are_in_the_bytes_of_the_whole_text() {
-    let (keyword, number) = (color(0x569cd6), color(0xb5cea8));
+    let (keyword, number) = (color(0xc59172), color(0x56a9b6));
     let text = "let a = 1;\r\nlet b = 2;\r\nlet c = 3;\r\n";
     assert_eq!(
         coloured(text, 1..30),
@@ -189,9 +189,9 @@ fn the_samples_highlighter_colours_its_type_in_the_text_tab_and_the_large_view(c
     app.wait_for_files("listing", cx, |a, cx| !a.tree_names(cx).is_empty());
     large_setup(cx, size_limit(INI.len() as u64 + 1), BLOCK);
     let first_words = [("alpha", "[section]", "key")];
-    let purple = color(0xc586c0);
+    let keyword = color(0xc59172);
     let sample: Vec<Vec<(String, Hsla)>> =
-        first_words.iter().flat_map(|(a, b, c)| [a, b, c]).map(|word| vec![(word.to_string(), purple)]).collect();
+        first_words.iter().flat_map(|(a, b, c)| [a, b, c]).map(|word| vec![(word.to_string(), keyword)]).collect();
 
     app.open_kept(&folder.join("a.ini"), cx);
     app.wait_for_editor_text(INI, cx);
@@ -205,7 +205,7 @@ fn the_samples_highlighter_colours_its_type_in_the_text_tab_and_the_large_view(c
     app.wait_for_editor_text(toml, cx);
     assert_eq!(
         app.text_view(cx, |view, cx| view.line_colors(1, cx)).unwrap(),
-        [vec![("[section]".to_string(), color(0x569cd6))]]
+        [vec![("[section]".to_string(), color(0xc59172))]]
     );
 }
 
@@ -219,7 +219,7 @@ fn spans_no_line_can_have_are_left_out(cx: &mut TestAppContext) {
     let app = open_list(cx, WITH_CARELESS, Some(&folder));
     app.wait_for_files("listing", cx, |a, cx| !a.tree_names(cx).is_empty());
     large_setup(cx, size_limit(text.len() as u64 + 1), BLOCK);
-    let expected = vec![("a".to_string(), color(0x569cd6)), ("b".to_string(), color(0xb5cea8))];
+    let expected = vec![("a".to_string(), color(0xc59172)), ("b".to_string(), color(0x56a9b6))];
 
     app.open_kept(&folder.join("big.ini"), cx);
     let rows = app.wait_for_rows(cx);
@@ -241,7 +241,7 @@ fn with_the_sample_off_its_type_keeps_the_built_in_colours(cx: &mut TestAppConte
     app.wait_for_editor_text(INI, cx);
     let lines = app.text_view(cx, |view, cx| view.line_colors(3, cx)).unwrap();
     assert!(lines[0].is_empty(), "{lines:?}");
-    assert_eq!(lines[1], [("[section]".to_string(), color(0x569cd6))]);
+    assert_eq!(lines[1], [("[section]".to_string(), color(0xc59172))]);
 }
 
 // Breaks (bug): Compare keeps the built-in language for a type a component highlights.

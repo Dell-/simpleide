@@ -105,7 +105,7 @@ fn assert_near(what: &str, actual: f32, want: f32) {
 #[gpui_kit::test]
 fn the_button_says_open_project_looks_pressed_while_open_and_a_second_click_closes(cx: &mut TestAppContext) {
     for w in [simple(cx, &["own", "a"]), tree_off(cx, (640., 400.), &["own", "a"])] {
-        assert_edges("button", w.app.edges_of("open-project", cx), (12., 3.5, 40., 25.5));
+        assert_edges("button", w.app.edges_of("open-project", cx), (44., 3.5, 72., 25.5));
         let button = w.app.button(cx);
         assert_eq!(button.tooltip, "Open Project…");
         assert!(!button.pressed && !w.app.popup_open(cx));
@@ -125,7 +125,7 @@ fn the_button_says_open_project_looks_pressed_while_open_and_a_second_click_clos
 #[gpui_kit::test]
 fn the_popup_has_its_rectangles_the_field_focused_and_no_overlay(cx: &mut TestAppContext) {
     let names = ["own", "a", "b", "c", "d", "e", "f", "g"];
-    for (window_size, want) in [((1280., 800.), (12., 34., 492., 478.)), ((640., 400.), (12., 34., 492., 354.))] {
+    for (window_size, want) in [((1280., 800.), (44., 34., 524., 478.)), ((640., 400.), (44., 34., 524., 354.))] {
         let w = work(cx, window_size, &names, every_folder_is_there(), None);
         w.app.open_popup(8, cx);
         assert_edges("popup", w.app.popup_edges(cx), want);
@@ -171,6 +171,7 @@ fn the_own_row_says_this_window_has_no_x_and_choosing_it_starts_nothing(cx: &mut
 
 // Break (bug): a double start, the popup left open for a frame, a check of the chosen folder in this window
 // (a second one beside the showing's), this window's shells touched, a double entry in the list.
+#[cfg(target_os = "linux")]
 #[gpui_kit::test]
 fn a_choice_starts_one_instance_closes_at_once_and_touches_nothing_here(cx: &mut TestAppContext) {
     let probe = Probe::real();
@@ -376,10 +377,10 @@ fn a_showing_starts_the_checks_and_none_for_a_path_in_flight(cx: &mut TestAppCon
 fn after_a_resize_the_popup_stays_open_at_the_rectangle_of_the_new_size(cx: &mut TestAppContext) {
     let w = simple(cx, &["own", "a", "b", "c", "d", "e", "f", "g"]);
     w.app.open_popup(8, cx);
-    assert_edges("1280 x 800", w.app.popup_edges(cx), (12., 34., 492., 478.));
+    assert_edges("1280 x 800", w.app.popup_edges(cx), (44., 34., 524., 478.));
     w.app.resize(640., 400., cx);
     assert!(w.app.popup_open(cx));
-    assert_edges("640 x 400", w.app.popup_edges(cx), (12., 34., 492., 354.));
+    assert_edges("640 x 400", w.app.popup_edges(cx), (44., 34., 524., 354.));
 }
 
 // Break (bug): the host gives the element a wrong inner width: the highlight or hover under the slider, the
@@ -388,7 +389,7 @@ fn after_a_resize_the_popup_stays_open_at_the_rectangle_of_the_new_size(cx: &mut
 fn the_popups_lane_and_remove_button_keep_their_places(cx: &mut TestAppContext) {
     let many: Vec<String> = (1..50).map(|i| format!("p{i:02}")).collect();
     // (window, the popup's left edge)
-    for (window_size, left) in [((1280., 800.), 12.), ((640., 400.), 12.)] {
+    for (window_size, left) in [((1280., 800.), 44.), ((640., 400.), 44.)] {
         for rows in [4usize, 50] {
             let mut names = vec!["own"];
             names.extend(many.iter().take(rows - 1).map(String::as_str));

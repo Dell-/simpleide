@@ -184,6 +184,12 @@ const UTF8_MARK: [u8; 3] = [0xEF, 0xBB, 0xBF];
 const UTF16_LE_MARK: [u8; 2] = [0xFF, 0xFE];
 const UTF16_BE_MARK: [u8; 2] = [0xFE, 0xFF];
 
+/// A committed version of a file in the form the editor holds its text; None when it is not a text.
+pub fn committed_text(bytes: &[u8]) -> Option<String> {
+    let (text, _, exact) = decode(bytes);
+    (exact && !text.contains('\0')).then(|| split_endings(text).0)
+}
+
 /// The text of `bytes` behind its mark, the encoding the mark names (UTF-8 without one) and whether nothing was
 /// replaced by U+FFFD.
 fn decode(bytes: &[u8]) -> (String, Encoding, bool) {

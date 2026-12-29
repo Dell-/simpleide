@@ -8,6 +8,7 @@ members = [
     "crates/codex",
     "crates/component_set",
     "crates/file_tree",
+    "crates/git",
     "crates/ide_link",
     "crates/layout",
     "crates/local_link",
@@ -28,7 +29,7 @@ edition = "2024"
 rust-version = "1.100"
 publish = false
 license = "Apache-2.0"
-version = "0.5.84"
+version = "0.5.87"
 
 [workspace.dependencies]
 gpui-kit = "1.0"
@@ -46,6 +47,9 @@ similar = { version = "3.3", default-features = false, features = ["std", "text"
 # The link with Claude Code's /ide: the WebSocket server and its token.
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 getrandom = "0.4"
+# The signatures of a project's settings.
+hmac = "0.13"
+sha2 = "0.11"
 # The shared crates of the frame side, for the components.
 contract = { path = "crates/contract" }
 theme = { path = "crates/theme" }

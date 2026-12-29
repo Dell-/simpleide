@@ -11,14 +11,15 @@ mod project_list;
 mod recent;
 pub mod registry;
 mod route;
+mod settings;
+mod shortcuts;
 mod window;
 mod work_area;
 
 use component_set::Choices;
-use contract::points::AppSetup;
+use contract::points::Shortcuts;
 use contract::Component;
 use gpui_kit::component::TitleBar;
-use gpui_kit::component::input::Delete;
 use gpui_kit::*;
 
 use registry::{ExecutableLaunchFacts, Launch};
@@ -32,10 +33,18 @@ pub mod test_support {
     pub use crate::kind_strip::{IconClick, arrow_target, badge_label, icon_click, reacts};
     pub use crate::recent::{CheckFolder, ListRead, LocalTime, Origin, ProjectsSetup, civil_time};
     pub use crate::window::{
-        AppWindow, DrawnLine, DrawnNotice, DrawnProject, OpenProjectButton, ShownNotice, ShownPopup, ShownProject,
-        StartInstance, WindowSetup,
+        AppWindow, DrawnLine, DrawnNotice, DrawnProject, SideSettled, OpenProjectButton, ShownNotice, ShownPopup,
+        ShownProject, StartInstance, WindowSetup,
     };
     pub use crate::route::route;
+    pub use crate::settings::test_support::{
+        bottom_line, fail, key_caps, key_words, open_row_disabled, open_row_focus, open_row_lines, open_settings,
+        reset_question, settings_controls, settings_focus, settings_lines, settings_side,
+    };
+    pub use crate::shortcuts::test_support::{
+        ShortcutsSeen, change_shortcuts, set_keyboard_layout, set_shortcut_levels, shortcut_faults, shortcut_keys,
+        shortcut_sections, shortcut_undo, shortcuts_left_out, watch_shortcuts,
+    };
     pub use crate::work_area::{
         ClosingCheckLimit, DrawnAction, DrawnRect, DrawnSlot, DrawnStrip, DrawnTab, DrawnText, ListRow, PanelSummary,
     };
@@ -51,13 +60,19 @@ pub mod test_support {
     ) {
         contract::probe::install(probe, cx);
         let launch = crate::registry::Launch::prepare(components, choices, std::sync::Arc::new(facts));
-        crate::init(cx, launch.ok());
+        crate::init(cx, launch.ok(), crate::os::SYSTEM);
     }
 
     /// Run process setup from the same launch used by the windows.
     pub fn init_prepared(cx: &mut gpui_kit::App, probe: Option<std::path::PathBuf>, launch: &crate::registry::Launch) {
         contract::probe::install(probe, cx);
-        crate::init(cx, Some(launch.clone()));
+        crate::init(cx, Some(launch.clone()), crate::os::SYSTEM);
+    }
+
+    /// `init_prepared` as `system` binds its keys.
+    pub fn init_on(cx: &mut gpui_kit::App, launch: &crate::registry::Launch, system: workbench::shortcuts::System) {
+        contract::probe::install(None, cx);
+        crate::init(cx, Some(launch.clone()), system);
     }
 
     /// Where the window opens for a restart request.
@@ -70,18 +85,18 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use workbench::places::Places;
+use workbench::shortcuts::System;
 
 /// The theme and the key bindings.
-fn init(cx: &mut App, launch: Option<Launch>) {
+fn init(cx: &mut App, launch: Option<Launch>, system: System) {
+    shortcuts::clear(cx);
     theme::init(cx);
-    // The kit makes Shift+Delete a Cut outside macOS; here it deletes forward and leaves the clipboard alone.
-    cx.bind_keys([KeyBinding::new("shift-delete", Delete, Some("Input"))]);
-    let Some(launch) = launch else { return };
-    cx.set_global(launch);
-    let registry = cx.global::<Launch>().start();
-    for setup in registry.of::<AppSetup>() {
-        setup(cx);
-    }
+    let registry = launch.map(|launch| {
+        cx.set_global(launch);
+        cx.global::<Launch>().start()
+    });
+    // After every other binding: the rows replace some of them.
+    shortcuts::install(registry.as_ref().map_or(&[], |registry| registry.of::<Shortcuts>()), system, cx);
 }
 
 /// Where the window opens: the usual size, or the size and maximised state `Restart` gave this process.
@@ -146,7 +161,7 @@ pub fn run(
         let gpui_start = contract::probe::install(probe, cx);
         contract::probe::record("before_gpui_probe", gpui_start.duration_since(launch_start), cx);
         contract::probe::record("launch_prepare", prepare_time, cx);
-        init(cx, Some(launch));
+        init(cx, Some(launch), os::SYSTEM);
         let options = WindowOptions {
             window_bounds: Some(start_bounds(request.as_ref(), cx)),
             // Matches StartupWMClass in the desktop entry (tools/install/linux.sh), so the dock groups the window.

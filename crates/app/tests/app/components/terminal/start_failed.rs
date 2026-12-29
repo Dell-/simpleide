@@ -238,7 +238,7 @@ fn the_lines_of_a_tab_without_a_shell_keep_20_px_from_the_edges_of_a_narrow_pane
     let app = open_sized(cx, size(px(600.), px(400.)), Some(&folder), MISSING, None);
     rename_tab("fish 1", "a name long enough to fill the row of a narrow panel", &app, cx);
     let panel = app.panel_numbers(cx)[0];
-    assert_eq!(app.panel_rect(panel, cx).2, 320.);
+    assert_eq!(app.panel_rect(panel, cx).2, 316.);
     let area = app.rect("terminal-not-started", cx);
     for line in ["terminal-not-started-state", "terminal-not-started-ways"] {
         let row = app.rect(line, cx);

@@ -337,7 +337,8 @@ fn entry_of(entry: &std::fs::DirEntry) -> Entry {
         .then(|| std::fs::read_link(entry.path()).ok())
         .flatten()
         .map(|target| target.to_string_lossy().into_owned());
-    Entry { name: entry.file_name().to_string_lossy().into_owned(), kind, target }
+    let system_hidden = crate::os::is_system_hidden(entry);
+    Entry { name: entry.file_name().to_string_lossy().into_owned(), kind, target, system_hidden }
 }
 
 fn kind_of(entry: &std::fs::DirEntry) -> EntryKind {

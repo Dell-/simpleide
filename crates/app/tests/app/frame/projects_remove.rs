@@ -179,7 +179,7 @@ fn the_highlight_goes_to_the_next_row_else_the_previous_and_the_last_removal_lea
 }
 
 // Break (bug): keyboard users stuck: the button not a Tab stop, a stop on every row, no removal by Enter / Space, the
-// focus lost after a removal, or Tab / Shift+Tab not the cycle field > Open Folder… > button > field.
+// focus lost after a removal, or Tab / Shift+Tab not the cycle field > Open Folder… > button > the gear > field.
 #[gpui_kit::test]
 fn the_highlighted_rows_button_is_the_one_stop_and_enter_and_space_remove_in_turn(cx: &mut TestAppContext) {
     let (_guard, _state, _paths, _probe, app) = window_on(cx, &["a", "b", "c", "d"]);
@@ -191,7 +191,11 @@ fn the_highlighted_rows_button_is_the_one_stop_and_enter_and_space_remove_in_tur
     app.press("tab", cx);
     assert_eq!(app.remove_focus(cx), Some(0), "the highlighted row's button, not the hovered row's");
     app.press("tab", cx);
-    assert!(app.field_focused(cx) && app.remove_focus(cx).is_none(), "Tab goes on to the field");
+    assert!(app.shows("focus-settings-gear", cx) && app.remove_focus(cx).is_none(), "Tab goes on to the gear");
+    app.press("tab", cx);
+    assert!(app.field_focused(cx), "and round to the field");
+    app.press("shift-tab", cx);
+    assert!(app.shows("focus-settings-gear", cx));
     app.press("shift-tab", cx);
     assert_eq!(app.remove_focus(cx), Some(0));
     app.press("shift-tab", cx);
@@ -442,7 +446,7 @@ fn removing_the_only_filtered_row_by_keyboard_puts_the_focus_on_the_field(cx: &m
 fn the_row_keeps_the_selection_colour_while_its_x_has_the_focus_and_a_click_leaves_the_field_focused(
     cx: &mut TestAppContext,
 ) {
-    const SEL: u32 = 0x04395e;
+    const SEL: u32 = 0x273555;
     let (_guard, _state, _paths, _probe, app) = window_on(cx, &["a", "b", "c", "d"]);
     // The highlighted row's x is the only one that can take the focus: a click on it must not.
     app.press("down", cx);

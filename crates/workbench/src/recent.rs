@@ -1,20 +1,16 @@
 //! The recent list (format 1): the model, its file and the lock that several windows share.
 
 use std::collections::HashSet;
-use std::fs::{self, File, TryLockError};
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use crate::keyvalue::{self, Line};
 use crate::notices::display_path;
 use crate::os;
 use crate::places::Places;
-use crate::private_file::write_file;
-
-/// The pause between two tries for the lock.
-const LOCK_RETRY: Duration = Duration::from_millis(5);
+use crate::private_file::{self, write_file};
 
 /// The list never holds more entries than this.
 pub const MAX_ENTRIES: usize = 50;
@@ -257,38 +253,14 @@ fn write_error(path: &Path, error: &io::Error) -> RecentError {
     RecentError::Write { path: path.to_path_buf(), kind: error.kind() }
 }
 
-/// The exclusive lock on the sidecar file, held until the returned handle drops.
 fn lock(place: &Places, deadline: Instant) -> Result<File, RecentError> {
     let path = place.state().join("recent-projects.lock");
-    let file = File::options()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(&path)
-        .map_err(|error| write_error(&path, &error))?;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(TryLockError::WouldBlock) if Instant::now() < deadline => thread::sleep(LOCK_RETRY),
-            Err(TryLockError::WouldBlock) => return Err(RecentError::Lock),
-            Err(TryLockError::Error(error)) => return Err(write_error(&path, &error)),
-        }
-    }
+    let locked = private_file::lock(&path, deadline).map_err(|error| write_error(&path, &error))?;
+    locked.ok_or(RecentError::Lock)
 }
 
-/// Renames the unreadable `file` to a name that is free; returns that name.
 fn move_aside(file: &Path) -> Result<PathBuf, RecentError> {
-    let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
-    let base = format!("recent-projects.unreadable-{seconds}");
-    let mut kept = file.with_file_name(&base);
-    for copy in 2.. {
-        if fs::symlink_metadata(&kept).is_err() {
-            break;
-        }
-        kept = file.with_file_name(format!("{base}-{copy}"));
-    }
-    fs::rename(file, &kept).map_err(|error| write_error(file, &error))?;
-    Ok(kept)
+    private_file::move_aside(file).map_err(|error| write_error(file, &error))
 }
 
 /// A temporary file in the same folder, `sync_all`, then a rename: a reader never sees half a list.

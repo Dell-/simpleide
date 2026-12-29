@@ -6,7 +6,7 @@ many of them as checks `MC-n` and prints `MC-n: <file>:<line>: <what>` for each 
 ## Goals
 - Fast before everything: no blocking work on the UI thread, no repaint while idle, only the visible rows are built.
 - Linux, macOS and Windows from one code base.
-- A small window in the dark look of VS Code, whose parts can be left out one by one.
+- A small dark window, whose parts can be left out one by one.
 
 ## Layers
 | Layer | Folders | May depend on |
@@ -87,7 +87,7 @@ The work area is a set of panels that never overlap and share the space in propo
 | MC-16, MC-27 | the window names no kind; a component reads only its own points |
 | MC-17, MC-23 | tests with a shell use a home of their own; no test starts a real agent |
 | MC-21 | no sockets and processes in the readers |
-| MC-24 | app-wide keys only in a component's `keys.rs` |
+| MC-24 | keys are bound only by the frame's one binder, from the rows that parts give |
 | MC-25 | one way to close a window, which asks about unsaved work and running programs |
 | MC-28, MC-32 | libraries of the editor in their places; one implementation of find |
 | MC-29 | one place that looks for programs |

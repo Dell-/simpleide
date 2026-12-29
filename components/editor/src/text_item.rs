@@ -1,5 +1,7 @@
 //! A text file as a work item: the kit's editor over the text read, and the save.
 
+mod blame;
+mod changes;
 mod compare;
 mod disk;
 mod find;
@@ -52,7 +54,7 @@ use surface::line_numbers;
 pub use unsaved::differs;
 use view_bar::Browsers;
 
-actions!(editor_text, [Save]);
+actions!(editor_text, [Save, NextMatch, PreviousMatch, TogglePreview]);
 
 const WARNING: (IconName, u32) = (IconName::TriangleAlert, theme::WARNING);
 
@@ -232,6 +234,9 @@ pub struct TextView {
     /// The top of a reload's text that no draw has shown yet.
     top: Option<place::Top>,
     find: Option<find::Find>,
+    changes: changes::ChangeMarks,
+    blame: blame::Blame,
+    drawn: Option<WeakEntity<changes::Drawn>>,
     #[cfg(feature = "test-support")]
     texts_set: usize,
 }
@@ -251,6 +256,7 @@ impl TextView {
                 this.path = new.clone();
                 *this.shared.borrow_mut() = new;
                 this.keep_anew(cx);
+                this.restart_changes(cx);
                 // Also moves the watch to the new folder.
                 this.look_at_disk(cx);
                 cx.notify();
@@ -303,6 +309,9 @@ impl TextView {
             reveal: None,
             top: None,
             find: None,
+            changes: Default::default(),
+            blame: Default::default(),
+            drawn: None,
             #[cfg(feature = "test-support")]
             texts_set: 0,
         }
@@ -402,7 +411,9 @@ impl TextView {
         self.window = Some(window.window_handle());
         self.subscriptions.push(cx.subscribe_in(&state, window, |this, state, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::Change) {
+                this.blame.text_changed();
                 this.edited(cx);
+                this.update_changes(cx);
                 this.compare(cx);
                 this.search_again(window, cx);
                 // A long line pasted in wraps at once. An edit never turns wrap off: the rows would move under the hands.
@@ -416,6 +427,8 @@ impl TextView {
         // The frame focuses the view's own handle; the typing goes to the editor.
         self.subscriptions.push(cx.on_focus(&self.focus, window, |this, window, cx| this.focus_editor(window, cx)));
         self.editor = Some(state.clone());
+        self.blame.text_changed();
+        self.restart_changes(cx);
         if self.focus.is_focused(window) {
             self.focus_editor(window, cx);
         }
@@ -445,6 +458,7 @@ impl TextView {
 impl Render for TextView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.showing.drawn(Source::Text(cx.weak_entity()), &self.focus, window, cx);
+        self.note_drawn(window, cx);
         if matches!(self.content, Content::Loading) {
             let bar = loading_at_the_top("text-loading");
             return div().track_focus(&self.focus).relative().size_full().child(bar).into_any_element();
@@ -478,6 +492,9 @@ impl Render for TextView {
             .size_full()
             .on_action(cx.listener(|this, _: &Save, _, cx| this.save(SaveMode::Checked, cx).detach()))
             .on_action(cx.listener(Self::use_entry))
+            .on_action(cx.listener(Self::toggle_blame))
+            .on_action(cx.listener(Self::preview_key))
+            .capture_key_down(cx.listener(Self::change_escape))
             // The kit scrolls sideways only to a row it has laid out: from far right the start of the text would stay
             // out of view. The find bar's fields have the action too.
             .capture_action(cx.listener(|this, _: &MoveToStart, window, cx| {
@@ -514,7 +531,12 @@ impl Render for TextView {
                 // The draw applies the scroll a reload asked for.
                 self.top = None;
                 surface::stamped(surface::editor(&editor, self.locked().is_some(), cx))
+                    .when(self.blame.is_enabled(), |surface| {
+                        surface.relative().pl(px(blame::COLUMN_WIDTH)).child(self.blame_column(&editor, cx))
+                    })
+                    .children(self.change_overlay(&editor, cx))
                     .when(find.is_some(), |this| this.child(find::after_the_text(cx.weak_entity())))
+                    .children(self.change_popover(window, cx))
                     .into_any_element()
             })
             // Last, so that it lies over the notice.

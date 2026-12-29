@@ -42,6 +42,8 @@ pub(super) fn copy_lines(paths: &[&Path], cx: &mut TestAppContext) {
 }
 
 fn own_index(label: &str) -> usize {
+    // One of the two is there, in one place.
+    let label = if label == "Always Show" { "Hide" } else { label };
     OWN.iter().position(|own| *own == label).unwrap_or_else(|| panic!("no own row {label}"))
 }
 
@@ -60,7 +62,7 @@ impl Fixture {
     }
 
     /// A point in the empty area below the rows: a secondary click there is the open folder's own menu.
-    fn below_rows(&self, cx: &mut TestAppContext) -> (f32, f32) {
+    pub(super) fn below_rows(&self, cx: &mut TestAppContext) -> (f32, f32) {
         self.frame(cx);
         let tree = self.bounds_of("tree", cx);
         let last = self.bounds_of(("row", self.lines(cx).len() - 1), cx);

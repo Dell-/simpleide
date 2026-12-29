@@ -9,20 +9,54 @@ use std::rc::{Rc, Weak};
 use contract::points::{BusyProbe, ImpactRow};
 use contract::points::{FileOpener, RevealFile, TerminalService};
 use contract::{
-    Clock, DispatchPermit, FileRequest, NoticeKey, OpenedTerminal, Placement, PostNotice, RestartFacts, Routed, Saved,
-    TerminalError, TerminalFacts, TerminalOpening, TerminalReader, TerminalRoutes, TerminalTarget, TerminalsHost, WindowParts,
+    Clock, DispatchPermit, FileRequest, NoticeAction, NoticeKey, OpenedTerminal, Placement, PostNotice, RestartFacts,
+    Routed, Saved, Tone,
+    SideChosen, SideFiles, SideFilesHost, TerminalError, TerminalFacts, TerminalOpening, TerminalReader, TerminalRoutes,
+    TerminalTarget, TerminalsHost, WindowParts,
 };
 use gpui_kit::*;
 use workbench::path_in;
 
 use super::placement::KindPlacement;
-use super::{AppWindow, frame_notice};
+use super::{AppWindow, SideSettled, frame_notice};
 use crate::notices_view::{NoticeMarks, toasts};
 use crate::recent::{ProjectsSetup, contract_civil};
 use crate::registry::Registry;
 use crate::route::route;
 
+/// Each call is deferred: a part may make it while the window's own update runs.
+struct WindowSideFiles(WeakEntity<AppWindow>);
+
+impl WindowSideFiles {
+    fn later(&self, cx: &mut App, act: impl FnOnce(&mut AppWindow, &mut Context<AppWindow>) + 'static) {
+        let this = self.0.clone();
+        cx.defer(move |cx| _ = this.update(cx, act));
+    }
+}
+
+impl SideFilesHost for WindowSideFiles {
+    fn keeps(&self, concern: &'static str, chosen: SideChosen, cx: &mut App) {
+        self.later(cx, move |this, cx| this.hold_side_file(concern, chosen, cx));
+    }
+
+    fn arrived(&self, cx: &mut App) {
+        self.later(cx, AppWindow::settings_arrived);
+    }
+
+    fn restored(&self, concern: &'static str, cx: &mut App) {
+        self.later(cx, move |this, cx| this.tell_restored(concern, cx));
+    }
+
+    fn settled(&self, cx: &mut App) {
+        self.later(cx, |_, cx| cx.emit(SideSettled));
+    }
+}
+
 impl AppWindow {
+    pub(super) fn side_files_port(this: WeakEntity<Self>) -> SideFiles {
+        SideFiles::new(Rc::new(WindowSideFiles(this)))
+    }
+
     /// What a restart asks of the window: the folder the new window opens, what closing the items would end
     /// and the items whose unsaved changes the new window would not have.
     pub(super) fn restart_facts(&self, cx: &mut App) -> Task<RestartFacts> {
@@ -108,6 +142,16 @@ impl AppWindow {
         self.marks.push(NoticeMarks { key, id, tone, actions });
         self.forget_unshown_marks();
         cx.notify();
+    }
+
+    pub(super) fn warn(&mut self, notice: workbench::Notice) {
+        self.warn_with(notice, Vec::new());
+    }
+
+    pub(super) fn warn_with(&mut self, notice: workbench::Notice, actions: Vec<NoticeAction>) {
+        let id = self.notices.push(notice);
+        // The ports count their keys up from 0: no part can take this one down.
+        self.marks.push(NoticeMarks { key: NoticeKey(u64::MAX), id, tone: Tone::Warning, actions });
     }
 
     fn forget_unshown_marks(&mut self) {
@@ -217,7 +261,10 @@ impl TerminalsHost for WindowTerminals {
         cx: &mut App,
     ) -> Result<OpenedTerminal, TerminalError> {
         let parts = self.parts()?;
-        let made = self.window.read_with(cx, |window, _| {
+        let made = self.window.read_with(cx, |window, cx| {
+            if window.work.read(cx).waits {
+                return None;
+            }
             let kind = window.kinds.by_key(self.routes.kind)?.id;
             let host = KindPlacement { window: self.window.clone(), kind, work: window.work.entity_id() };
             Some((window.ports.clone(), Placement::new(Rc::new(host))))

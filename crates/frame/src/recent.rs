@@ -16,7 +16,7 @@ use workbench::{FolderError, Notice};
 pub mod checks;
 
 /// How long a background change of the list waits for the lock of another window.
-const LOCK_WAIT: Duration = Duration::from_secs(2);
+pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(2);
 
 /// What the notice about the unreadable list names as the kept file when the list could not be moved.
 const LIST_NAME: &str = "recent-projects";

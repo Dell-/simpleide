@@ -105,10 +105,12 @@ pub fn no_match(text: &str) -> String {
     format!("No recent project matches \"{text}\".")
 }
 
+pub(crate) const LOCKED_REASON: &str = "it stayed locked for 2 s";
+
 /// `{reason}` in the notices about the list, for the list's errors.
 pub fn list_reason(error: &RecentError) -> String {
     match error {
-        RecentError::Lock => "it stayed locked for 2 s".into(),
+        RecentError::Lock => LOCKED_REASON.into(),
         RecentError::Format { line, .. } => format!("line {line} is not valid"),
         RecentError::Read { kind, .. } | RecentError::Write { kind, .. } => kind.to_string().to_lowercase(),
     }

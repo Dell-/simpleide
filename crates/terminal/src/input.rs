@@ -32,6 +32,27 @@ pub struct Modifiers {
     pub alt: bool,
 }
 
+/// The key as a macOS terminal takes it. Cmd (`cmd`) and Option edit the line as in every text field there, through the
+/// shell's own keys, and Option typed with a letter gives the character of the keyboard layout. `None`: not for the shell.
+pub fn mac_key(key: Key, mods: Modifiers, cmd: bool) -> Option<(Key, Modifiers)> {
+    let ctrl = |c| Some((Key::Char(c), Modifiers { ctrl: true, ..Modifiers::default() }));
+    let meta = |c: &str| Some((Key::Text(c.into()), Modifiers { alt: true, ..Modifiers::default() }));
+    let option = mods == Modifiers { alt: true, ..Modifiers::default() };
+    match key {
+        _ if cmd && mods != Modifiers::default() => None,
+        Key::Left if cmd => ctrl('a'),
+        Key::Right if cmd => ctrl('e'),
+        Key::Backspace if cmd => ctrl('u'),
+        Key::Delete if cmd => ctrl('k'),
+        _ if cmd => None,
+        Key::Left if option => meta("b"),
+        Key::Right if option => meta("f"),
+        Key::Delete if option => meta("d"),
+        Key::Text(_) => Some((key, Modifiers { alt: false, ..mods })),
+        _ => Some((key, mods)),
+    }
+}
+
 /// The bytes for a key press, or `None` when the key sends nothing.
 /// `app_cursor` is the program's application cursor mode (DECCKM).
 pub fn encode_key(key: &Key, mods: Modifiers, app_cursor: bool) -> Option<Vec<u8>> {

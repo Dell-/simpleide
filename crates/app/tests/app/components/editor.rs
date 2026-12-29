@@ -34,8 +34,9 @@ mod measure;
 mod opening;
 mod preview;
 mod save;
+mod shortcuts;
 mod shown;
-mod surface;
+pub(crate) mod surface;
 mod wrap;
 
 /// A test file as a toast names it: the tests' files stand at the top of the open folder or in its `src`.
@@ -50,7 +51,7 @@ pub(super) const TREE_AND_EDITOR: &[contract::Component] = &[file_tree_component
 
 impl Fixture {
     /// The text of the active tab's editor, once the window drew it.
-    pub(super) fn editor_text(&self, cx: &mut TestAppContext) -> Option<String> {
+    pub(crate) fn editor_text(&self, cx: &mut TestAppContext) -> Option<String> {
         cx.update(|cx| {
             let view = self.app.read(cx).active_view(cx)?.downcast::<TextView>().ok()?;
             view.read(cx).text(cx)
@@ -259,14 +260,14 @@ fn a_file_seen_before_a_project_switch_opens_again_and_activates_no_other_tab(cx
 }
 
 #[gpui_kit::test]
-fn the_editor_takes_no_colours_from_the_kits_own_editor_theme(cx: &mut TestAppContext) {
+fn the_editor_uses_the_app_palette_instead_of_the_kits_own_editor_theme(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.txt"), "a\n").unwrap();
     let _app = opened(cx, dir.path());
     cx.update(|cx| {
         let style = &gpui_kit::component::ActiveTheme::theme(cx).highlight_theme.style;
-        // A set key would win over the window's own surface and text colours.
-        assert_eq!(style.editor_foreground, None);
+        assert_eq!(style.editor_background, Some(gpui_kit::rgb(theme::BG_MAIN).into()));
+        assert_eq!(style.editor_foreground, Some(gpui_kit::rgb(theme::EDITOR_FG).into()));
         assert_eq!(style.editor_line_number, None);
         assert_eq!(style.editor_active_line_number, None);
         assert_eq!(style.editor_invisible, None);

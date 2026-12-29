@@ -48,6 +48,36 @@ pub fn set_mode(_path: &Path, _mode: u32) -> io::Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    File,
+    /// A junction too.
+    Link,
+    Pipe,
+    Socket,
+    Device,
+}
+
+pub(crate) fn file_kind(file_type: fs::FileType) -> Kind {
+    if file_type.is_symlink() {
+        return Kind::Link;
+    }
+    if file_type.is_file() {
+        return Kind::File;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        if file_type.is_fifo() {
+            return Kind::Pipe;
+        }
+        if file_type.is_socket() {
+            return Kind::Socket;
+        }
+    }
+    Kind::Device
+}
+
 /// The per-user config folder (`<config home>/simple-ide`); `None` without `XDG_CONFIG_HOME` or `HOME`.
 #[cfg(target_os = "linux")]
 pub(crate) fn config_dir(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
@@ -183,6 +213,9 @@ pub(crate) fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
     #[cfg(not(unix))]
     return PathBuf::from(String::from_utf8_lossy(&bytes).into_owned());
 }
+
+#[cfg(test)]
+pub(crate) const HAS_SH: bool = cfg!(unix);
 
 #[cfg(test)]
 mod tests {

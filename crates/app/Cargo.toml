@@ -27,11 +27,12 @@ test = false
 
 [features]
 # The components of the product: one feature per component, all on by default.
-default = ["agent-tools", "claude-ide", "editor", "file-tree", "terminal", "updates"]
+default = ["agent-tools", "claude-ide", "editor", "file-tree", "git", "terminal", "updates"]
 agent-tools = ["dep:agent-tools-component"]
 claude-ide = ["dep:claude-ide-component"]
 editor = ["dep:editor-component"]
 file-tree = ["dep:file-tree-component"]
+git = ["dep:git-component"]
 terminal = ["dep:terminal", "dep:terminal-component"]
 updates = ["dep:updates-component"]
 
@@ -46,6 +47,7 @@ agent-tools-component = { path = "../../components/agent-tools", optional = true
 claude-ide-component = { path = "../../components/claude-ide", optional = true }
 editor-component = { path = "../../components/editor", optional = true }
 file-tree-component = { path = "../../components/file-tree", optional = true }
+git-component = { path = "../../components/git", optional = true }
 terminal = { path = "../terminal", optional = true }
 terminal-component = { path = "../../components/terminal", optional = true }
 updates-component = { path = "../../components/updates", optional = true }
@@ -72,6 +74,7 @@ file-tree-component = { path = "../../components/file-tree", features = ["test-s
 terminal-component = { path = "../../components/terminal", features = ["test-support"] }
 updates-component = { path = "../../components/updates", features = ["test-support"] }
 file-tree-points = { path = "../../components/file-tree/points" }
+git-component = { path = "../../components/git" }
 sample-component = { path = "../../components/sample" }
 gpui-kit = { workspace = true, features = ["test-support"] }
 # `Window::rendered_scene`, the paths of a frame, for the tests of the find marks: the version the

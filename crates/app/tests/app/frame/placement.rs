@@ -35,17 +35,75 @@ impl Fixture {
 }
 
 // Breaks: the new panel at Terminal's `Below` home (the file panel under the Terminal), or a rounded third
-// (493 / 247). A bug (the heights are 2/3 and 1/3 of 740 less the divider, before rounding).
+// (490 / 245). A bug (the heights are 2/3 and 1/3 of 736 less the divider).
 #[gpui_kit::test]
 fn the_first_file_opens_a_panel_above_the_terminal_at_two_thirds(cx: &mut TestAppContext) {
     let (_guard, folder) = dir();
     let app = open_list(cx, EDITOR_TERMINAL_TREE, Some(&folder));
-    assert!(near(app.panel_rect(app.panel_with("sh 1", cx).id, cx), (280., 30., 1000., 740.)), "precondition: the Terminal fills the field");
+    assert!(near(app.panel_rect(app.panel_with("sh 1", cx).id, cx), (280., 30., 996., 736.)), "precondition: the Terminal fills the field");
     app.open_keep("/proj/a.rs", cx);
     assert_eq!(app.panels(cx).len(), 2);
     let (editor, terminal) = app.two_rects("a.rs", cx);
-    assert!(near(editor, (280., 30., 1000., 492.67)), "Editor panel: {editor:?}");
-    assert!(near(terminal, (280., 523.67, 1000., 246.33)), "Terminal panel: {terminal:?}");
+    assert!(near(editor, (280., 30., 996., 490.)), "Editor panel: {editor:?}");
+    assert!(near(terminal, (280., 521., 996., 245.)), "Terminal panel: {terminal:?}");
+}
+
+#[gpui_kit::test]
+fn the_work_area_and_sidebar_share_rounded_edges_with_a_gap(cx: &mut TestAppContext) {
+    let (_guard, folder) = dir();
+    let app = open_list(cx, EDITOR_TERMINAL_TREE, Some(&folder));
+    app.open_keep("/proj/a.rs", cx);
+    app.frame(cx);
+    let editor = app.bounds_of(("panel", app.panel_with("a.rs", cx).id), cx);
+    let header = app.bounds_of("header-name", cx);
+    let radius = px(10.);
+    let terminal = app.bounds_of(("panel", app.panel_with("sh 1", cx).id), cx);
+    let masks = app.paths(gpui_kit::rgb(theme::BG_WINDOW_BAR), cx);
+    let has_rounded_bottom = |bounds: gpui_kit::Bounds<gpui_kit::Pixels>, masks: &[_]| {
+        [bounds.left(), bounds.right() - radius].map(|left| {
+            let corner = gpui_kit::Bounds::new(point(left, bounds.bottom() - radius), size(radius, radius));
+            masks.contains(&corner)
+        })
+    };
+    assert_eq!(has_rounded_bottom(editor, &masks), [true; 2], "the editor ends above a divider");
+    assert_eq!(has_rounded_bottom(terminal, &masks), [false; 2], "the terminal meets the bottom strip");
+    cx.update_window(app.window.into(), |_, window, _| {
+        let scale = window.scale_factor();
+        assert_eq!(window.viewport_size().width - editor.right(), px(4.));
+        let editor = editor.scale(scale);
+        let header = header.scale(scale);
+        let quads = window.painted_quads();
+        // GPUI paints the interior of a rounded surface as a separate rectangular quad.
+        let chrome = |quad: &&gpui_kit::Quad| {
+            quad.background == gpui_kit::rgb(theme::BG_CHROME).into()
+                && quad.corner_radii.top_left > gpui_kit::px(0.).scale(scale)
+        };
+        let sidebar = quads.iter().filter(chrome).find(|quad| quad.bounds.contains(&header.center())).unwrap();
+        let tabs = quads.iter().filter(chrome).find(|quad| quad.bounds.origin == editor.origin).unwrap();
+        assert_eq!(tabs.bounds.top(), sidebar.bounds.top());
+        assert_eq!(tabs.bounds.left() - sidebar.bounds.right(), gpui_kit::px(5.).scale(scale));
+        assert_eq!(tabs.corner_radii.top_left, sidebar.corner_radii.top_right);
+        assert_eq!(tabs.corner_radii.top_left, gpui_kit::px(10.).scale(scale));
+        let strip = quads.iter().find(|quad| {
+            quad.background == gpui_kit::rgb(theme::BG_CHROME).into()
+                && quad.bounds.left() == editor.left()
+                && quad.bounds.top() > tabs.bounds.bottom()
+                && quad.corner_radii.bottom_left > gpui_kit::px(0.).scale(scale)
+        }).expect("the rounded bottom strip");
+        assert_eq!(strip.bounds.bottom(), sidebar.bounds.bottom());
+        assert_eq!(strip.corner_radii.bottom_left, sidebar.corner_radii.bottom_right);
+        assert_eq!(strip.corner_radii.bottom_right, strip.corner_radii.bottom_left);
+    }).unwrap();
+    cx.update(|cx| {
+        let theme = gpui_kit::component::Theme::global(cx);
+        assert_eq!(theme.title_bar_border, theme.title_bar);
+    });
+    app.select_tab("sh 1", cx);
+    app.click("kind-terminal", cx);
+    assert_eq!(app.shown_panels(cx).len(), 1);
+    let editor = app.bounds_of(("panel", app.panel_with("a.rs", cx).id), cx);
+    let masks = app.paths(gpui_kit::rgb(theme::BG_WINDOW_BAR), cx);
+    assert_eq!(has_rounded_bottom(editor, &masks), [false; 2], "the editor now meets the bottom strip");
 }
 
 // Breaks: a new panel per file, or the tab appended at the end. A bug (a tab right of the active tab of
@@ -93,7 +151,7 @@ fn a_hidden_editor_panel_is_shown_where_it_was_by_the_next_file(cx: &mut TestApp
     assert_eq!((panel.id, panel.shown, panel.tabs.clone()), (id, true, vec!["a.rs".to_string(), "b.rs".to_string()]));
     assert_eq!(app.panels(cx).len(), 2);
     let (editor, terminal) = app.two_rects("a.rs", cx);
-    assert!(near(editor, (280., 30., 1000., 492.67)) && near(terminal, (280., 523.67, 1000., 246.33)), "{editor:?} {terminal:?}");
+    assert!(near(editor, (280., 30., 996., 490.)) && near(terminal, (280., 521., 996., 245.)), "{editor:?} {terminal:?}");
 }
 
 // Breaks: the Editor's home taken as `Below`, or the field left split with nothing to split. A bug (with
@@ -107,7 +165,7 @@ fn with_no_terminal_the_first_file_panel_fills_the_field(cx: &mut TestAppContext
     app.open_keep("/proj/a.rs", cx);
     assert_eq!(app.panels(cx).len(), 1);
     let rect = app.panel_rect(app.panel_with("a.rs", cx).id, cx);
-    assert!(near(rect, (280., 30., 1000., 740.)), "{rect:?}");
+    assert!(near(rect, (280., 30., 996., 736.)), "{rect:?}");
 }
 
 // Breaks: a second preview tab in a panel; the replaced item not closed (a leaked watcher); a preview index

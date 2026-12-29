@@ -153,12 +153,14 @@ fn a_preview_picture_whose_file_was_deleted_is_not_replaced(cx: &mut TestAppCont
 fn an_edit_keeps_a_preview_that_came_back_with_its_folder(cx: &mut TestAppContext) {
     crate::scratch_env::scratch();
     let (_guard, folder) = files(&["a.txt", "b.txt"]);
-    let first = opened(cx, &folder);
+    let open = |cx: &mut TestAppContext| crate::frame::open_keeping(cx, TREE_AND_EDITOR, Some(&folder));
+    let first = open(cx);
+    first.wait_for_files("listing", cx, |a, cx| a.tree_names(cx).len() == 2);
     first.click_file("a.txt", cx);
     first.wait_for_tabs(&["a.txt"], cx);
     first.frame(cx);
 
-    let app = opened(cx, &folder);
+    let app = open(cx);
     app.wait_until("the kept preview", cx, |app, cx| {
         cx.executor().advance_clock(std::time::Duration::from_millis(100));
         app.preview_labels(cx) == ["a.txt"]

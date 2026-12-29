@@ -14,7 +14,7 @@ use theme::menu::ShownRow;
 use super::*;
 
 /// The rows the tree itself puts above the contributions' in every menu.
-pub(super) const OWN: [&str; 10] = [
+pub(super) const OWN: [&str; 11] = [
     "New File...",
     "New Folder...",
     "Open in Terminal",
@@ -23,6 +23,7 @@ pub(super) const OWN: [&str; 10] = [
     "Copy Name",
     "Copy Path",
     "Copy Relative Path",
+    "Hide",
     "Rename...",
     "Delete",
 ];
@@ -182,7 +183,7 @@ fn one_act() -> [Vec<MenuEntry>; 2] {
 
 /// The middle of the first level's row `k`, for a menu which opened with its top-left at `at`.
 pub(super) fn own_row_point(at: (f32, f32), k: usize) -> (f32, f32) {
-    let lines = [2, 3, 5, 8, OWN.len()].iter().filter(|first| **first <= k).count();
+    let lines = [2, 3, 5, 8, 9, OWN.len()].iter().filter(|first| **first <= k).count();
     (at.0 + 30., at.1 + 18. + 28. * k as f32 + 9. * lines as f32)
 }
 
@@ -321,7 +322,7 @@ fn a_line_parts_the_groups_of_the_menu_and_nothing_parts_the_rows_of_one(cx: &mu
     let mut gap = |above: &'static str, below: &'static str| {
         f32::from(app.bounds_of(below, cx).top()) - f32::from(app.bounds_of(above, cx).bottom())
     };
-    for (above, below) in [("new-folder", "open-in-terminal"), ("open-in-terminal", "copy"), ("paste", "copy-name"), ("copy-relative-path", "rename")] {
+    for (above, below) in [("new-folder", "open-in-terminal"), ("open-in-terminal", "copy"), ("paste", "copy-name"), ("copy-relative-path", "hide"), ("hide", "rename")] {
         assert_eq!(gap(above, below), 9., "{above} | {below}");
     }
     for (above, below) in [("new-file", "new-folder"), ("copy", "paste"), ("rename", "delete")] {
@@ -471,6 +472,7 @@ fn opened_runs_once_per_opening_and_a_state_held_in_an_entity_changes_the_open_m
     app.tap("shift-f10", cx);
     assert_eq!(app.contributed(cx), ["Resume"]);
     assert_eq!(app.menu_highlighted(cx), [(0, 0)], "the keyboard opens on the first row, the tree's Copy");
+    assert!(app.is_filled_with("new-file".into(), theme::PRIMARY_BUTTON, cx), "white text is readable on the row");
     app.down_to_contributions(cx);
     assert_eq!(app.menu_highlighted(cx), [(0, OWN.len())]);
     for _ in 0..3 {
@@ -623,7 +625,7 @@ fn a_second_secondary_click_reopens_a_primary_outside_only_closes_and_the_strips
     assert_eq!(app.menu_at(cx), Some(second));
     assert_eq!(opened_log(), [(0, folder.join("src")), (0, folder.join("tests"))]);
     let before = app.lines(cx);
-    let outside = app.row_point("a.txt", 5., cx);
+    let outside = app.row_point("a.txt", 1., cx);
     app.left_at(outside, cx);
     assert!(!app.menu_is_open(cx), "a primary press outside closes it");
     assert_eq!((app.selected(cx), app.lines(cx)), (None, before), "and does nothing else");
@@ -655,9 +657,9 @@ fn shift_f10_on_the_selected_folder_opens_the_menu_at_its_label_and_the_keys_use
     let (lines, selected) = (app.lines(cx), app.selected(cx));
     assert!(selected.is_some());
     app.tap("shift-f10", cx);
-    // The label starts 41 px in (20 inset + 16 twistie + 5 gap, depth 0); the menu opens a pixel up from the row's
-    // bottom. The row's own bounds are the measure.
-    let expected = (f32::from(row.left()) + 41., f32::from(row.bottom()) - 1.);
+    // The menu opens at the label's left edge, one pixel above the row's bottom.
+    let label = app.bounds_of(("name", 0usize), cx);
+    let expected = (f32::from(label.left()), f32::from(row.bottom()) - 1.);
     assert_eq!(app.menu_at(cx), Some(expected), "the label's x and the row's bottom - 1");
     assert_eq!(app.contributed(cx), ["Alpha", "Beta"]);
     assert_eq!(app.menu_highlighted(cx), [(0, 0)], "the first enabled row");
@@ -683,10 +685,10 @@ fn shift_f10_on_the_selected_folder_opens_the_menu_at_its_label_and_the_keys_use
     assert_eq!(used_log().len(), 1);
 }
 
-// Breaks (bug): Shift+F10 opening a menu on a file, a broken link, a message row, or with no row selected; the
+// Breaks (bug): Shift+F10 opening no menu on a file or a broken link, or one on a message row or with no row selected; the
 // tree's own shifted keys changing (they return at once).
 #[gpui_kit::test]
-fn shift_f10_on_a_file_a_broken_link_a_message_row_or_no_row_does_nothing(cx: &mut TestAppContext) {
+fn shift_f10_opens_the_menu_on_a_file_and_a_broken_link_but_not_on_a_message_row_or_no_row(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt;
     let (_guard, folder, app) = window(cx, ONE, one_act());
     app.tab_to(cx, |a, cx| a.tree_has_focus(cx));
@@ -696,7 +698,8 @@ fn shift_f10_on_a_file_a_broken_link_a_message_row_or_no_row_does_nothing(cx: &m
     for name in ["a.txt", "broken"] {
         app.tree_row(app.menu_row_of(name, cx), cx);
         app.tap("shift-f10", cx);
-        assert!(!app.menu_is_open(cx), "{name}");
+        assert!(app.menu_is_open(cx), "{name}");
+        app.tap("escape", cx);
     }
     let locked = folder.join("locked");
     std::fs::create_dir(&locked).unwrap();
@@ -757,7 +760,7 @@ fn shift_f10_on_a_folder_scrolled_out_of_view_scrolls_it_in_first(cx: &mut TestA
     }
     assert!(app.shows(("row", 59usize), cx), "the selected folder is scrolled into view");
     let row = app.bounds_of(("row", 59usize), cx);
-    assert_eq!(app.menu_at(cx), Some((f32::from(row.left()) + 41., f32::from(row.bottom()) - 1.)), "at the row, now in view");
+    assert_eq!(app.menu_at(cx), Some((f32::from(row.left()) + 58., f32::from(row.bottom()) - 1.)), "at the row, now in view");
     assert_eq!(app.menu_row(cx).as_deref(), Some("f59"));
 }
 

@@ -4,10 +4,10 @@
 
 mod held;
 mod item;
-mod keys;
 mod launch_check;
 mod names;
 mod service;
+mod shortcuts;
 mod start_failed;
 mod tab;
 mod view;
@@ -18,7 +18,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use contract::points::{
-    AppSetup, Home, ItemKind, NewItem, NoFolderPhrase, PanelSize, RestoreItem, TerminalService, WindowClose,
+    Home, ItemKind, NewItem, NoFolderPhrase, PanelSize, RestoreItem, Shortcuts, TerminalService, WindowClose,
 };
 use contract::{
     Component, Confirm, Contributes, ItemEnded, Notice, PanelAction, Point, Ports, Start, WindowParts, WorkItem,
@@ -68,6 +68,10 @@ pub mod test_support {
         cx.set_global(ChosenShellPath(shells));
     }
 
+    pub fn keeps(key: &str) -> Option<&'static str> {
+        crate::shortcuts::keeps(key)
+    }
+
     /// Whether the window still asks if its closed shells are gone.
     pub fn releasing(parts: &WindowParts) -> bool {
         parts.get::<crate::TerminalWindow>().releasing()
@@ -113,14 +117,14 @@ pub const COMPONENT: Component = Component {
     name: "Terminal",
     // A stand-in: the descriptor's icon type is the component set of the kit (the strip's Terminal icon is a kind's).
     icon: IconName::FolderOpen,
-    written_for: 6,
+    written_for: 8,
     can_run: Some(|facts| launch_check::check(terminal::shell_path(), facts)),
     keeps: Some(terminal::protocol::PROTOCOL),
     requires: &[],
     replaces: None,
     contributes: &[
         Contributes { point: ItemKind::ID, what: "Work area: Terminal panels" },
-        Contributes { point: AppSetup::ID, what: "App-wide setup: the terminal's four keys" },
+        Contributes { point: Shortcuts::ID, what: "Keys: the terminal's rows" },
         Contributes { point: WindowClose::ID, what: "Window close: ends the shells" },
         Contributes { point: NoFolderPhrase::ID, what: "No-folder screen: \"a terminal in it\"" },
         Contributes { point: TerminalService::ID, what: "Terminals for other parts: open, read, type, close" },
@@ -153,7 +157,7 @@ fn start(start: &mut Start) {
         restore: Some(restore),
         panel_actions: RESTART_ACTIONS,
     });
-    start.contribute::<AppSetup>(keys::setup);
+    start.contribute::<Shortcuts>(shortcuts::SET);
     start.contribute::<WindowClose>(end_shells);
     start.contribute::<NoFolderPhrase>("a terminal in it");
     start.contribute::<TerminalService>(service::ROUTES);

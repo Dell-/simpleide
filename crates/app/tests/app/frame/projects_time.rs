@@ -67,8 +67,7 @@ fn a_row_shows_name_path_and_time_and_the_time_is_fixed_while_the_screen_is_show
     assert_eq!(zone_calls.load(Ordering::SeqCst), zone_after_show, "the zone was asked again while shown");
 }
 
-// Break (bug): the highlighted row's text keeps the muted colours (9D9D9D on 04395E is 4.4, under 4.5), or every row
-// has the highlight's colours.
+// Break (bug): the highlighted row's text keeps the muted colours, or every row has the highlight's colours.
 #[gpui_kit::test]
 fn the_highlighted_rows_text_is_white_over_light_grey_and_the_others_are_not(cx: &mut TestAppContext) {
     let (guard, _root) = dir();
@@ -82,7 +81,7 @@ fn the_highlighted_rows_text_is_white_over_light_grey_and_the_others_are_not(cx:
     let app = open_1280(cx, projects);
     assert_eq!(app.highlighted(cx), Some(0));
     let rows = app.projects(cx);
-    assert_eq!((rows[0].name_color, rows[0].path_color), (0xFFFFFF, 0xCCCCCC));
-    assert_eq!(rows[1].path_color, 0x9D9D9D, "an unhighlighted row's path is muted");
+    assert_eq!((rows[0].name_color, rows[0].path_color), (0xffffff, 0xd1d3d9));
+    assert_eq!(rows[1].path_color, 0x9da0a8, "an unhighlighted row's path is muted");
     assert_ne!(rows[1].name_color, 0xFFFFFF, "the name is white only on the highlight");
 }

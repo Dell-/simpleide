@@ -13,6 +13,7 @@ use contract::points::{
     TitleBarElement,
 };
 use contract::{
+    SideChosen, SideFiles, SideFilesHost,
     ActionState, AddMode, Clock, Component, Contributions, FileRequest, FolderGone, ItemEnded, ItemKey, Notice, NoRoom,
     OpenFile, Opening, PanelAction, Placement, Ports, PostNotice, Routed, Saved, Start, TabLook, Tone, Unsaved,
     WindowParts, WindowRestart, WorkItem,
@@ -428,6 +429,15 @@ pub(crate) const EDITOR_TREE: &[Component] = &[EDITOR, TREE];
 pub(crate) const EDITOR_ONLY: &[Component] = &[EDITOR];
 pub(crate) const TERMINAL_TREE: &[Component] = &[terminal_component::COMPONENT, TREE];
 
+struct NoSideFiles;
+
+impl SideFilesHost for NoSideFiles {
+    fn keeps(&self, _: &'static str, _: SideChosen, _: &mut gpui_kit::App) {}
+    fn arrived(&self, _: &mut gpui_kit::App) {}
+    fn restored(&self, _: &'static str, _: &mut gpui_kit::App) {}
+    fn settled(&self, _: &mut gpui_kit::App) {}
+}
+
 /// A `Ports` that belongs to no window, for a test that calls a maker by hand; posted notices are dropped.
 pub(crate) fn bare_ports(cx: &mut gpui_kit::App) -> Ports {
     let open_file: OpenFile = Rc::new(|_, _| Routed::Nowhere);
@@ -436,7 +446,7 @@ pub(crate) fn bare_ports(cx: &mut gpui_kit::App) -> Ports {
         || 0,
         |_| contract::CivilTime { year: 1970, month: 1, day: 1, weekday: contract::Weekday::Thursday, hour: 0, minute: 0 },
     );
-    Ports { terminals: contract::Terminals::default(), open_file, notices, folder_gone: FolderGone::new(|_| {}), contributions: Contributions::new(Vec::new()), clock, open_files: cx.new(|_| Default::default()), launch: Arc::new(crate::frame::test_facts(&[])) }
+    Ports { terminals: contract::Terminals::default(), open_file, notices, folder_gone: FolderGone::new(|_| {}), contributions: Contributions::new(Vec::new()), clock, open_files: cx.new(|_| Default::default()), launch: Arc::new(crate::frame::test_facts(&[])), side_files: SideFiles::new(Rc::new(NoSideFiles)) }
 }
 
 impl Fixture {

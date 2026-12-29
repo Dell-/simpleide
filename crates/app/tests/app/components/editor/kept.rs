@@ -2,9 +2,10 @@
 //! share the app's folder as the user's windows do.
 
 use ::frame::registry::Launch;
+use workbench::signed::Answer;
 
 use super::*;
-use crate::frame::app_setup::window_only;
+use crate::frame::process_init::window_only;
 
 mod by_itself;
 
@@ -142,6 +143,7 @@ fn a_killed_app_brings_the_edits_back(cx: &mut TestAppContext) {
     }
     // The held save stays held, as its window is as good as dead; the new window has a hold of its own.
     let own = killed.hold(Step::Write, cx);
+    answer_side(&next_home, &folder, Answer::Accept);
     let app = window_at(&next_home, &folder, cx);
     app.keep_open(&path, "xhello\nworld\n", cx);
     assert_eq!(on_disk(&path), "hello\nworld\n");

@@ -26,7 +26,7 @@ pub(crate) use input::typed;
 use crate::held::{Held, Input};
 use crate::window_state::LET_GO_AFTER;
 
-actions!(terminal, [SendTab, SendBackTab, CopySelection, PasteClipboard]);
+actions!(terminal, [SendTab, SendBackTab, CopySelection, CopyOrInterrupt, PasteClipboard]);
 
 /// The terminal's colours: the dark palette of VS Code's terminal on the window's main colours.
 fn terminal_palette() -> Palette {
@@ -331,6 +331,16 @@ impl TerminalView {
         }
     }
 
+    /// The selection goes with the copy, so the same key then interrupts. With none the key goes on to `on_key`.
+    fn copy_or_interrupt(&mut self, cx: &mut Context<Self>) {
+        if self.session.selection_text().is_none_or(|text| text.is_empty()) {
+            return cx.propagate();
+        }
+        self.copy(cx);
+        self.session.select_clear();
+        cx.notify();
+    }
+
     fn paste(&mut self, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.paste_text(&text, cx);
@@ -524,6 +534,7 @@ impl Render for TerminalView {
                 this.send(Key::Tab, Modifiers { shift: true, ..Modifiers::default() });
             }))
             .on_action(cx.listener(|this, _: &CopySelection, _, cx| this.copy(cx)))
+            .on_action(cx.listener(|this, _: &CopyOrInterrupt, _, cx| this.copy_or_interrupt(cx)))
             .on_action(cx.listener(|this, _: &PasteClipboard, _, cx| this.paste(cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
