@@ -6,7 +6,7 @@ use ::frame::registry::{ExecutableLaunchFacts, Launch};
 use ::terminal::host::HELPER_NAME;
 use contract::{Component, Contributes, LaunchFacts, Point as _, RuntimeProblem};
 use gpui_kit::component::IconName;
-use terminal_points::{HostProgram, HostStart, ShellHost};
+use terminal_points::{HostCommand, HostProgram, HostStart, ShellHost};
 use workbench::components_file;
 
 use super::host_failures::{Broken, host_toast, no_tab_has_a_shell};
@@ -31,15 +31,15 @@ const STAND_IN: Component = Component {
     requires: &["terminal"],
     replaces: None,
     contributes: &[Contributes { point: ShellHost::ID, what: "Terminal: a test's host" }],
-    start: |start| start.contribute::<ShellHost>(HostProgram { component: "stand-in-host", start: marked_host }),
+    start: |start| start.contribute::<ShellHost>(HostProgram { component: "stand-in-host", command: marked_host }),
 };
 
 const MARK: (&str, &str) = ("SIMPLE_IDE_TEST_HOST", "stand-in");
 
-fn marked_host(start: HostStart<'_>) -> std::io::Result<std::process::Child> {
+fn marked_host(start: HostStart<'_>) -> std::io::Result<HostCommand> {
     let mut env = start.env.to_vec();
     env.push((MARK.0.into(), MARK.1.into()));
-    ::terminal::host::spawn(&start.launch.helper(HELPER_NAME), start.runtime, &env)
+    Ok(HostCommand { program: start.launch.helper(HELPER_NAME), env })
 }
 
 /// A user's folders. The runtime folder is this test's alone, so its host processes are told from other tests'.
@@ -188,11 +188,11 @@ fn the_host_is_started_by_the_program_a_part_gives(cx: &mut TestAppContext) {
 }
 
 const FAILING: Component = Component {
-    start: |start| start.contribute::<ShellHost>(HostProgram { component: "stand-in-host", start: no_host }),
+    start: |start| start.contribute::<ShellHost>(HostProgram { component: "stand-in-host", command: no_host }),
     ..STAND_IN
 };
 
-fn no_host(_: HostStart<'_>) -> std::io::Result<std::process::Child> {
+fn no_host(_: HostStart<'_>) -> std::io::Result<HostCommand> {
     Err(std::io::Error::other("the stand-in gives no program"))
 }
 

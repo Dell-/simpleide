@@ -10,7 +10,7 @@ use rustix::{io::Errno, process::Pid};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::{Listener, Stream};
-use crate::values::HelperProblem;
+use crate::values::{FolderFault, HelperProblem, WindowRights};
 
 /// The keys a user expects in a terminal differ there.
 pub const MACOS: bool = cfg!(target_os = "macos");
@@ -37,9 +37,30 @@ pub fn on_this_system() -> bool {
     cfg!(any(target_os = "linux", target_os = "macos"))
 }
 
+/// The rights this process runs with, as far as a host is concerned. Only Windows has a window that may not have one.
+pub fn window_rights() -> WindowRights {
+    #[cfg(windows)]
+    return super::windows_access::window_rights();
+    #[cfg(not(windows))]
+    WindowRights::Ordinary
+}
+
+/// What the launch can say of the runtime folder before a host is tried. On Unix its maker has already refused or
+/// repaired what is wrong; on Windows the maker leaves what is there as it is.
+pub fn folder_fault(folder: &Path) -> Option<FolderFault> {
+    #[cfg(windows)]
+    return super::windows_access::folder_fault(folder);
+    #[cfg(not(windows))]
+    {
+        let _ = folder;
+        None
+    }
+}
+
 /// Closes what the host inherited beside its standard streams, or every shell would inherit it too: a program that
 /// starts the window can leave files, pipes and sockets open. What cannot be listed or closed stays: a shell with a
-/// descriptor too many is better than none. Windows gives a program only the handles meant for it.
+/// descriptor too many is better than none. On Windows it closes nothing: the helper is started with no handle of the
+/// window's.
 ///
 /// # Safety
 /// Call only at the start of the program, before another thread or an owner of a descriptor exists.
@@ -96,7 +117,8 @@ pub(crate) fn socket_fits(folder: &Path) -> bool {
 /// The host listens only in a folder of its own user that nobody else can enter; it creates and corrects
 /// nothing.
 pub(crate) fn check_runtime(folder: &Path) -> Result<(), RuntimeFault> {
-    check_runtime_on(on_this_system(), folder)
+    // The tests run the host on Windows before the app offers one there.
+    check_runtime_on(on_this_system() || cfg!(all(windows, feature = "test-support")), folder)
 }
 
 fn check_runtime_on(has_host: bool, folder: &Path) -> Result<(), RuntimeFault> {
@@ -137,9 +159,9 @@ fn check_folder(folder: &Path) -> Result<(), RuntimeFault> {
     Ok(())
 }
 
-#[cfg(not(unix))]
-fn check_folder(_: &Path) -> Result<(), RuntimeFault> {
-    Err(RuntimeFault::Unsupported)
+#[cfg(windows)]
+fn check_folder(folder: &Path) -> Result<(), RuntimeFault> {
+    super::windows_access::check_folder(folder).map_err(RuntimeFault::Unfit)
 }
 
 /// The user and process on the other end of `stream`, as the kernel names them.
@@ -154,7 +176,14 @@ pub(crate) fn peer(stream: &Stream) -> io::Result<(u32, u32)> {
     super::mac::peer(stream)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+/// Windows names no user by a number: `own_uid` stands for this process's user, once the peer has proved to be it.
+#[cfg(windows)]
+pub(crate) fn peer(stream: &Stream) -> io::Result<(u32, u32)> {
+    let pid = stream.checked_peer()?;
+    Ok((super::own_uid(), pid))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub(crate) fn peer(_: &Stream) -> io::Result<(u32, u32)> {
     Err(io::ErrorKind::Unsupported.into())
 }
@@ -189,6 +218,28 @@ pub(super) fn named_peer(
     }
 }
 
+/// The numbers alacritty's loop knows a terminal by. Those of `tty/unix.rs` are private, so they are copied and a test
+/// pins them against a real `Pty`.
+#[cfg(unix)]
+pub(crate) const READ_WRITE_TOKEN: usize = 0;
+#[cfg(unix)]
+pub(crate) const CHILD_EVENT_TOKEN: usize = 1;
+#[cfg(windows)]
+pub(crate) use alacritty_terminal::tty::{
+    PTY_CHILD_EVENT_TOKEN as CHILD_EVENT_TOKEN, PTY_READ_WRITE_TOKEN as READ_WRITE_TOKEN,
+};
+
+/// Two connected ends for this process alone. Windows makes them over a name, which stands in `runtime` for a moment.
+#[cfg(unix)]
+pub(crate) fn pair_in(_runtime: &Path) -> io::Result<(Stream, Stream)> {
+    Stream::pair()
+}
+
+#[cfg(windows)]
+pub(crate) fn pair_in(runtime: &Path) -> io::Result<(Stream, Stream)> {
+    Stream::pair_in(runtime)
+}
+
 static INHERITANCE: Mutex<()> = Mutex::new(());
 
 /// Held while a connection is accepted and while a shell starts. macOS cannot make a socket that no child inherits
@@ -212,9 +263,9 @@ pub(crate) fn peer_closed(stream: &Stream) -> bool {
     poll(&mut asked, Some(&at_once)).is_err() || asked[0].revents().intersects(ended)
 }
 
-#[cfg(not(unix))]
-pub(crate) fn peer_closed(_: &Stream) -> bool {
-    true
+#[cfg(windows)]
+pub(crate) fn peer_closed(stream: &Stream) -> bool {
+    stream.peer_closed()
 }
 
 pub(crate) fn set_read_limit(stream: &Stream, limit: Option<Duration>) -> io::Result<()> {
@@ -245,9 +296,9 @@ pub(crate) fn file_identity(path: &Path) -> Option<(u64, u64)> {
     std::fs::symlink_metadata(path).ok().map(|meta| (meta.dev(), meta.ino()))
 }
 
-#[cfg(not(unix))]
-pub(crate) fn file_identity(_: &Path) -> Option<(u64, u64)> {
-    None
+#[cfg(windows)]
+pub(crate) fn file_identity(path: &Path) -> Option<(u64, u64)> {
+    super::windows_access::file_identity(path)
 }
 
 /// Whether `path` itself, a link not followed, is a socket of this user.
@@ -257,9 +308,9 @@ pub(crate) fn is_own_socket(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_socket() && meta.uid() == super::own_uid())
 }
 
-#[cfg(not(unix))]
-pub(crate) fn is_own_socket(_: &Path) -> bool {
-    false
+#[cfg(windows)]
+pub(crate) fn is_own_socket(path: &Path) -> bool {
+    super::windows_access::is_own_socket(path)
 }
 
 /// The next connection of `listener`, which does not block; `None` once the other end of `stop` is closed. One wait
@@ -280,28 +331,15 @@ pub(crate) fn accept_until(listener: &Listener, stop: &Stream) -> io::Result<Opt
     Ok(Some(stream))
 }
 
-#[cfg(not(unix))]
-pub(crate) fn accept_until(listener: &Listener, _: &Stream) -> io::Result<Option<Stream>> {
-    match *listener {}
-}
-
-/// A connection is read and written through a shared reference; here none exists.
-#[cfg(not(unix))]
-impl io::Read for &Stream {
-    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-        match **self {}
+#[cfg(windows)]
+pub(crate) fn accept_until(listener: &Listener, stop: &Stream) -> io::Result<Option<Stream>> {
+    if !listener.wait_for_client(stop)? {
+        return Ok(None);
     }
-}
-
-#[cfg(not(unix))]
-impl io::Write for &Stream {
-    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-        match **self {}
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        match **self {}
-    }
+    let _no_shell_starts = inheritance_lock();
+    let stream = listener.accept()?;
+    stream.set_nonblocking(false)?;
+    Ok(Some(stream))
 }
 
 /// A path as the protocol carries it: the bytes the system gives it.
@@ -337,9 +375,9 @@ pub(crate) fn is_self_or_gone(pid: u32) -> bool {
     self_or_gone(pid, rustix::process::test_kill_process)
 }
 
-#[cfg(not(unix))]
-pub(crate) fn is_self_or_gone(_: u32) -> bool {
-    false
+#[cfg(windows)]
+pub(crate) fn is_self_or_gone(pid: u32) -> bool {
+    pid == std::process::id() || super::windows_access::is_gone(pid)
 }
 
 /// The open files that a host with every shell and connection it takes stays within.
@@ -368,17 +406,26 @@ pub(crate) fn raise_open_files() {
 pub(crate) fn raise_open_files() {}
 
 /// Calls `stop` on SIGTERM and SIGHUP, from a thread of ours: a signal handler may not take a lock. Nothing is
-/// blocked by a mask, which the shells would inherit and so never hang up.
+/// blocked by a mask, which the shells would inherit and so never hang up. With `hard_end` that thread then ends the
+/// process by `_exit`, which waits for no lock that a stuck host may hold.
 #[cfg(unix)]
-pub(crate) fn on_stop_signals(stop: impl Fn() + Send + 'static) -> io::Result<()> {
+pub(crate) fn on_stop_signals(stop: impl Fn() + Send + 'static, hard_end: Option<Duration>) -> io::Result<()> {
     use signal_hook::consts::{SIGHUP, SIGTERM};
     let mut signals = signal_hook::iterator::Signals::new([SIGTERM, SIGHUP])?;
-    std::thread::spawn(move || signals.forever().for_each(|_| stop()));
+    std::thread::spawn(move || {
+        for _ in signals.forever() {
+            stop();
+            if let Some(limit) = hard_end {
+                std::thread::sleep(limit);
+                signal_hook::low_level::exit(1);
+            }
+        }
+    });
     Ok(())
 }
 
 #[cfg(not(unix))]
-pub(crate) fn on_stop_signals(_: impl Fn() + Send + 'static) -> io::Result<()> {
+pub(crate) fn on_stop_signals(_: impl Fn() + Send + 'static, _: Option<Duration>) -> io::Result<()> {
     Ok(())
 }
 

@@ -20,7 +20,7 @@ tree() {
 allowed_deps() {
   case "$1" in
     agent_sessions | component_set | git | layout | update) echo "" ;;
-    workbench) echo "getrandom hmac libc sha2" ;;
+    workbench) echo "getrandom hmac libc rustix sha2 windows-sys" ;;
     editor) echo "image local_link regex rustix similar" ;;
     claude_code) echo "agent_sessions rustix serde_json" ;;
     codex) echo "agent_sessions rustix serde_json" ;;
@@ -161,14 +161,14 @@ mc3() {
   done
 
   while IFS= read -r hit; do
-    fail 3 "$hit: unsafe in workbench outside os.rs"
-  done < <(grep -rnwF unsafe crates/workbench/src --include=*.rs | grep -vE '^crates/workbench/src/os\.rs:|^[^:]+:[0-9]+:\s*//')
+    fail 3 "$hit: unsafe in workbench outside os.rs and os/windows.rs"
+  done < <(grep -rnwF unsafe crates/workbench/src --include=*.rs | grep -vE '^crates/workbench/src/(os|os/windows)\.rs:|^[^:]+:[0-9]+:\s*//')
 
   # The other files named here hold the `unsafe` of their systems.
   while IFS= read -r hit; do
-    fail 3 "$hit: unsafe in terminal outside os.rs, os/{host,mac,shell_env,windows}.rs and host_pty.rs"
+    fail 3 "$hit: unsafe in terminal outside os.rs, os/{host,mac,shell_env,windows,windows_access,windows_helper}.rs and host_pty.rs"
   done < <(grep -rnwF unsafe crates/terminal/src --include=*.rs |
-    grep -vE '^crates/terminal/src/(os\.rs|os/(host|mac|shell_env|windows)\.rs|host_pty\.rs):|_tests\.rs:|^[^:]+:[0-9]+:\s*//')
+    grep -vE '^crates/terminal/src/(os\.rs|os/(host|mac|shell_env|windows|windows_access|windows_helper)\.rs|host_pty\.rs):|_tests\.rs:|^[^:]+:[0-9]+:\s*//')
 
   while IFS= read -r hit; do
     fail 3 "$hit: libc used in terminal outside os/mac.rs"
@@ -375,9 +375,10 @@ mc18() {
       crates/editor/src/save.rs | crates/editor/src/save/* | crates/editor/src/kept.rs) continue ;;
       crates/agent_link/src/switch.rs | crates/ide_link/src/lock.rs | crates/local_link/src/entry.rs | crates/local_link/src/os.rs) continue ;;
       crates/frame/src/window/keep.rs | crates/file_tree/src/ops.rs) continue ;;
+      crates/terminal/src/host/mark.rs) continue ;;
       crates/claude_code/src/threads/store.rs | crates/claude_code/src/threads/images.rs | crates/claude_code/src/forget.rs) continue ;;
       crates/editor/src/os.rs) pat=$editor_os ;;
-      crates/terminal/src/host.rs | crates/frame/src/window.rs) pat=$no_remove ;;
+      crates/terminal/src/host.rs | crates/terminal/src/os/windows.rs | crates/frame/src/window.rs) pat=$no_remove ;;
     esac
     while IFS= read -r hit; do
       fail 18 "$f:${hit%%:*}: file-writing call outside the allow-list (AR-22)"
@@ -825,14 +826,20 @@ mc36() {
   done < <(src_hits 'Command::new[(]"git([.]exe)?"' components/*/src crates/*/src)
 }
 
-# MC-37: the terminals' host is started by its own component; another one that did would run shells no switch governs.
+# MC-37: only the Terminal starts a host, with what the host's own component says to run; another start, or a Terminal
+# that knew the helper's name, would run shells no switch governs.
 mc37() {
-  local own hit
-  own=$(grep -lx 'name = "terminal-host-component"' components/*/Cargo.toml | head -n1)
+  local terminal host hit
+  terminal=$(dirname "$(grep -lx 'name = "terminal-component"' components/*/Cargo.toml | head -n1)")
+  host=$(dirname "$(grep -lx 'name = "terminal-host-component"' components/*/Cargo.toml | head -n1)")
   while IFS= read -r hit; do
-    [[ "$hit" != "$(dirname "$own")"/* ]] || continue
-    fail 37 "$hit: starts the terminals' host outside its component"
+    [[ "$hit" != "$terminal"/* ]] || continue
+    fail 37 "$hit: starts a terminals' host outside the Terminal"
   done < <(src_hits 'host::spawn([^A-Za-z0-9_]|$)' components/*/src)
+  while IFS= read -r hit; do
+    [[ "$hit" != "$host"/* ]] || continue
+    fail 37 "$hit: names the host's helper outside its component"
+  done < <(src_hits 'host::HELPER_NAME([^A-Za-z0-9_]|$)' components/*/src)
 }
 
 # MC-38: one place joins the components file and its format : a second reader would differ from the launch.
@@ -845,8 +852,17 @@ mc38() {
     crates/frame/src crates/app/src --include=*.rs | grep -vE '^[^:]+:[0-9]+:\s*//')
 }
 
+# MC-39: a window record is written and removed by the two modules that follow who holds its processes.
+mc39() {
+  local hit
+  while IFS= read -r hit; do
+    [[ "${hit%%:*}" == crates/frame/src/window/@(own_record|come_back).rs ]] ||
+      fail 39 "$hit: writes or removes a window record outside own_record.rs and come_back.rs"
+  done < <(src_hits '(^|[^A-Za-z0-9_])record::(write|remove)[(]' crates/frame/src)
+}
+
 RULES=(mc1_deps mc1_names mc2 mc3 mc6 mc8 mc9 mc10 mc11 mc12 mc13 mc14 mc15 mc17 mc18 mc19 mc20 mc21 mc22 mc23 mc24 mc25
-  mc26 mc27 mc28 mc29 mc30 mc31 mc32 mc33 mc34 mc35 mc36 mc37 mc38)
+  mc26 mc27 mc28 mc29 mc30 mc31 mc32 mc33 mc34 mc35 mc36 mc37 mc38 mc39)
 # `architecture.sh mc9 mc20` runs only those rules; no argument runs all.
 (($#)) || set -- "${RULES[@]}"
 for rule in "$@"; do

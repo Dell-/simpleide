@@ -100,12 +100,25 @@ fn a_low_window_says_under_the_rows_what_is_always_on(cx: &mut TestAppContext) {
 
 const NOT_HERE: Component = Component {
     can_run: Some(|_| {
-        Err(contract::CannotRun { reason: "no helper".into(), fix: "Wait.".into(), not_on_this_system: true })
+        Err(contract::CannotRun { reason: "no helper".into(), fix: "Wait.".into(), not_on_this_system: true, said_at_start: true })
     }),
     contributes: &[adds("frame", "A shell")],
     ..part("away", "Away")
 };
 static WITH_NOT_HERE: &[Component] = &[NOT_HERE];
+
+const QUIET: Component = Component {
+    can_run: Some(|_| {
+        Err(contract::CannotRun {
+            reason: "a choice".into(),
+            fix: "Wait.".into(),
+            not_on_this_system: false,
+            said_at_start: false,
+        })
+    }),
+    ..NOT_HERE
+};
+static WITH_QUIET: &[Component] = &[QUIET];
 
 impl Fixture {
     fn toggle(&self, id: &str, cx: &mut TestAppContext) {
@@ -171,6 +184,14 @@ fn a_part_this_system_does_not_have_says_so(cx: &mut TestAppContext) {
         lines(&app, cx),
         ["Away | Cannot run on this system", "  no helper", "  Wait.", "  Adds", "  A shell"]
     );
+}
+
+// Break (bug): a notice at every start about something that nobody can or wants to repair.
+#[gpui_kit::test]
+fn a_reason_not_said_at_the_start_is_in_settings_alone(cx: &mut TestAppContext) {
+    let (_home, app) = page(cx, WITH_QUIET, &[]);
+    assert_eq!(app.shown_notices(cx).len(), 0);
+    assert_eq!(lines(&app, cx), ["Away | Cannot run: a choice"]);
 }
 
 // Break (bug): the rows are not one Tab stop, a key leaves the keyboard's row where it was, Enter does not open and

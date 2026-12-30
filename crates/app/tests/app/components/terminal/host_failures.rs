@@ -477,8 +477,10 @@ fn the_log_names_why_a_silent_host_was_not_reached(cx: &mut TestAppContext) {
 
     let app = window_only(cx, Some(&folder));
     let pid = broken.helper_pid(1);
-    // Bound, never listened on.
-    drop(UnixListener::bind(broken.runtime().join(format!("terminal-host-{pid}-0"))).unwrap());
+    // `bind` also listens: under its real name the socket appears only when nobody listens any more.
+    let before = broken.runtime().join("bound");
+    drop(UnixListener::bind(&before).unwrap());
+    std::fs::rename(&before, broken.runtime().join(format!("terminal-host-{pid}-0"))).unwrap();
     std::thread::sleep(Duration::from_millis(200));
     close_takes(&app, cx);
     drop(app);

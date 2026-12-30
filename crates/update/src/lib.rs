@@ -24,7 +24,7 @@ pub(crate) const POLL: std::time::Duration = std::time::Duration::from_millis(50
 pub use install::{Install, RunningCopy, is_developers_build, is_homebrew, lasting_path};
 pub use install_build::{InstallError, install_build};
 pub use manifest::{Helper, Manifest, ManifestError, helper_version_line, is_helper_name};
-pub use os::{build_helpers, has_installer, start_detached, start_with_input};
+pub use os::{build_helpers, has_installer, program_file, start_detached, start_with_input};
 pub use release::{download_from_github, fetch_release, release_manifest_name};
 pub use release_page::{Release, latest_release, new_issue_page};
 pub use restart::{PutBack, RestartCause, RestartError, restart};

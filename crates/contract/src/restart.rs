@@ -7,13 +7,14 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ExitStatus, Stdio};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::base::async_util::unbounded;
-use gpui_kit::{App, Task, Window, WindowBounds};
+use gpui_kit::{App, SharedString, Task, Window, WindowBounds};
 
 use crate::points::ImpactRow;
-use crate::{Contributions, Placement, Ports, Saved, Unsaved, WindowParts};
+use crate::{Contributions, LaunchFacts, Placement, Ports, Saved, Unsaved, WindowParts};
 
 /// How long after the commit a part may take, unasked, what the old window holds.
 pub const TAKE_LIMIT: Duration = Duration::from_secs(2);
@@ -89,10 +90,15 @@ pub struct Adopted {
     pub text: String,
     /// The recorded processes that are, or may be, still the same ones.
     pub alive: Vec<Process>,
-    /// The commit plus `TAKE_LIMIT`: after it nothing is taken unless the user of the new window asks.
+    /// The commit plus `TAKE_LIMIT`; of a writer that is gone: the claim plus it. After it nothing is taken unless the
+    /// user of the new window asks.
     pub until: Instant,
-    /// The commit plus `ATTACH_GIVE_UP`.
+    /// The commit plus `ATTACH_GIVE_UP`; of a writer that is gone: the claim plus it.
     pub give_up: Instant,
+    /// The window that saved the state had ended when this one took it over.
+    pub writer_gone: bool,
+    /// The window that saved the state; it may end later than `writer_gone` was asked.
+    pub writer: Process,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,6 +120,34 @@ pub enum Over {
     Waits(TakenLate),
 }
 
+/// What a part is asked about: a state it saved for a window that is gone, and one process recorded with it.
+#[derive(Clone)]
+pub struct LeftState {
+    pub text: String,
+    pub process: Process,
+    /// Of the launch that asks: the part may have heard no ports of the asking window.
+    pub launch: Arc<dyn LaunchFacts>,
+}
+
+/// What of a gone window still runs, in the words the user reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Left {
+    /// How many run; none when that is not known.
+    pub count: Option<usize>,
+    pub rows: Vec<LeftRow>,
+    /// Why this launch cannot bring them back, as the first half of a sentence; none when it can.
+    pub stays: Option<SharedString>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftRow {
+    pub label: SharedString,
+    /// A program's name, drawn in the mono font.
+    pub detail: Option<SharedString>,
+    /// The part's own words after it, muted.
+    pub note: Option<SharedString>,
+}
+
 /// Made by the frame for one hand-over that ended with `Done::Stayed { knows: true }`; it holds no right.
 pub struct TakenLate {
     tell: Rc<dyn Fn(&mut App)>,
@@ -130,6 +164,17 @@ impl TakenLate {
     }
 }
 
+/// Programs that no record names, those of one folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnownedLeft {
+    pub process: Process,
+    pub folder: Option<PathBuf>,
+    pub left: Left,
+}
+
+/// Given the launch's facts as `left` is by its `LeftState`.
+pub type Unowned = fn(Vec<Process>, Arc<dyn LaunchFacts>, &App) -> Task<Vec<UnownedLeft>>;
+
 pub struct WindowStatePart {
     pub component: &'static str,
     /// The kind whose panels take the tabs `adopt` adds.
@@ -144,6 +189,18 @@ pub struct WindowStatePart {
     pub taken: fn(&WindowParts, &App) -> bool,
     /// The hand-over ended and this window goes on.
     pub over: fn(&WindowParts, Over, &mut App),
+    /// What the window holds now, for its record: unlike `save` it may be asked at every draw and changes nothing. It
+    /// answers from memory alone: no file, no process, no wait.
+    pub state: fn(&WindowParts, &App) -> Option<KeptState>,
+    /// What of a gone window's state still runs; none for a part whose programs end with their window.
+    pub left: Option<fn(LeftState, &App) -> Task<Left>>,
+    /// Which of the part's programs run that none of the given processes is.
+    pub unowned: Option<Unowned>,
+    /// The pids of the adopted processes that a tab of this window still waits for; asked at a draw, from memory
+    /// alone. None for a part whose `adopt` leaves nothing waiting.
+    pub waits: Option<fn(&WindowParts, &App) -> Vec<u32>>,
+    /// The words for so many of the part's programs, or for a number that is not known: "2 terminals kept running".
+    pub kept_running: fn(Option<usize>) -> SharedString,
 }
 
 pub struct RestartImpactPart {
@@ -341,6 +398,7 @@ impl WindowRestart {
 
     /// The whole restart by the `facts` last asked: `begin`, then `start` on a thread of its own, then `done` or
     /// `failed` on the hand-over. The started program is reaped here.
+    /// Detach the task: a dropped run counts as failed, and the started program is not waited for.
     pub fn run<E: Send + 'static>(
         &self,
         facts: &RestartFacts,

@@ -55,6 +55,11 @@ const STATE: Component = part("zstate", |start| {
         adopt: adopt_nothing,
         taken: |_, _| true,
         over: |_, _: Over, _| {},
+        state: |_, _| None,
+        left: None,
+        unowned: None,
+        waits: None,
+        kept_running: |_| "kept".into(),
     })
 });
 

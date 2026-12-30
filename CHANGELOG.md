@@ -4,6 +4,21 @@ What a user sees change, newest first.
 
 ## Unreleased
 
+## 0.6.13
+- The file tree hides `.side`, `.vscode` and the other settings folders of editors also when you had changed the Global list of hidden files before 0.5.89: your list gets the names that a new version adds, once. What you added stays, and a name you take off stays off.
+
+## 0.6.12
+- Windows: the archive and an update now bring a second program, `simple-ide-terminal-host.exe`. It is not used yet; keep it beside `simple-ide.exe`, in a folder of their own.
+
+## 0.6.11
+- On Windows, Ctrl+C stops programs in terminals again after a restart and in a window opened from another one.
+- A program started while the window restarts no longer ends with it when the programs it kept had already ended.
+- A file's name with line breaks or direction signs is shown cleaned in its tab and in questions.
+
+## 0.6.10
+- After a restart, two terminals with the same name are told apart by a number.
+- A terminal that is not back yet no longer points to the old window once that window is closed or gone.
+
 ## 0.6.9
 - The page "Components" of Settings has a button "Restart Now": it starts the window again, so the parts you switched act at once. You no longer close and open simple-ide yourself.
 - When the restart would end a running program or lose unsaved changes, it asks first and names them. With unsaved files you choose "Save and Restart", "Restart Without Saving" or "Cancel".

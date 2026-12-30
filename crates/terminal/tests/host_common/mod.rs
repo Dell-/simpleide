@@ -2,17 +2,24 @@
 //! data client built on `terminal::protocol`, and the guard that leaves no process behind.
 #![allow(dead_code)]
 
+#[cfg(unix)]
 pub mod owner;
 mod process;
+#[cfg(windows)]
+#[path = "../windows_common/access.rs"]
+mod access;
+#[cfg(unix)]
 pub mod replay;
 
-pub use process::{pid_alive, state};
+pub use process::pid_alive;
+#[cfg(unix)]
+pub use process::state;
 
 use std::cell::{Cell, RefCell};
 use std::fmt::Debug;
 use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream as Stream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -22,6 +29,8 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use terminal::host::{self, HostConfig, StopHandle};
 use terminal::protocol::{Message, PROTOCOL, ProtocolError, Role, SessionInfo, decode, encode};
+#[cfg(windows)]
+use terminal::test_transport::Stream;
 use terminal::{HostLink, Size};
 
 pub const LIMIT: Duration = Duration::from_secs(10);
@@ -31,7 +40,7 @@ pub const BIG_OUTPUT_LIMIT: Duration = Duration::from_secs(60);
 /// A host running on its own thread; dropping it stops it and checks that it and every tracked process are gone.
 pub struct Host {
     pub stop: StopHandle,
-    pub runtime: TempDir,
+    pub runtime: RuntimeFolder,
     thread: RefCell<Option<JoinHandle<()>>>,
     done: Receiver<Result<(), String>>,
     result: RefCell<Option<Result<(), String>>>,
@@ -49,8 +58,7 @@ impl Host {
     pub fn start_with(adjust: impl FnOnce(&mut HostConfig)) -> Host {
         // This host runs in the test process, and macOS starts one with too few files for the tests with many shells.
         host::raise_open_files();
-        // The host listens only in a folder nobody else can enter; a plain temporary folder follows the umask.
-        let runtime = tempfile::Builder::new().permissions(std::fs::Permissions::from_mode(0o700)).tempdir().unwrap();
+        let runtime = runtime_folder();
         let mut config = HostConfig::new(runtime.path());
         adjust(&mut config);
         let stop = config.stop.clone();
@@ -87,8 +95,8 @@ impl Host {
         }
     }
 
-    pub fn connect(&self) -> UnixStream {
-        self.once_listening(|socket| UnixStream::connect(socket))
+    pub fn connect(&self) -> Stream {
+        self.once_listening(|socket| Stream::connect(socket))
     }
 
     pub fn link(&self) -> Arc<HostLink> {
@@ -157,7 +165,7 @@ impl Drop for Host {
         let leftovers: Vec<u32> =
             self.pids.borrow().iter().copied().filter(|p| !wait_dead(*p, Duration::from_secs(5))).collect();
         for pid in &leftovers {
-            let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+            process::end(*pid);
         }
         if !panicking {
             assert!(ended, "the host did not return within {LIMIT:?} of a stop");
@@ -165,6 +173,51 @@ impl Drop for Host {
         }
     }
 }
+
+/// A folder nobody else can enter: the host listens in no other.
+#[cfg(unix)]
+pub type RuntimeFolder = TempDir;
+
+#[cfg(windows)]
+pub struct RuntimeFolder {
+    _home: TempDir,
+    run: std::path::PathBuf,
+}
+
+#[cfg(windows)]
+impl RuntimeFolder {
+    pub fn path(&self) -> &std::path::Path {
+        &self.run
+    }
+}
+
+#[cfg(unix)]
+fn runtime_folder() -> TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    // A plain temporary folder follows the umask.
+    tempfile::Builder::new().permissions(std::fs::Permissions::from_mode(0o700)).tempdir().unwrap()
+}
+
+#[cfg(windows)]
+pub fn runtime_folder() -> RuntimeFolder {
+    // A short name: the lane's temporary folder leaves a socket's path little room.
+    let home = tempfile::Builder::new().prefix("").rand_bytes(2).tempdir().unwrap();
+    let run = access::private_folder(home.path());
+    RuntimeFolder { _home: home, run }
+}
+
+#[cfg(unix)]
+fn shell() -> String {
+    "/bin/sh".into()
+}
+
+#[cfg(windows)]
+fn shell() -> String {
+    std::env::var("ComSpec").expect("Windows names its command prompt")
+}
+
+/// What the Enter key types.
+const ENTER: char = if cfg!(windows) { '\r' } else { '\n' };
 
 pub fn wait_dead(pid: u32, within: Duration) -> bool {
     let started = Instant::now();
@@ -178,16 +231,19 @@ pub fn wait_dead(pid: u32, within: Duration) -> bool {
 }
 
 /// `set_read_timeout`, but for the `EINVAL` macOS answers once the peer has closed: such a socket never blocks.
-pub fn read_limit(stream: &UnixStream, limit: Duration) {
+pub fn read_limit(stream: &Stream, limit: Duration) {
     if let Err(error) = stream.set_read_timeout(Some(limit)) {
+        #[cfg(unix)]
         let closed = cfg!(target_os = "macos") && error.raw_os_error() == Some(rustix::io::Errno::INVAL.raw_os_error());
+        #[cfg(windows)]
+        let closed = false;
         assert!(closed, "no read limit: {error}");
     }
 }
 
 /// A control connection (one per window).
 pub struct Control {
-    stream: UnixStream,
+    stream: Stream,
     buf: Vec<u8>,
     /// The last message sent and the last one read, for the panic of a wait that ends without one.
     last: [Option<String>; 2],
@@ -196,7 +252,7 @@ pub struct Control {
 }
 
 impl Control {
-    pub fn raw(stream: UnixStream) -> Control {
+    pub fn raw(stream: Stream) -> Control {
         read_limit(&stream, Duration::from_millis(50));
         Control { stream, buf: Vec::new(), last: [None, None], connection: 0 }
     }
@@ -256,11 +312,10 @@ impl Control {
                     ) =>
                 {
                     let [sent, read] = &self.last;
-                    let load = || std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
                     assert!(
                         started.elapsed() < LIMIT,
                         "timed out waiting for a message; last sent {sent:?}, last read {read:?}, load {}",
-                        load()
+                        process::load()
                     );
                 }
                 Err(_) => return None,
@@ -301,9 +356,9 @@ impl Control {
         false
     }
 
-    /// `Spawn` a `/bin/sh` of `session` in `folder` with the test's temporary HOME `home` and wait for `Spawned`.
+    /// `Spawn` the system's shell of `session` in `folder` with the test's temporary HOME `home` and wait for `Spawned`.
     pub fn spawn(&mut self, session: u32, folder: &std::path::Path, home: Vec<(String, String)>) {
-        self.send(&spawn_message(session, "/bin/sh", folder, home));
+        self.send(&spawn_message(session, &shell(), folder, home));
         self.wait_for("Spawned", |m| matches!(m, Message::Spawned { session: s, .. } if *s == session).then_some(()));
     }
 
@@ -338,7 +393,7 @@ pub fn spawn_message(session: u32, shell: &str, folder: &std::path::Path, home: 
 
 /// A data connection: the host's `Attached` frame, then raw bytes.
 pub struct Data {
-    stream: UnixStream,
+    stream: Stream,
     /// Every byte after the `Attached` frame.
     pub seen: Vec<u8>,
     cursor: usize,
@@ -438,17 +493,19 @@ impl Data {
 
     /// `run` with its own time limit.
     pub fn run_within(&mut self, command: &str, marker: &str, limit: Duration) -> String {
-        self.send(&format!("{command}\n"));
+        self.send(&format!("{command}{ENTER}"));
         String::from_utf8_lossy(&self.read_until(marker, limit)).into_owned()
     }
 
     /// The shell's own pid, from `echo tag=[$$]` (the typed echo has `$$`, so only the output matches).
+    #[cfg(unix)]
     pub fn echo_pid(&mut self, tag: &str) -> u32 {
         let out = self.run(&format!("echo {tag}[$$]; echo {tag}-$((1+1))"), &format!("{tag}-2"));
         pid_after(&out, tag).unwrap_or_else(|| panic!("no {tag}[<pid>] in {out:?}"))
     }
 
     /// Start a foreground `sleep 1000` (an `exec` of a child shell) and return its pid.
+    #[cfg(unix)]
     pub fn start_sleeper(&mut self, tag: &str) -> u32 {
         let out =
             self.run(&format!("sh -c 'echo {tag}[$$]; echo {tag}-$((1+1)); exec sleep 1000'"), &format!("{tag}-2"));
@@ -473,6 +530,7 @@ fn tail(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(200)..]).into_owned()
 }
 
+#[cfg(unix)]
 pub fn own_uid() -> u32 {
     rustix::process::getuid().as_raw()
 }

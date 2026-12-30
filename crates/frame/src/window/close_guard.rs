@@ -475,6 +475,7 @@ pub(super) fn watch(this: WeakEntity<AppWindow>, window: &mut Window, cx: &mut A
                 for end in this.registry.of::<WindowClose>() {
                     end(WINDOW_CLOSE_WAIT, &this.parts, cx);
                 }
+                this.own_record.close();
             });
         }
     })

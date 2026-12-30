@@ -8,15 +8,18 @@ helper_pattern='simple-ide(-[a-z]+)+'
 read_helpers() {
   local list=${BASH_SOURCE[0]%/*}/helpers
   [[ -r "$list" ]] || { echo "cannot read $list" >&2; exit 1; }
-  if LC_ALL=C grep -vxE "$helper_pattern" "$list" >&2 || LC_ALL=C grep -E '.{65}' "$list" >&2; then
+  # A checkout on Windows ends each line with CRLF, and the `read` of its Bash keeps the CR.
+  local names
+  names=$(tr -d '\r' <"$list")
+  [[ -n "$names" ]] || { echo "$list: names no helper" >&2; exit 1; }
+  if LC_ALL=C grep -vxE "$helper_pattern" <<<"$names" >&2 || LC_ALL=C grep -E '.{65}' <<<"$names" >&2; then
     echo "$list: not a helper's name (above)" >&2
     exit 1
   fi
   # Line by line: the Bash 3.2 of macOS has no mapfile.
   helpers=()
   local name
-  while IFS= read -r name || [[ -n "$name" ]]; do
+  while IFS= read -r name; do
     helpers+=("$name")
-  done <"$list"
-  ((${#helpers[@]})) || { echo "$list: names no helper" >&2; exit 1; }
+  done <<<"$names"
 }

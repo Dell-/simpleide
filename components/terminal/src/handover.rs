@@ -14,15 +14,16 @@ use contract::{
 };
 use futures::channel::oneshot;
 use futures::future::select;
-use gpui_kit::{App, Task};
+use gpui_kit::{App, SharedString, Task};
 use terminal::{HostLink, Ticket};
 use terminal::protocol::PROTOCOL;
 use terminal_points::ShellHost;
-use workbench::label_of;
+use workbench::{LONGEST_LABEL, label_of};
 
 use crate::item::TerminalItem;
 use crate::restore::{Restore, Restored, Take};
 use crate::service::KIND;
+use crate::tab::TerminalTab;
 use crate::window_state::TerminalWindow;
 
 const FORMAT: &str = "1";
@@ -40,7 +41,20 @@ pub const WINDOW_STATE: WindowStatePart = WindowStatePart {
     adopt,
     taken,
     over,
+    state,
+    left: Some(crate::left::left),
+    unowned: None,
+    waits: Some(|parts, cx| parts.get::<TerminalWindow>().waited_for(cx).into_iter().collect()),
+    kept_running,
 };
+
+fn kept_running(count: Option<usize>) -> SharedString {
+    match count {
+        Some(1) => "1 terminal kept running".into(),
+        Some(count) => format!("{count} terminals kept running").into(),
+        None => "terminals kept running".into(),
+    }
+}
 
 pub(crate) const RESTART_IMPACT: RestartImpactPart = RestartImpactPart { kind: KIND, impact };
 
@@ -49,11 +63,82 @@ fn impact(keeps: &[Keeps], parts: &WindowParts, cx: &App) -> Impact {
 }
 
 fn save(keeps: &[Keeps], parts: &WindowParts, cx: &App) -> Option<KeptState> {
-    let state = kept_state(keeps, parts, cx).ok()?;
     let window = parts.get::<TerminalWindow>();
+    window.set_handing_over(true);
+    window.late.saving();
+    let state = kept_state(keeps, parts, cx).ok()?;
     window.fall_silent();
     window.late.saved(state.host_pid);
     Some(KeptState { text: state.encode(), processes: vec![state.host_pid] })
+}
+
+/// Unlike `save` it notes no host given away: the close would spare a host that nobody took.
+fn state(parts: &WindowParts, cx: &App) -> Option<KeptState> {
+    let window = parts.get::<TerminalWindow>();
+    let (adopted, listed) = (window.adopted(), window.listed());
+    let mut held = Vec::new();
+    for (tab, opened_by) in window.tabs_and_openers() {
+        let tab = tab.read(cx);
+        if let Shell::On { link, id, pid } = shell_of(tab, adopted.as_deref(), listed.as_deref(), cx)
+            && !link.is_lost()
+            && !link.is_taken()
+        {
+            held.push((link, kept_session(tab, opened_by, id, pid)));
+        }
+    }
+    // The line names one host: that of the window's link, else of the last terminal opened.
+    let current = window.current_link();
+    let on_current = |link: &&HostLink| current.as_deref().is_some_and(|current| ptr::eq(current, *link));
+    let link = held.iter().map(|(link, _)| *link).find(on_current).or_else(|| Some(held.last()?.0))?;
+    let mut processes: Vec<u32> = held.iter().map(|(link, _)| link.host_pid()).collect();
+    processes.sort_unstable();
+    processes.dedup();
+    let sessions = held.into_iter().filter(|(of, _)| ptr::eq(*of, link)).map(|(_, session)| session).collect();
+    Some(KeptState { text: state_line(link, sessions)?.encode(), processes })
+}
+
+/// Where a tab's shell is.
+enum Shell<'a> {
+    /// It has none, or one that its host no longer has: the tab is about to say so.
+    None,
+    /// On no link of this window.
+    Unreached,
+    On { link: &'a HostLink, id: u32, pid: u32 },
+}
+
+fn shell_of<'a>(
+    tab: &'a TerminalTab,
+    adopted: Option<&'a HostLink>,
+    listed: Option<&[(u32, u32)]>,
+    cx: &'a App,
+) -> Shell<'a> {
+    if let Some(session) = tab.session(cx) {
+        if session.is_gone() {
+            return Shell::None;
+        }
+        return match (session.hosted(), session.shell_pid()) {
+            (Some((id, link)), Some(pid)) => Shell::On { link, id, pid },
+            _ => Shell::Unreached,
+        };
+    }
+    let Some((id, pid)) = tab.waits_for() else { return Shell::None };
+    // Until the take is answered its shell is on no link of this window.
+    let Some(listed) = listed else { return Shell::Unreached };
+    if !listed.contains(&(id, pid)) {
+        return Shell::None;
+    }
+    adopted.map_or(Shell::Unreached, |link| Shell::On { link, id, pid })
+}
+
+fn kept_session(tab: &TerminalTab, opened_by: Option<String>, id: u32, shell_pid: u32) -> KeptSession {
+    let hand = if tab.is_still_the_users() { Hand::User } else { Hand::Agent };
+    let agent = opened_by.unwrap_or_default();
+    KeptSession { id, shell_pid, label: tab.kept_label(), agent, hand, given: tab.is_given() }
+}
+
+fn state_line(link: &HostLink, sessions: Vec<KeptSession>) -> Option<StateLine> {
+    let socket = link.socket_name()?.into();
+    StateLine { protocol: PROTOCOL, host_pid: link.host_pid(), socket, sessions }.bounded()
 }
 
 fn takes(contributions: &Contributions) -> bool {
@@ -74,12 +159,13 @@ fn adopt(adopted: Adopted, parts: &WindowParts, ports: &Ports, placement: Placem
     if !window.has_host() {
         return Task::ready(());
     }
+    window.writer_gone().set(adopted.writer_gone);
     let Some(&host) = adopted.alive.iter().find(|process| process.pid == host_pid) else {
         window.keep_of_gone_host(sessions);
         return Task::ready(());
     };
-    let other = OtherWindow { socket, host, sessions, ports: ports.clone(), placement };
-    let take = other.take(None, adopted.until);
+    let other = OtherWindow { socket, host, writer: adopted.writer, sessions, ports: ports.clone(), placement };
+    let take = other.take(adopted.until);
     // No tab says that its shell is not back before the take could be answered.
     let take_by = adopted.give_up.max(adopted.until.max(Instant::now()) + TAKE_ANSWERED);
     let taken = window.take_host(take, take_by, other.sessions.clone());
@@ -98,6 +184,8 @@ fn adopt(adopted: Adopted, parts: &WindowParts, ports: &Ports, placement: Placem
 pub(crate) struct OtherWindow {
     socket: String,
     host: Process,
+    /// The window that wrote the line.
+    writer: Process,
     sessions: Vec<KeptSession>,
     ports: Ports,
     placement: Placement,
@@ -108,8 +196,12 @@ impl OtherWindow {
         self.host
     }
 
-    fn take(&self, recorded_start: Option<u64>, until: Instant) -> Take {
-        Take { socket: self.socket.clone(), host_pid: self.host.pid, recorded_start, until }
+    pub(crate) fn writer(&self) -> Process {
+        self.writer
+    }
+
+    fn take(&self, until: Instant) -> Take {
+        Take { socket: self.socket.clone(), host_pid: self.host.pid, recorded_start: self.host.start, until }
     }
 }
 
@@ -122,7 +214,7 @@ pub(crate) fn take_again(window: &Rc<TerminalWindow>, cx: &mut App) {
     let without_tab = other.sessions.iter().filter(|session| !waiting.contains(&(session.id, session.shell_pid)));
     let without_tab = without_tab.cloned().collect();
     let pressed = Instant::now();
-    let take = other.take(Some(other.host.start), pressed + TAKE_LIMIT);
+    let take = other.take(pressed + TAKE_LIMIT);
     let taken = window.take_host(take, pressed + ATTACH_GIVE_UP, without_tab);
     for (tab, (session, shell_pid), folder, open_file) in tabs {
         let asked = window.ask_attach(session, shell_pid, &folder, open_file, cx);
@@ -225,6 +317,7 @@ fn over(parts: &WindowParts, why: Over, cx: &mut App) {
     // Before the silence ends: a link taken during the hand-over is heard of by the tabs it ends.
     window.late.over(why);
     window.end_silence(cx);
+    window.set_handing_over(false);
 }
 
 /// What a program that can take `keeps` gets of the window's living shells, or what a restart does to them instead.
@@ -240,32 +333,16 @@ fn kept_state(keeps: &[Keeps], parts: &WindowParts, cx: &App) -> Result<StateLin
     let mut sessions = Vec::new();
     for (tab, opened_by) in window.tabs_and_openers() {
         let tab = tab.read(cx);
-        let (id, link, shell_pid) = if let Some(session) = tab.session(cx) {
-            if session.is_gone() {
-                continue;
-            }
-            let (Some((id, link)), Some(shell_pid)) = (session.hosted(), session.shell_pid()) else {
-                return Err(Impact::Ends);
-            };
-            (id, link, shell_pid)
-        } else {
-            let Some((id, shell_pid)) = tab.waits_for() else { continue };
-            // Until the take is answered its shell is on no link of this window.
-            let Some(listed) = &listed else { return Err(Impact::Ends) };
-            // A shell the host no longer has: its tab is about to say so.
-            if !listed.contains(&(id, shell_pid)) {
-                continue;
-            }
-            let Some(link) = adopted.as_deref() else { return Err(Impact::Ends) };
-            (id, link, shell_pid)
+        let (link, id, shell_pid) = match shell_of(tab, adopted.as_deref(), listed.as_deref(), cx) {
+            Shell::None => continue,
+            Shell::Unreached => return Err(Impact::Ends),
+            Shell::On { link, id, pid } => (link, id, pid),
         };
         if one_link.is_some_and(|one| !ptr::eq(one, link)) {
             return Err(Impact::Ends);
         }
         one_link = Some(link);
-        let hand = if tab.is_still_the_users() { Hand::User } else { Hand::Agent };
-        let agent = opened_by.unwrap_or_default();
-        sessions.push(KeptSession { id, shell_pid, label: tab.kept_label(), agent, hand, given: tab.is_given() });
+        sessions.push(kept_session(tab, opened_by, id, shell_pid));
     }
     let link = one_link.filter(|link| !link.is_lost() && !link.is_taken()).ok_or(Impact::Ends)?;
     // Both rows: the next window needs this part and the one whose program holds the shells.
@@ -277,9 +354,7 @@ fn kept_state(keeps: &[Keeps], parts: &WindowParts, cx: &App) -> Result<StateLin
     if [crate::COMPONENT.id, host].into_iter().filter_map(row).any(|kept| kept.version != PROTOCOL) {
         return Err(Impact::EndsBecause(OTHER_HOST));
     }
-    let socket = link.socket_name().ok_or(Impact::Ends)?.into();
-    let state = StateLine { protocol: PROTOCOL, host_pid: link.host_pid(), socket, sessions };
-    state.bounded().ok_or(Impact::Ends)
+    state_line(link, sessions).ok_or(Impact::Ends)
 }
 
 /// Who has a terminal, as the next window is to treat it.
@@ -373,8 +448,11 @@ impl KeptSession {
         let label = text(rest)?;
         let agent = text(rest)?;
         let hand = word(rest);
+        let shown = label_of(label);
+        // Characters that turn the writing direction are left out, not refused: an older version wrote them.
+        let refused = shown.is_empty() || label.contains(char::is_control) || label.chars().count() > LONGEST_LABEL;
         // A line end after the last field is damage to the line, not to its hand.
-        if label.is_empty() || label_of(label) != label || hand.ends_with('\n') {
+        if refused || hand.ends_with('\n') {
             return None;
         }
         write_session(written, id, shell_pid, label, agent, hand);
@@ -386,7 +464,7 @@ impl KeptSession {
             "ug" => (Hand::User, true),
             _ => (Hand::User, false),
         };
-        Some(Self { id, shell_pid, label: label.into(), agent, hand, given })
+        Some(Self { id, shell_pid, label: shown, agent, hand, given })
     }
 }
 

@@ -5,6 +5,8 @@ use super::*;
 mod process_keys;
 mod busy_answer;
 mod context_menu;
+#[cfg(all(unix, feature = "terminal"))]
+mod deliberate_end;
 mod file_links;
 mod handover;
 #[cfg(all(unix, feature = "terminal"))]

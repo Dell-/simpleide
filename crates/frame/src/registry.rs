@@ -79,13 +79,20 @@ impl ExecutableLaunchFacts {
     }
 }
 
-impl LaunchFacts for ExecutableLaunchFacts {
-    fn helper(&self, name: &str) -> PathBuf {
+impl ExecutableLaunchFacts {
+    /// `LaunchFacts::helper` with the helper's file named by `file_name`: every system's ending can be asked of any.
+    pub fn helper_file(&self, name: &str, file_name: impl FnOnce(&str) -> String) -> PathBuf {
         // Reject separators and Windows prefixes on every platform.
         if name.contains(['/', '\\', ':', '\0']) || Path::new(name).file_name() != Some(OsStr::new(name)) {
             return PathBuf::new();
         }
-        self.directory.as_deref().map_or_else(PathBuf::new, |directory| directory.join(name))
+        self.directory.as_deref().map_or_else(PathBuf::new, |directory| directory.join(file_name(name)))
+    }
+}
+
+impl LaunchFacts for ExecutableLaunchFacts {
+    fn helper(&self, name: &str) -> PathBuf {
+        self.helper_file(name, update::program_file)
     }
 
     fn var(&self, name: &str) -> Option<OsString> {
@@ -108,7 +115,6 @@ impl LaunchFacts for ExecutableLaunchFacts {
 
 fn runtime_problem(error: RuntimeDirError) -> RuntimeProblem {
     let (folder, fault) = match error {
-        RuntimeDirError::NotBuilt => return RuntimeProblem::NoPlace,
         RuntimeDirError::NotAFolder(folder) => (folder, RuntimeFault::NotAFolder),
         RuntimeDirError::NotOwned(folder) => (folder, RuntimeFault::AnotherUsers),
         RuntimeDirError::Io { path, source } => (path, RuntimeFault::Refused(source.to_string())),
@@ -154,6 +160,8 @@ struct Prepared {
     choices: Choices,
     failures: Failures,
     not_built: HashSet<&'static str>,
+    /// Parts that cannot run and whose reason no notice says.
+    unsaid: HashSet<&'static str>,
     resolution: Resolution,
     /// Why the user's components file was not read; said once.
     unreadable: Option<NotHad>,
@@ -190,6 +198,7 @@ impl Launch {
         components.sort_by_key(|component| component.id);
         let mut failures = Failures::new();
         let mut not_built = HashSet::new();
+        let mut unsaid = HashSet::new();
         // A part that is off with a part it needs is not asked, so those come first.
         for id in catalogue.launch_order() {
             let Some(component) = components.iter().find(|component| component.id == id) else { continue };
@@ -202,6 +211,9 @@ impl Launch {
             {
                 if failure.not_on_this_system {
                     not_built.insert(component.id);
+                }
+                if !failure.said_at_start {
+                    unsaid.insert(component.id);
                 }
                 failures.insert(component.id.into(), CannotRun { reason: failure.reason, fix: failure.fix });
             }
@@ -220,6 +232,7 @@ impl Launch {
             choices,
             failures,
             not_built,
+            unsaid,
             resolution,
             unreadable,
             lacks_a_kind,
@@ -342,7 +355,8 @@ impl Launch {
                     return Some(LaunchNotice::NoTerminals);
                 }
                 // A system's lack of any other part, such as the terminals' host, is nothing the user can fix.
-                (!self.0.not_built.contains(component.id)).then(|| {
+                let said = !self.0.not_built.contains(component.id) && !self.0.unsaid.contains(component.id);
+                said.then(|| {
                     let notice = Notice::cannot_run_component(component.name, &failure.reason, &failure.fix);
                     LaunchNotice::Said(notice)
                 })

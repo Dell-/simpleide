@@ -7,20 +7,23 @@ use contract::LaunchFacts;
 use gpui_kit::App;
 use workbench::record;
 
-use super::own_record::{Record, records_folder};
+use super::own_record::records_folder;
 
-/// Removes what gone windows left in the records folder: a record holds folders and tab labels, and after a crash
-/// nothing reads it. `read` stays: this launch may still need it when its writer has crashed.
+/// Removes what gone windows left in the records folder, as far as it names no living process that no living window's
+/// record names: a record holds folders and tab labels. `read` stays: this launch may still need it when its writer has crashed.
 pub(super) fn remove_gone_records(facts: &dyn LaunchFacts, read: Option<PathBuf>, cx: &App) {
     let Some(records) = records_folder(facts) else { return };
     cx.background_executor()
         .spawn(async move {
-            let gone = match record::list_gone(&records) {
-                Ok(gone) => gone,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return,
-                Err(error) => return log::warn!("cannot list {}: {error}", records.display()),
-            };
-            gone.into_iter().filter(|path| Some(path) != read.as_ref()).map(Record).for_each(drop);
+            match record::sweep(&records, read.as_deref()) {
+                Ok(failed) => {
+                    for (path, error) in failed {
+                        log::warn!("cannot sweep {}: {error}", path.display());
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => log::warn!("cannot list {}: {error}", records.display()),
+            }
         })
         .detach();
 }

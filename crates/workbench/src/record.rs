@@ -15,6 +15,12 @@ use crate::os::{self, Sameness};
 use crate::private_file;
 use crate::window_layout::{self, Form, WindowLayout};
 
+mod left;
+mod put_back;
+pub use crate::os::Ended;
+pub use left::{Left, Unseen, claim_left, held, left, search, settled, sweep, unseen};
+pub use put_back::{Back, put_back_left};
+
 /// One line of the head after `format` and `folder`, in the order it was read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {
@@ -26,8 +32,11 @@ pub enum Entry {
     Unknown { key: String, value: Vec<u8> },
 }
 
+/// The key that numbers the hand-over a record was written for; a working window's own record has none.
+pub const HAND_OVER: &str = "hand-over";
+
 /// The record of one window.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct WindowRecord {
     pub folder: Option<PathBuf>,
     pub head: Vec<Entry>,
@@ -41,6 +50,15 @@ pub enum RecordError {
     /// Not a record of format 1 (or too big, or not the one asked for by name); `line` is 1-based, 0 when it is not
     /// about one line.
     Unreadable { line: usize },
+}
+
+impl From<RecordError> for io::Error {
+    fn from(error: RecordError) -> Self {
+        match error {
+            RecordError::Io(error) => error,
+            RecordError::Unreadable { .. } => io::ErrorKind::InvalidData.into(),
+        }
+    }
 }
 
 impl From<io::Error> for RecordError {
@@ -72,20 +90,25 @@ pub fn read_named(dir: &Path, name: &str, folder: &Path) -> Result<WindowRecord,
     if parse_file_name(name).is_none_or(|(pid, start)| file_name(pid, start) != name) {
         return Err(refused());
     }
-    let mut options = File::options();
-    options.read(true);
-    os::unfollowed(&mut options)?;
-    let file = options.open(dir.join(name))?;
-    // `read_open` bounds the size.
-    if !file.metadata()?.is_file() {
-        return Err(refused());
-    }
-    let record = read_open(file)?;
+    let record = read_unfollowed(&dir.join(name))?;
     // Bytes, not `Path` equality, which takes `a/` for `a`.
     if record.folder.as_deref().map(os::path_to_bytes) != Some(os::path_to_bytes(folder)) {
         return Err(refused());
     }
     Ok(record)
+}
+
+/// A regular file and not a link to one, read without waiting for a pipe's writer.
+fn read_unfollowed(path: &Path) -> Result<WindowRecord, RecordError> {
+    let mut options = File::options();
+    options.read(true);
+    os::unfollowed(&mut options)?;
+    let file = options.open(path)?;
+    // `read_open` bounds the size.
+    if !file.metadata()?.is_file() {
+        return Err(RecordError::Unreadable { line: 0 });
+    }
+    read_open(file)
 }
 
 /// Whether `pid` is still the process that started at `start`; "cannot tell" is `true`.
@@ -95,6 +118,21 @@ pub fn same_process(pid: u32, start: u64) -> bool {
 
 pub fn process_start(pid: u32) -> io::Result<u64> {
     os::process_start(pid)
+}
+
+/// The pid and start time of the window that wrote the record at `path`.
+pub fn writer_of(path: &Path) -> Option<(u32, u64)> {
+    path.file_name().and_then(|name| name.to_str()).and_then(parse_file_name)
+}
+
+/// Whether the window that wrote the record at `path` is gone; "cannot tell" is `false`.
+pub fn writer_gone(path: &Path) -> bool {
+    writer_of(path).is_some_and(|(pid, start)| !same_process(pid, start))
+}
+
+/// Signal the process `pid` to end, if it is still the one that started at `start`.
+pub fn end_process(pid: u32, start: u64) -> io::Result<Ended> {
+    os::end_process(pid, start, os::same_process)
 }
 
 /// Read a record. A file that is not a record of format 1, or is too big, is `Unreadable` and stays where it is.
@@ -200,36 +238,104 @@ pub fn remove(record: &Path) -> io::Result<()> {
     fs::remove_file(record)
 }
 
-/// The records of `dir`, and the temporary files a write left, whose process is gone. A process that cannot be told
-/// about is not gone; a folder and any other name are skipped.
-pub fn list_gone(dir: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut gone = Vec::new();
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let record_name = name.to_str().map(|name| name.strip_suffix(".tmp").unwrap_or(name));
-        let Some((pid, start)) = record_name.and_then(parse_file_name) else { continue };
-        if entry.file_type()?.is_file() && !same_process(pid, start) {
-            gone.push(entry.path());
-        }
-    }
-    Ok(gone)
+/// A claimer's folder is named `claimed-<pid>-<start time>`.
+const CLAIMED: &str = "claimed-";
+
+fn parse_claim_name(name: &str) -> Option<(u32, u64)> {
+    parse_file_name(name.strip_prefix(CLAIMED)?)
 }
 
-/// Move `record` into `claimed-<pid>/` beside it. The rename is atomic: of two windows exactly one finds the file.
-pub fn claim(record: &Path, pid: u32) -> io::Result<Option<PathBuf>> {
-    let (Some(dir), Some(name)) = (record.parent(), record.file_name()) else {
+/// The records folder of `file`, which lies in it or in a claimer's folder of it.
+fn records_dir(file: &Path) -> Option<&Path> {
+    let dir = file.parent()?;
+    match dir.file_name().and_then(|name| name.to_str()).and_then(parse_claim_name) {
+        Some(_) => dir.parent(),
+        None => Some(dir),
+    }
+}
+
+/// Move `record` into the folder of the claimer `pid`, started at `start`. The rename is atomic: of two windows exactly
+/// one finds the file. A claimer that has a file of this name already keeps it: `AlreadyExists`.
+pub fn claim(record: &Path, pid: u32, start: u64) -> io::Result<Option<PathBuf>> {
+    let (Some(dir), Some(name)) = (records_dir(record), record.file_name()) else {
         return Err(io::Error::from(io::ErrorKind::InvalidInput));
     };
-    let claimed = dir.join(format!("claimed-{pid}"));
-    os::ensure_private_dir(&claimed)?;
-    let target = claimed.join(name);
-    match fs::rename(record, &target) {
-        Ok(()) => Ok(Some(target)),
+    let folder = dir.join(format!("{CLAIMED}{}", file_name(pid, start)));
+    os::ensure_private_dir(&folder)?;
+    let claimed = folder.join(name);
+    // Only the claimer writes into its folder, so nothing comes between this look and the rename. A link instead of a
+    // rename would let two claimers win.
+    if claimed.try_exists()? {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    match fs::rename(record, &claimed) {
+        Ok(()) => Ok(Some(claimed)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
 }
 
+/// Claim the record at `path` only while it is still what `read` says. It is compared before the move, so that a record
+/// its writer has written again is not moved at all, and after it, which decides.
+pub fn claim_read(path: &Path, read: &WindowRecord, pid: u32, start: u64) -> Result<Option<PathBuf>, RecordError> {
+    match read_unfollowed(path) {
+        Ok(record) if record == *read => {}
+        Ok(_) => return Ok(None),
+        Err(RecordError::Io(error)) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    let Some(claimed) = claim(path, pid, start)? else { return Ok(None) };
+    keep_if_same(claimed, read)
+}
+
+/// A claimed file that is not what `read` says goes back; where its writer has a newer one, it is removed.
+fn keep_if_same(claimed: PathBuf, read: &WindowRecord) -> Result<Option<PathBuf>, RecordError> {
+    let found = read_unfollowed(&claimed);
+    if found.as_ref().is_ok_and(|record| record == read) {
+        return Ok(Some(claimed));
+    }
+    match put_back(&claimed) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => remove(&claimed)?,
+        moved => drop(moved?),
+    }
+    found.map(|_| None)
+}
+
+/// Move a claimed file back among the records, under its own name; `None` where it is gone. A name that is taken keeps
+/// its file: `AlreadyExists`.
+pub fn put_back(claimed: &Path) -> io::Result<Option<PathBuf>> {
+    let (Some(dir), Some(name)) = (records_dir(claimed), claimed.file_name()) else {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    };
+    put_back_as(claimed, dir.join(name))
+}
+
+fn put_back_as(claimed: &Path, path: PathBuf) -> io::Result<Option<PathBuf>> {
+    // A rename would write over the file.
+    match fs::hard_link(claimed, &path) {
+        Ok(()) => remove(claimed).map(|()| Some(path)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Takes a file that `put_back_as` moved into the claimer's folder again, under the name it had there.
+fn take_back(path: &Path, claimed: &Path) -> io::Result<()> {
+    fs::rename(path, claimed)
+}
+
+/// Writes `record` over the claimed file of the writer `pid`. The time of its last write stays: it tells the newer of
+/// two files.
+fn rewrite(claimed: &Path, pid: u32, start: u64, record: &WindowRecord) -> io::Result<()> {
+    let Some(folder) = claimed.parent() else { return Err(io::ErrorKind::InvalidInput.into()) };
+    let written = fs::metadata(claimed)?.modified()?;
+    write(folder, pid, start, record)?;
+    File::options().write(true).open(claimed)?.set_modified(written)
+}
+
+#[cfg(test)]
+mod end_tests;
+#[cfg(test)]
+mod left_tests;
 #[cfg(test)]
 mod record_tests;

@@ -30,12 +30,14 @@ pub use input::{
     Key, Modifiers, MouseAction, MouseEncoding, MouseEvent, MouseTracking, PointerButton, encode_key, encode_mouse,
     encode_paste, encode_typed, mac_key,
 };
-pub use link::{HostLink, LinkError, OPEN_LIMIT, StartFault};
+pub use link::{HostLink, LinkError, LinkWatch, OPEN_LIMIT, StartFault};
 pub use names::TerminalNames;
 pub use opener::{Gone, Opener, Ticket};
 pub use os::{MACOS, ShellCommand, default_shell, shell_command, starts_shells, windows_shell};
 #[cfg(feature = "test-support")]
 pub use os::{set_test_job_fails, set_test_library_rule_fails};
+#[cfg(feature = "test-support")]
+pub use os::test_transport;
 pub use screen::{BackgroundRun, Cursor, CursorShape, Frame, Palette, Rgb, Scroll, Span, Style, TextRun};
 pub use session::{ForegroundProbe, Session, SessionConfig, StartError, TextReader};
 #[cfg(feature = "test-support")]

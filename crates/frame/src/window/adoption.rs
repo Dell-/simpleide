@@ -11,7 +11,6 @@ use contract::{ATTACH_GIVE_UP, Adopted, Placement, Process, RestartInput, TAKE_L
 use gpui_kit::base::async_util::{Receiver, unbounded};
 use workbench::record::{self, Entry, RecordError, WindowRecord};
 
-use super::own_record::Record;
 use super::placement::KindPlacement;
 use super::*;
 use crate::work_area::within;
@@ -78,47 +77,80 @@ pub(super) struct Pending {
 }
 
 impl Pending {
-    /// Waits for the removal of the restart file; none when it failed: the old window was not told that this one is
-    /// up, so it keeps what it holds.
-    pub(super) async fn committed(self, executor: BackgroundExecutor) -> Option<Committed> {
-        let Self { path, mut record, preparing, commit } = self;
+    /// Waits for the removal of the restart file, then claims the record. None when the removal failed (the old
+    /// window was not told that this one is up, so it keeps what it holds), when no part takes the state, when the
+    /// record is not the one read at the launch any more (the old window has taken it back), or when its writer is
+    /// gone and a living window holds what it names, or may hold it.
+    pub(super) async fn claimed(self, window: &WeakEntity<AppWindow>, cx: &mut AsyncApp) -> Option<Committed> {
+        let Self { path, record: read, preparing, commit } = self;
         // Off the UI thread, as reading of a process may hang; before the wait, as the take's time counts from the
         // removal.
-        let living = executor.spawn(async move {
+        let living = cx.background_spawn(async move {
+            let mut record = read.clone();
             let lives = |entry: &Entry| match entry {
                 Entry::Process { pid, start, .. } => record::same_process(*pid, *start),
                 _ => true,
             };
             record.head.retain(lives);
-            record
+            (read, record)
         });
-        let record = living.await;
+        let (read, record) = living.await;
         drop(preparing);
         let (at, adopting) = commit.recv().await.ok()?;
-        Some(Committed { path, record, at, adopting })
+        // A record that nobody takes stays where the old window looks for it.
+        if !window.read_with(cx, |this, _| this.takers(&record).next().is_some()).ok()? {
+            return None;
+        }
+        let (pid, start) = record::writer_of(&path)?;
+        let writer = Process { pid, start };
+        let named = record.clone();
+        let claim = cx.background_spawn(async move {
+            let pid = std::process::id();
+            let start = record::own_start_time().ok_or_else(|| io::Error::other("this process has no start time"))?;
+            // With a living writer "held" is not asked: the writer itself holds them, or another new window of its
+            // does, from which this one takes them on.
+            if record::writer_gone(&path) {
+                let records = path.parent().ok_or_else(|| io::Error::other("the record lies in no folder"))?;
+                if record::held(records, &named, (pid, start))? {
+                    return Ok(None);
+                }
+            }
+            let claimed = record::claim_read(&path, &read, pid, start)?;
+            // Asked again: the writer may have ended since.
+            Ok::<_, RecordError>(claimed.map(|claimed| (claimed, record::writer_gone(&path))))
+        });
+        let claimed = claim.await.inspect_err(|error| log::warn!("cannot claim the window record: {error:?}"));
+        let (claimed, writer_gone) = claimed.ok()??;
+        if !writer_gone {
+            return Some(Committed { record, claimed, at, adopting, writer_gone, writer });
+        }
+        // No old window waits for this take, so its time starts here.
+        let at = cx.background_executor().now();
+        let adopting = window.update(cx, AppWindow::hold_for_adopting).ok()?;
+        Some(Committed { record, claimed, at, adopting, writer_gone, writer })
     }
 }
 
 pub(super) struct Committed {
-    path: PathBuf,
     /// Of the processes only those that still live.
     record: WindowRecord,
+    /// Where the record lies since its claim.
+    claimed: PathBuf,
+    /// The commit, or the claim of a writer that is gone.
     at: Instant,
     adopting: Sender<()>,
+    writer_gone: bool,
+    writer: Process,
 }
 
 impl Committed {
-    /// Gives each started part what it saved, then deletes the record: a record that is gone tells the old window that
-    /// this one knows the state.
+    /// Gives each started part what it saved.
     pub(super) fn adopt(self, window: &WeakEntity<AppWindow>, cx: &mut App) {
-        let asked = window.read_with(cx, |this, _| {
+        let asked = window.update(cx, |this, _| {
+            this.own_record.stands_for(self.claimed.clone(), true);
             (this.adoptions(&self, window), this.parts.clone(), this.ports.clone())
         });
         let Ok((adoptions, parts, ports)) = asked else { return };
-        // A state that no part takes stays recorded: the old window then keeps what it holds and promises nothing.
-        if adoptions.is_empty() {
-            return;
-        }
         let tasks: Vec<_> = adoptions
             .into_iter()
             .map(|(adopt, adopted, placement)| {
@@ -131,8 +163,6 @@ impl Committed {
             })
             .collect();
         let _ = window.update(cx, |this, _| this.adoption.tasks.extend(tasks));
-        let record = Record(self.path);
-        cx.background_executor().spawn(async move { drop(record) }).detach();
     }
 }
 
@@ -154,40 +184,49 @@ impl AppWindow {
         cx.spawn(async move |this, cx| {
             let (Some(at), Some(committed)) = (removed.await, committed) else { return };
             let _ = this.update(cx, |this, cx| {
-                this.holds.adopting = true;
-                let (adopting, adopted) = unbounded::<()>();
-                // Nothing is sent: the answer is the senders' drop.
-                let all = cx.background_spawn(async move {
-                    let _ = adopted.recv().await;
-                });
-                let ended = within(ATTACH_GIVE_UP, all, cx);
-                cx.spawn(async move |this, cx| {
-                    ended.await;
-                    let _ = this.update(cx, |this, cx| {
-                        this.holds.adopting = false;
-                        this.go_on_if_free(cx);
-                    });
-                })
-                .detach();
-                let _ = committed.try_send((at, adopting));
+                let _ = committed.try_send((at, this.hold_for_adopting(cx)));
             });
         })
         .detach();
     }
 
-    fn adoptions(&self, committed: &Committed, window: &WeakEntity<Self>) -> Vec<(Adopt, Adopted, Placement)> {
-        let head = &committed.record.head;
+    /// Holds the window's close until the sender and its clones are dropped, at most `ATTACH_GIVE_UP`.
+    fn hold_for_adopting(&mut self, cx: &mut Context<Self>) -> Sender<()> {
+        self.holds.adopting += 1;
+        let (adopting, adopted) = unbounded::<()>();
+        // Nothing is sent: the answer is the senders' drop.
+        let all = cx.background_spawn(async move {
+            let _ = adopted.recv().await;
+        });
+        let ended = within(ATTACH_GIVE_UP, all, cx);
+        cx.spawn(async move |this, cx| {
+            ended.await;
+            let _ = this.update(cx, |this, cx| {
+                this.holds.adopting -= 1;
+                this.go_on_if_free(cx);
+            });
+        })
+        .detach();
+        adopting
+    }
+
+    fn takers<'a>(&'a self, record: &'a WindowRecord) -> impl Iterator<Item = (&'a WindowStatePart, KindId, &'a [u8])> {
         let parts: &[WindowStatePart] = self.registry.of::<WindowState>();
-        head.iter()
-            .filter_map(|entry| {
-                let Entry::State { component, value } = entry else { return None };
-                let part = parts.iter().find(|part| part.component == component.as_str())?;
-                if !(part.takes)(&self.ports.contributions) {
-                    return None;
-                }
-                let kind = self.kinds.by_key(part.kind)?.id;
-                let alive = head.iter().filter_map(|entry| match entry {
-                    Entry::Process { component: of, pid, start } if of == component => {
+        record.head.iter().filter_map(move |entry| {
+            let Entry::State { component, value } = entry else { return None };
+            let part = parts.iter().find(|part| part.component == component.as_str())?;
+            if !(part.takes)(&self.ports.contributions) {
+                return None;
+            }
+            Some((part, self.kinds.by_key(part.kind)?.id, value.as_slice()))
+        })
+    }
+
+    fn adoptions(&self, committed: &Committed, window: &WeakEntity<Self>) -> Vec<(Adopt, Adopted, Placement)> {
+        self.takers(&committed.record)
+            .map(|(part, kind, value)| {
+                let alive = committed.record.head.iter().filter_map(|entry| match entry {
+                    Entry::Process { component, pid, start } if component == part.component => {
                         Some(Process { pid: *pid, start: *start })
                     }
                     _ => None,
@@ -197,9 +236,11 @@ impl AppWindow {
                     alive: alive.collect(),
                     until: committed.at + TAKE_LIMIT,
                     give_up: committed.at + ATTACH_GIVE_UP,
+                    writer_gone: committed.writer_gone,
+                    writer: committed.writer,
                 };
                 let placement = Placement::new(Rc::new(KindPlacement { window: window.clone(), kind, work: None }));
-                Some((part.adopt, adopted, placement))
+                (part.adopt, adopted, placement)
             })
             .collect()
     }

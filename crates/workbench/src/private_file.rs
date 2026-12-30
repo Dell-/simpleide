@@ -12,8 +12,8 @@ use crate::{os, set_mode};
 /// The pause between two tries for a lock.
 const LOCK_RETRY: Duration = Duration::from_millis(5);
 
-/// `$XDG_STATE_HOME/simple-ide/<kind>` (`~/.local/state` without the variable), on every system: not `Places`, which
-/// has no state folder on Windows. Only an absolute variable counts.
+/// `$XDG_STATE_HOME/simple-ide/<kind>` (`~/.local/state` without the variable), on every system: not `Places`, whose
+/// state folder on Windows is another one. Only an absolute variable counts.
 pub fn kind_folder(var: &dyn Fn(&str) -> Option<OsString>, kind: &str) -> Option<PathBuf> {
     let absolute = |name: &str| var(name).map(PathBuf::from).filter(|path| path.is_absolute());
     let base = absolute("XDG_STATE_HOME").or_else(|| absolute("HOME").map(|home| home.join(".local/state")))?;

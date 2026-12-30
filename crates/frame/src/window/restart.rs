@@ -9,7 +9,7 @@ use contract::points::{RestartImpact, WindowState};
 use contract::{
     Done, Handing, Impact, Keeps, KeptState, Over, RestartFacts, RestartInput, Saved, TakenLate, WindowRestart, WindowStatePart,
 };
-use workbench::record::WindowRecord;
+use workbench::record::{self, WindowRecord};
 
 use super::close_guard::Leave;
 use super::own_record::{Record, records_folder, write_record};
@@ -55,9 +55,10 @@ pub(super) struct HandOvers {
 #[derive(Default)]
 pub(super) struct Holds {
     hand_overs: usize,
-    /// From the commit until the parts have taken their state. It holds nothing while the record is unclaimed: an
-    /// open question about the folder's settings must not keep the window.
-    pub(super) adopting: bool,
+    /// From the commit, and again from the claim of a gone writer's record, until the parts have taken their state.
+    /// It holds nothing while the record is unclaimed: an open question about the folder's settings must not keep the
+    /// window.
+    pub(super) adopting: usize,
     kept: Option<Leave>,
 }
 
@@ -66,15 +67,35 @@ pub(super) struct Holds {
 pub(super) struct InFlight {
     app: AsyncApp,
     window: WeakEntity<AppWindow>,
+    /// The record of a dropped hand-over: the hand-over is open until it is removed.
+    record: Option<Record>,
 }
 
 impl Drop for InFlight {
     fn drop(&mut self) {
         // Later: the drop may come while the app is being updated.
-        let (app, window) = (self.app.clone(), self.window.clone());
+        let (app, window, record) = (self.app.clone(), self.window.clone(), self.record.take());
         self.app
             .foreground_executor()
-            .spawn(async move { app.update(|cx| window.update(cx, AppWindow::end_hold)) })
+            .spawn(async move {
+                if let Some(record) = record {
+                    let disk = app.update(|cx| window.read_with(cx, |this, _| this.own_record.disk_answers()));
+                    let removal = app.background_executor().spawn(async move {
+                        if let Ok(disk) = disk {
+                            disk.await;
+                        }
+                        drop(record);
+                    });
+                    let removed = app.update(|cx| {
+                        let turn = window.update(cx, |this, cx| this.after_removal(removal, cx));
+                        turn.ok().map(|turn| within(SAVING_LIMIT, turn, cx))
+                    });
+                    if let Some(removed) = removed {
+                        removed.await;
+                    }
+                }
+                app.update(|cx| window.update(cx, AppWindow::end_hold))
+            })
             .detach();
     }
 }
@@ -124,9 +145,7 @@ impl Asked {
 
 impl Drop for Asked {
     fn drop(&mut self) {
-        if let Some(record) = self.record.take() {
-            self.app.background_executor().spawn(async move { drop(record) }).detach();
-        }
+        self.in_flight.record = self.record.take();
         if self.over.is_empty() {
             return;
         }
@@ -145,6 +164,8 @@ struct Saving {
     states: Vec<(&'static str, KeptState)>,
     /// A kind that still holds a program it was to keep has a part that saved nothing.
     unsaved_kind: bool,
+    /// A kind whose end a restart is asked about held a program at the save.
+    held: bool,
     taken: Vec<fn(&WindowParts, &App) -> bool>,
     folder: Option<PathBuf>,
     records: Option<PathBuf>,
@@ -185,9 +206,15 @@ impl AppWindow {
         cx: &mut Context<Self>,
     ) -> Task<Result<Handing, String>> {
         let (keeps, impacts) = (facts.keeps.clone(), facts.impacts.clone());
-        let saw_no_program = facts.rows.is_empty() && facts.kept == 0;
+        let (no_rows, none_kept) = (facts.rows.is_empty(), facts.kept == 0);
         let in_flight = self.take_off(cx);
         let kept = self.keep_layout_now(cx);
+        // A write of the record under way would meet the hand-over's own.
+        let recorded = self.own_record.idle(cx);
+        let kept = cx.background_spawn(async move {
+            kept.await;
+            recorded.await;
+        });
         // The write goes to the project's disk, and one that hangs must not hold the window's close for good.
         let kept = within(SAVING_LIMIT, kept, cx);
         cx.spawn(async move |this, cx| {
@@ -197,10 +224,17 @@ impl AppWindow {
                 return Err("a restart is already under way".to_string());
             }
             kept.await;
+            // A write or a removal that answers after the hand-over's own write would leave this window with no record,
+            // or take the hand-over's away.
+            if this.read_with(cx, |this, _| this.own_record.is_writing()).unwrap_or(false) {
+                return Err("the window's record cannot be written".to_string());
+            }
             let saving = this.update(cx, |this, cx| this.ask_to_save(&keeps, &impacts, in_flight, cx));
-            let Ok(Saving { mut asked, states, unsaved_kind, taken, folder, records }) = saving else {
+            let Ok(Saving { mut asked, states, unsaved_kind, held, taken, folder, records }) = saving else {
                 return Err("the window is closed".to_string());
             };
+            // Kept programs that ended before the save say nothing of one begun since.
+            let saw_no_program = no_rows && (none_kept || !held);
             // The window would close and end, unasked, the programs it said it keeps.
             if unsaved_kind {
                 cx.update(|cx| asked.end(cx));
@@ -219,10 +253,7 @@ impl AppWindow {
                             written.await;
                             // Nothing is handed over here, so a program begun since the look would end unasked.
                             let window = asked.in_flight.window.clone();
-                            let began = window.read_with(cx, |this, cx| {
-                                let parts = this.registry.of::<RestartImpact>();
-                                parts.iter().any(|part| this.holds_a_program(part.kind, cx))
-                            });
+                            let began = window.read_with(cx, |this, cx| this.holds_an_impact_program(cx));
                             if saw_no_program && began.unwrap_or(false) {
                                 cx.update(|cx| asked.end(cx));
                                 return Done::Stayed { knows: false };
@@ -237,7 +268,9 @@ impl AppWindow {
             };
             let written = {
                 let folder = folder.clone();
-                cx.background_spawn(async move { write_record(records, folder, states) }).await
+                let start_of = |pid| record::process_start(pid).map(Some);
+                let number = Some(asked.number);
+                cx.background_spawn(async move { write_record(records, folder, states, start_of, number) }).await
             };
             let record = match written {
                 Ok(record) => record,
@@ -248,6 +281,7 @@ impl AppWindow {
             };
             let name = record.0.file_name().map(|name| name.to_string_lossy().into_owned());
             asked.record = Some(record);
+            let _ = this.update(cx, |this, _| this.own_record.handed_over());
             // No restart is better than one whose new program goes without what a part must give it.
             let input = match asked.window.get::<RestartInput>().make() {
                 Ok(input) => input,
@@ -269,7 +303,7 @@ impl AppWindow {
 
     fn take_off(&mut self, cx: &mut Context<Self>) -> InFlight {
         self.holds.hand_overs += 1;
-        InFlight { app: cx.to_async(), window: cx.weak_entity() }
+        InFlight { app: cx.to_async(), window: cx.weak_entity(), record: None }
     }
 
     /// Whether `leave` has to wait for the hand-over; the newest one is kept. Closing tabs never waits.
@@ -282,11 +316,16 @@ impl AppWindow {
     }
 
     fn holds_the_window(&self) -> bool {
-        self.holds.hand_overs > 0 || self.holds.adopting && self.adoption.pending.is_none()
+        self.holds.hand_overs > 0 || self.holds.adopting > 0 && self.adoption.pending.is_none()
+    }
+
+    pub(super) fn hand_over_is_open(&self) -> bool {
+        self.holds.hand_overs > 0
     }
 
     fn end_hold(&mut self, cx: &mut Context<Self>) {
         self.holds.hand_overs -= 1;
+        self.keep_record(cx);
         self.go_on_if_free(cx);
     }
 
@@ -333,6 +372,10 @@ impl AppWindow {
         self.kinds.all().iter().any(|kind| kind.key == key && !work.programs_of(kind.id, cx).is_empty())
     }
 
+    fn holds_an_impact_program(&self, cx: &App) -> bool {
+        self.registry.of::<RestartImpact>().iter().any(|part| self.holds_a_program(part.kind, cx))
+    }
+
     fn ask_to_save(
         &mut self,
         keeps: &[Keeps],
@@ -358,6 +401,7 @@ impl AppWindow {
             asked,
             states: states.into_iter().map(|(part, state)| (part.component, state)).collect(),
             unsaved_kind,
+            held: self.holds_an_impact_program(cx),
             taken,
             folder: self.usable_folder(),
             records: records_folder(self.registry.facts()),

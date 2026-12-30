@@ -331,3 +331,25 @@ fn a_start_under_way_learns_that_its_opener_is_closed() {
         assert!(closing.elapsed() < LIMIT / 2, "{:?}, dropped: {by_drop}", closing.elapsed());
     }
 }
+
+// Breaks (bug): an opener dropped by a panic ends what nobody took, a crash that was to keep every shell.
+#[test]
+fn an_opener_dropped_by_a_panic_ends_nothing() {
+    let rig = rig();
+    let untaken = rig.opener.ask(request(1));
+    let under_way = rig.opener.ask(request(2));
+    rig.begins(1);
+    rig.release();
+    rig.begins(2);
+    let Rig { opener, release, ended, exited, .. } = rig;
+    let panicked = thread::spawn(move || {
+        // Locals go in reverse order: the answered ticket while the opener is still open.
+        let _held = (opener, under_way);
+        let _untaken = untaken;
+        panic!("a test's panic");
+    });
+    assert!(panicked.join().is_err());
+    release.send(()).unwrap();
+    assert_eq!(exited.recv_timeout(LIMIT), Ok(()), "the thread ended");
+    assert_eq!(ended.try_iter().collect::<Vec<_>>(), [] as [u32; 0]);
+}

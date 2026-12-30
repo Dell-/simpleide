@@ -77,10 +77,12 @@ pub(crate) fn toasts(
     marks: &[NoticeMarks],
     dismiss: Dismiss,
     has_kind_strip: bool,
+    questions: Vec<AnyElement>,
     window: &Window,
 ) -> impl IntoElement {
     let bottom = 16. + if has_kind_strip { crate::kind_strip::STRIP_HEIGHT } else { 0. };
-    v_flex().absolute().right(px(16.)).bottom(px(bottom)).w(px(420.)).gap(px(8.)).children(notices.iter().map(|n| {
+    let stack = v_flex().absolute().right(px(16.)).bottom(px(bottom)).w(px(420.)).gap(px(8.)).children(questions);
+    stack.children(notices.iter().map(|n| {
         let id = n.id;
         let dismiss = dismiss.clone();
         let marks = marks_of(marks, id);

@@ -29,8 +29,9 @@ pub mod window_layout;
 
 pub use command_line::CommandLine;
 pub use folder::{Folder, FolderError, FolderErrorKind, OpenDecision, check_folder, resolve_cli_argument};
-pub use label::label_of;
-pub use os::set_mode;
+pub use label::{LONGEST_LABEL, label_of};
+pub use os::{home_to_shorten, set_mode};
+pub use notices::{Answer, DrawnFolder, FolderRows, LeftRow, Question, Returns};
 pub use notices::{NotBuilt, NotHere, REPORT, TERMINAL_NOT_BUILT, not_built_here, not_here};
 pub use notices::{
     HostFault, Notice, Notices, RecentChoice, RuntimeFault, HostLaunchFault, TerminalStartFault, TERMINAL_CANNOT_RUN, TitleBarText,

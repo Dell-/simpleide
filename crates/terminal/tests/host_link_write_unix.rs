@@ -57,6 +57,7 @@ fn wait_lost(link: &HostLink) {
 fn a_write_to_a_host_that_reads_nothing_returns_and_loses_the_link() {
     let stuck = greeted();
     let writer = stuck.link.clone();
+    let watch = stuck.link.watch();
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         // Far more than the buffers of a socket hold; the write that waits is the slow one.
@@ -74,6 +75,8 @@ fn a_write_to_a_host_that_reads_nothing_returns_and_loses_the_link() {
     // Else the next terminal still asks this link, and does not start.
     assert!(lost, "the link is not lost at once");
     assert!(!stuck.link.is_taken());
+    // Its own shutdown of the connection must not read as the host's.
+    assert!(watch.host_hangs(Instant::now()), "a host that reads nothing does not read as hung");
     let started = Instant::now();
     stuck.link.end(7);
     assert!(started.elapsed() < Duration::from_millis(100), "{:?} on a lost link", started.elapsed());

@@ -8,8 +8,6 @@ use std::path::{Path, PathBuf};
 /// Why the runtime folder cannot be used; the path is named in the text.
 #[derive(Debug)]
 pub enum RuntimeDirError {
-    /// This system has no arm yet.
-    NotBuilt,
     /// The path exists and is not a folder (a symlink counts: it is not followed).
     NotAFolder(PathBuf),
     /// The folder belongs to another user.
@@ -21,7 +19,6 @@ pub enum RuntimeDirError {
 impl fmt::Display for RuntimeDirError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RuntimeDirError::NotBuilt => write!(f, "the runtime folder is not built for this system"),
             RuntimeDirError::NotAFolder(path) => write!(f, "{} is not a folder", path.display()),
             RuntimeDirError::NotOwned(path) => write!(f, "{} belongs to another user", path.display()),
             RuntimeDirError::Io { path, source } => write!(f, "{}: {source}", path.display()),
@@ -49,7 +46,7 @@ impl Places {
 
     /// Where `prepare_app_home` makes the folder; `None` without a home.
     pub fn app_home_path(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-        crate::os::absolute_var(env, crate::os::HOME_VARIABLE).map(|home| home.join(".simple-ide"))
+        crate::os::absolute_var(env, crate::os::HOME_VARIABLE).map(|home| home.join(crate::os::APP_HOME))
     }
 
     /// Prepares the app's own folder `.simple-ide` in the user's home (`HOME`, on Windows `USERPROFILE`): what belongs to
@@ -162,13 +159,5 @@ mod tests {
         assert_eq!(places.state(), Path::new("/s/simple-ide"));
         assert_eq!(places.runtime(), Path::new("/s/simple-ide/run"));
         assert_eq!(places.config(), None);
-    }
-
-    // Break (bug): a build that reports a folder it never made.
-    #[cfg(not(unix))]
-    #[test]
-    fn other_systems_report_not_built() {
-        let scratch = tempfile::tempdir().unwrap();
-        assert!(matches!(Places::at(scratch.path()).prepare_runtime(), Err(RuntimeDirError::NotBuilt)));
     }
 }

@@ -34,7 +34,7 @@ pub use gpui_kit::App;
 pub use gpui_kit::assets::IconName as Lucide;
 
 /// The contract's version; raised only by a change an existing component must react to.
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 
 /// Where a point lives: the host (`"frame"` or a component's id) and a kebab-case name, unique per host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

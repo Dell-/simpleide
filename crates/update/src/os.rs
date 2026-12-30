@@ -24,10 +24,6 @@ pub fn has_installer() -> bool {
 
 /// The helpers that a build of this system is complete only with, by the list it was built with.
 pub fn build_helpers() -> Vec<&'static str> {
-    // The Windows build ships no helper.
-    if cfg!(windows) {
-        return Vec::new();
-    }
     include_str!("../../../tools/install/helpers").lines().collect()
 }
 

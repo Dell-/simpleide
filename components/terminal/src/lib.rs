@@ -6,6 +6,7 @@ mod handover;
 mod held;
 mod item;
 mod launch_check;
+mod left;
 mod names;
 mod quiet;
 mod restore;
@@ -34,7 +35,7 @@ use gpui_kit::component::IconName;
 
 use handover::KeptSession;
 use item::{RESTART, TerminalItem};
-use window_state::TerminalWindow;
+use window_state::{KeptName, TerminalWindow};
 
 /// The read-only queries of the terminal's views and the test's choice of its shell, for the behaviour tests.
 #[cfg(feature = "test-support")]
@@ -63,6 +64,16 @@ pub mod test_support {
     /// Read when a window makes its opener, at its first terminal.
     pub fn before_start(cx: &mut App, hook: impl Fn(&Path) + Send + Sync + 'static) {
         cx.set_global(BeforeStart(Arc::new(hook)));
+    }
+
+    /// Runs on the opener's thread once a start has its shell: a test panics there.
+    pub(crate) struct AfterStart(pub(crate) Arc<dyn Fn() + Send + Sync>);
+
+    impl Global for AfterStart {}
+
+    /// Read when a window makes its opener, at its first terminal.
+    pub fn after_start(cx: &mut App, hook: impl Fn() + Send + Sync + 'static) {
+        cx.set_global(AfterStart(Arc::new(hook)));
     }
 
     pub fn keeps(key: &str) -> Option<&'static str> {
@@ -119,7 +130,7 @@ pub const COMPONENT: Component = Component {
     name: "Terminal",
     // A stand-in: the descriptor's icon type is the component set of the kit (the strip's Terminal icon is a kind's).
     icon: IconName::FolderOpen,
-    written_for: 13,
+    written_for: 14,
     can_run: Some(|_| launch_check::check(terminal::starts_shells())),
     keeps: Some(terminal::protocol::PROTOCOL),
     requires: &[],
@@ -217,10 +228,15 @@ fn kept_item(
     ended: ItemEnded,
     cx: &mut App,
 ) -> TerminalItem {
-    let own = window.claim_own_name(label, cx);
-    let title = if own { label.to_string() } else { window.take_name(later_labels, cx) };
+    let name = window.claim_own_name(label, cx);
+    let title = match name {
+        KeptName::Claimed => label.to_string(),
+        KeptName::Taken | KeptName::UserGiven => window.take_name(later_labels, cx),
+    };
     let mut item = terminal_item(title, session, folder, window, ports, ended, cx);
-    if !own {
+    // With no shell from another window, a second tab of an own name is one the user named so.
+    let numbered_anew = matches!(name, KeptName::Taken) && session.is_some();
+    if !matches!(name, KeptName::Claimed) && !numbered_anew {
         item.rename(label);
     }
     item

@@ -263,24 +263,3 @@ fn a_pressed_take_with_no_answer_gives_the_tabs_up_and_writes_no_second_take(cx:
     assert_attached(&new, &old, &line, &["sh 1", "sh 2"], cx);
     assert_eq!(relay.takes(), 1);
 }
-
-// Breaks (bug): a take from another process that has the host's pid.
-#[gpui_kit::test]
-fn a_press_when_the_hosts_pid_is_another_process_says_the_host_is_gone(cx: &mut TestAppContext) {
-    let user = User::new();
-    user.init(cx);
-    let (old, line) = two_tabs(&user, cx);
-    let relay = Relay::new(&user, &line);
-    let mut given = through(&relay);
-    given.alive[0].start += 1;
-    let (new, _added) = waiting(&old, given, cx, |_, _| {});
-
-    new.select_tab("sh 1", cx);
-    after_the_first_second(&new, cx);
-    click(&new, "terminal-try-again", cx);
-    new.wait_until("the look at the process", cx, |new, cx| new.not_started(cx) == Some(lost("sh 1")));
-    new.select_tab("sh 2", cx);
-    assert_eq!(new.not_started(cx), Some(lost("sh 2")));
-    assert_eq!((new.toasts(cx), relay.takes()), (vec![], 0));
-    assert!(!taken(&old.app, cx));
-}

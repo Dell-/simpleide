@@ -11,9 +11,23 @@ getrandom.workspace = true
 hmac.workspace = true
 sha2.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# `pidfd_open` and `pidfd_send_signal`, which std has no names for.
+rustix = { workspace = true, features = ["process"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
-# `getuid` and `proc_pidinfo`, which neither std nor another crate of ours has; already in the tree.
+# `getuid`, `proc_pidinfo` and `kill`, which neither std nor another crate of ours has; already in the tree.
 libc = "0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+# The user's SID and a folder made with its list, which std has not; already in the tree.
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 tempfile.workspace = true

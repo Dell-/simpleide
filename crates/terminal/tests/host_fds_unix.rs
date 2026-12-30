@@ -100,7 +100,7 @@ fn a_take_over_that_fails_leaves_the_shells_with_their_owner() {
     let name = socket.file_name().unwrap().to_str().unwrap();
     let adopted = (0..TRIES).any(|free| {
         let scarce = Scarce::new(free);
-        let adopted = HostLink::adopt(host.runtime.path(), name, std::process::id(), bound());
+        let adopted = HostLink::adopt(host.runtime.path(), name, std::process::id(), bound(), &|| true);
         drop(scarce);
         if adopted.is_err() {
             owner.silent_for(Duration::from_millis(200));

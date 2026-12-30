@@ -40,7 +40,7 @@ pub fn start_window(host: &Host, folder: &Folder, shell: &str, size: Size) -> Se
 
 /// The window after a restart: it takes the shells over.
 pub fn adopt(host: &Host) -> (Arc<HostLink>, Vec<SessionInfo>) {
-    HostLink::adopt(host.runtime.path(), &socket_name(host), std::process::id(), Instant::now() + LIMIT)
+    HostLink::adopt(host.runtime.path(), &socket_name(host), std::process::id(), Instant::now() + LIMIT, &|| true)
         .expect("the running host is adopted")
 }
 

@@ -140,7 +140,7 @@ impl Size {
 
     /// Windows's pseudoconsole takes its size as two `i16` and refuses one that is not above zero, which ends the
     /// thread that asked.
-    fn window_size(self) -> WindowSize {
+    pub(crate) fn window_size(self) -> WindowSize {
         let inside = |cells: u16| cells.clamp(1, i16::MAX as u16);
         WindowSize {
             num_lines: inside(self.lines),
@@ -183,6 +183,7 @@ pub(crate) fn open_pty(shell: &str, folder: &Path, env: HashMap<String, String>,
         ..crate::os::shell_options(shell, test_arguments())?
     };
     crate::os::restrict_library_search()?;
+    crate::os::heed_ctrl_c();
     tty::new(&options, size.window_size(), 0)
 }
 
@@ -442,7 +443,10 @@ impl Session {
         if self.ended.replace(true) {
             return;
         }
-        self.shell.end();
+        // A panic is a crash, after which the host's shells are to run on.
+        if !(matches!(self.shell, Backend::Hosted(_)) && std::thread::panicking()) {
+            self.shell.end();
+        }
         // An error means the PTY thread has already ended.
         let _ = self.input.send(Msg::Shutdown);
     }

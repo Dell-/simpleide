@@ -181,6 +181,20 @@ fn launch_checks_find_an_ordinary_helper_beside_the_captured_executable() {
     assert!(need_helper(&facts, "render-helper").is_ok());
 }
 
+// Break (bug): a helper is looked for without the ending its file has on this system, as `.exe` on Windows.
+#[test]
+fn launch_facts_look_for_the_helpers_file_with_the_systems_ending() {
+    use ::frame::registry::ExecutableLaunchFacts;
+
+    let installed = tempfile::tempdir().unwrap();
+    let facts = ExecutableLaunchFacts::new(Some(&installed.path().join("ide")));
+    for (ending, file) in [(".exe", "render-helper.exe"), ("", "render-helper")] {
+        let named = |name: &str| format!("{name}{ending}");
+        assert_eq!(facts.helper_file("render-helper", named), installed.path().join(file));
+        assert_eq!(facts.helper_file("../render-helper", named), PathBuf::new());
+    }
+}
+
 // Break (bug): the helper is looked for beside the link, where it is not, or beside a name that leads nowhere.
 #[test]
 fn launch_facts_of_a_linked_program_find_the_helper_beside_the_program() {

@@ -61,7 +61,8 @@ impl Stopped {
 
 impl Drop for Stopped {
     fn drop(&mut self) {
-        signal("-CONT", self.0);
+        // The window may have ended the host itself by now.
+        let _ = Command::new("kill").args(["-CONT", &self.0.to_string()]).status();
     }
 }
 
@@ -184,7 +185,11 @@ fn a_window_close_whose_write_waits_returns_within_the_limit_and_its_bound(cx: &
     let took = confirmed.elapsed();
     assert!(took >= WRITE_LIMIT - Duration::from_millis(100), "no write waited: {took:?}");
     assert!(took < WRITE_LIMIT + CLOSE_WAIT + MARGIN, "the close took {took:?}");
-    the_stopped_host_goes_on_and_ends(stopped, &shells);
+    // The window ends a host that is stuck: nobody else wakes it.
+    for pid in shells.iter().chain([&stopped.0]) {
+        wait_until_gone(*pid, Duration::from_secs(5));
+    }
+    drop(stopped);
     broken.nothing_is_left(cx);
 }
 

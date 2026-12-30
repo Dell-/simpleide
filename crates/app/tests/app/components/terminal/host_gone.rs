@@ -216,7 +216,7 @@ fn a_second_link_that_takes_the_shells_leaves_the_tabs_saying_so(cx: &mut TestAp
     let hosts = broken.user.hosts();
     let [host] = hosts[..] else { panic!("one host: {hosts:?}") };
     let deadline = Instant::now() + Duration::from_secs(5);
-    let (link, sessions) = HostLink::adopt(&broken.runtime(), &socket_of(&broken, host), host, deadline).unwrap();
+    let (link, sessions) = HostLink::adopt(&broken.runtime(), &socket_of(&broken, host), host, deadline, &|| true).unwrap();
     let mut held: Vec<u32> = sessions.iter().map(|session| session.shell_pid).collect();
     held.sort_unstable();
     shells.sort_unstable();

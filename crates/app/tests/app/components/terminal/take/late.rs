@@ -23,24 +23,24 @@ fn finished<T: 'static>(app: &Fixture, task: Task<T>, step: u64, cx: &mut TestAp
 
 /// The old window hands over to a new one that deletes the record, as after its parts have the state, and takes
 /// nothing in time.
-fn stay_knowing(old: &Old, cx: &mut TestAppContext) {
-    let restart = old.app.window_restart(cx);
+pub(super) fn stay_knowing(old: &Fixture, cx: &mut TestAppContext) {
+    let restart = old.window_restart(cx);
     let task = cx.update(|cx| restart.begin(&RestartFacts { keeps: keeps(), ..Default::default() }, cx));
-    let handing: Handing = finished(&old.app, task, 50, cx).expect("a hand-over starts");
-    let state = old.app.ports(cx).launch.var("XDG_STATE_HOME").expect("a state folder");
+    let handing: Handing = finished(old, task, 50, cx).expect("a hand-over starts");
+    let state = old.ports(cx).launch.var("XDG_STATE_HOME").expect("a state folder");
     let record = Path::new(&state).join("simple-ide/windows").join(handing.record().expect("a record"));
     std::fs::remove_file(record).unwrap();
     let done = cx.update(|cx| handing.done(cx));
     // Long steps: on a busy PC a hundred short ones to the end of the wait take longer than a test may wait.
-    assert_eq!(finished(&old.app, done, 500, cx), Done::Stayed { knows: true });
+    assert_eq!(finished(old, done, 500, cx), Done::Stayed { knows: true });
 }
 
 /// Another window's link takes the host.
-fn take_host(user: &User, line: &StateLine) -> std::sync::Arc<HostLink> {
+pub(super) fn take_host(user: &User, line: &StateLine) -> std::sync::Arc<HostLink> {
     let run = user.root.join("run");
     let runtime = crate::frame::test_facts(&[("XDG_RUNTIME_DIR", run.as_os_str())]).runtime().unwrap();
     let until = Instant::now() + Duration::from_secs(10);
-    HostLink::adopt(&runtime, &line.socket, line.host_pid, until).expect("another window").0
+    HostLink::adopt(&runtime, &line.socket, line.host_pid, until, &|| true).expect("another window").0
 }
 
 // Breaks (bug): an old window left open for ever beside the one that has its terminals.
@@ -49,7 +49,7 @@ fn shells_taken_after_a_window_stayed_knowing_close_it(cx: &mut TestAppContext) 
     let user = User::new();
     user.init(cx);
     let (old, line) = two_tabs(&user, cx);
-    stay_knowing(&old, cx);
+    stay_knowing(&old.app, cx);
     let _link = take_host(&user, &line);
     old.app.wait_closed(cx);
 }
@@ -60,7 +60,7 @@ fn the_pressed_take_of_the_new_window_closes_the_old_one(cx: &mut TestAppContext
     let user = User::new();
     user.init(cx);
     let (old, line) = two_tabs(&user, cx);
-    stay_knowing(&old, cx);
+    stay_knowing(&old.app, cx);
     let relay = Relay::new(&user, &line);
     let mut given = through(&relay);
     given.until = Instant::now() + FIRST_TAKE;
@@ -80,7 +80,7 @@ fn a_host_started_after_the_hand_over_can_be_taken_and_the_window_stays(cx: &mut
     let user = User::new();
     user.init(cx);
     let (old, line) = two_tabs(&user, cx);
-    stay_knowing(&old, cx);
+    stay_knowing(&old.app, cx);
     old.app.close_tab("sh 1", cx);
     old.app.close_tab("sh 2", cx);
     old.app.wait_until("the handed host to go with its link", cx, |_, cx| {

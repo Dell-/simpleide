@@ -117,6 +117,9 @@ fn all(rows: &[&str]) -> Vec<String> {
     rows.iter().map(|row| row.to_string()).collect()
 }
 
+/// The line that says which initial names the global list knows.
+const DEFAULTS: &str = "defaults = 2";
+
 /// The initial rows as the page tells them.
 fn initial() -> impl Iterator<Item = String> {
     INITIAL.iter().map(|name| format!("{name} | in any folder"))
@@ -138,6 +141,7 @@ fn a_name_goes_off_the_global_list_for_good_and_undo_brings_it_back(cx: &mut Tes
     edited.click("tree-list-own-.git", cx);
     let mut left: Vec<String> = INITIAL.iter().filter(|name| **name != ".git").map(|name| format!("hide = {name}")).collect();
     left.sort();
+    left.push(DEFAULTS.to_owned());
     edited.wait_lines(&edited.global(), &left.iter().map(String::as_str).collect::<Vec<_>>(), cx);
     assert!(!edited.own().exists(), "the project is left alone");
 
@@ -145,6 +149,34 @@ fn a_name_goes_off_the_global_list_for_good_and_undo_brings_it_back(cx: &mut Tes
     close(app, cx);
     let second = window(cx, home.path(), &folder);
     second.wait_for_files("the edited list", cx, |a, cx| a.tree_names(cx).contains(&".git".to_string()));
+}
+
+// Breaks (bug): a list saved before `.side` was an initial name shows `.side` for ever, or takes it back each time.
+#[gpui_kit::test]
+fn a_list_saved_by_an_older_version_gets_the_later_names_once(cx: &mut TestAppContext) {
+    let Edited { app, home, folder, _guard } = Edited::open(cx);
+    let global = home.path().join(".simple-ide/hidden");
+    close(app, cx);
+    let old = [".DS_Store", ".git", ".hg", ".jj", ".svn", "Thumbs.db", "mine"].map(|name| format!("hide = {name}\n"));
+    std::fs::create_dir_all(global.parent().unwrap()).unwrap();
+    std::fs::write(&global, format!("# simple-ide: what the file tree hides\nformat = 1\n{}", old.concat())).unwrap();
+    std::fs::create_dir_all(folder.join(".vscode")).unwrap();
+
+    let app = window(cx, home.path(), &folder);
+    app.wait_for_files("the later names", cx, |a, cx| a.tree_names(cx) == ["target", "a.log"]);
+    show_page(&app, cx);
+    let edited = Edited { app, home, folder, _guard };
+    edited.click("tree-list-own-.vscode", cx);
+    let mut left: Vec<String> = INITIAL.iter().filter(|name| **name != ".vscode").map(|name| format!("hide = {name}")).collect();
+    left.push("hide = mine".to_owned());
+    left.sort();
+    left.push(DEFAULTS.to_owned());
+    edited.wait_lines(&global, &left.iter().map(String::as_str).collect::<Vec<_>>(), cx);
+
+    let Edited { app, home, folder, _guard } = edited;
+    close(app, cx);
+    let second = window(cx, home.path(), &folder);
+    second.wait_for_files("the name stays off", cx, |a, cx| a.tree_names(cx) == [".vscode", "target", "a.log"]);
 }
 
 // Breaks (bug): an emptied list is taken for a missing one, and the initial names are back.
@@ -156,7 +188,7 @@ fn an_empty_list_stays_empty_and_the_reset_brings_the_initial_one(cx: &mut TestA
         edited.click(id, cx);
     }
     assert_eq!(edited.list(cx), all(&["[Hidden files]", "Nothing is hidden."]));
-    edited.app.wait_for_files("saved", cx, |_, _| edited.global().exists() && lines(&edited.global()).is_empty());
+    edited.app.wait_for_files("saved", cx, |_, _| edited.global().exists() && lines(&edited.global()) == [DEFAULTS]);
 
     edited.click("tree-list-reset", cx);
     let asked = edited.page(cx);

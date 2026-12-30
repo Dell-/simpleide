@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ::frame::registry::{ExecutableLaunchFacts, Launch};
-use ::terminal::host::HELPER_NAME;
+use ::terminal::host::{FolderFault, HELPER_NAME, WindowRights};
 use contract::{CannotRun, Component, LaunchFacts, RuntimeFault, RuntimeProblem, Start};
 use terminal_component::test_support::launch_check;
 
@@ -37,7 +37,7 @@ fn counted_host_check(facts: &dyn LaunchFacts) -> Result<(), CannotRun> {
 
 const COUNTED_HOST: Component = Component { can_run: Some(counted_host_check), ..terminal_host_component::COMPONENT };
 const BROKEN_TERMINAL: Component = Component {
-    can_run: Some(|_| Err(CannotRun { reason: "broken".into(), fix: "Fix it.".into(), not_on_this_system: false })),
+    can_run: Some(|_| Err(CannotRun { reason: "broken".into(), fix: "Fix it.".into(), not_on_this_system: false, said_at_start: true })),
     ..terminal_component::COMPONENT
 };
 /// Its id sorts before Terminal's, which it needs.
@@ -283,6 +283,68 @@ fn another_users_runtime_folder_turns_the_host_off() {
              simple-ide.",
         ]
     );
+}
+
+// Breaks (bug): an elevated window makes a folder, or offers a host that a program without the rights could command.
+#[test]
+fn a_window_without_sure_ordinary_rights_has_no_host_and_asks_for_nothing() {
+    let cases = [
+        (
+            WindowRights::StartedAsAdministrator,
+            "Background terminals cannot run: simple-ide runs as administrator.",
+            "The terminals work, but a restart or an update ends them. To keep them, close simple-ide and open it without \
+             administrator rights.",
+        ),
+        (
+            WindowRights::CannotTell,
+            "Background terminals cannot run: Windows did not say whether simple-ide runs as administrator.",
+            "The terminals work, but a restart or an update ends them. Close simple-ide and open it again.",
+        ),
+    ];
+    for (rights, first, second) in cases {
+        let reads = Reads::default();
+        let answer = terminal_host_component::check_on_a_host_system(rights, |_| None, &reads);
+        assert!(answer.as_ref().is_err_and(|cannot| !cannot.said_at_start), "no notice: {rights:?}");
+        assert_eq!(lines_of(answer), [first, second], "{rights:?}");
+        assert_eq!(reads.0.load(Ordering::Relaxed), 0, "{rights:?}");
+    }
+}
+
+// Breaks (bug): a window that is always an administrator's is told no, or gets a host in a folder nobody looked at.
+#[test]
+fn a_window_that_is_always_an_administrators_is_judged_by_its_folder() {
+    let lines = lines_of(terminal_host_component::check_on_a_host_system(
+        WindowRights::AlwaysAdministrator,
+        |_| Some(FolderFault::OpenToOthers),
+        &OthersFolder,
+    ));
+    assert_eq!(lines[0], "Background terminals cannot run: other users of this computer can open ~/run/simple-ide.");
+}
+
+// Breaks (bug): a folder that the host would refuse to listen in passes the launch, or is given another fault's words.
+#[test]
+fn a_folder_the_host_would_refuse_turns_it_off_with_its_reason() {
+    let check = |fault: FolderFault, facts: &dyn LaunchFacts| {
+        let fault = move |_: &Path| Some(fault.clone());
+        lines_of(terminal_host_component::check_on_a_host_system(WindowRights::Ordinary, fault, facts))
+    };
+    let delete = "The terminals work, but a restart or an update ends them. Delete or rename ~/run/simple-ide, then \
+                  restart simple-ide.";
+    let rows = [
+        (FolderFault::Link, "~/run/simple-ide is a link to another place"),
+        (FolderFault::OpenToOthers, "other users of this computer can open ~/run/simple-ide"),
+        (FolderFault::AnotherUsers, "~/run/simple-ide belongs to another user"),
+    ];
+    for (fault, reason) in rows {
+        // The maker's own answer for this folder gives way to the closer one.
+        let title = format!("Background terminals cannot run: {reason}.");
+        assert_eq!(check(fault.clone(), &OthersFolder), [title.as_str(), delete], "{fault:?}");
+    }
+
+    let user = User::new();
+    user.helper(0o755);
+    let [title, _] = check(FolderFault::OpenToOthers, &user.facts(&user.root));
+    assert_eq!(title, "Background terminals cannot run: other users of this computer can open ~/simple-ide.");
 }
 
 fn below(folder: &Path) -> Vec<PathBuf> {

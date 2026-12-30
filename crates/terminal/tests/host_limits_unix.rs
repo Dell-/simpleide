@@ -106,12 +106,19 @@ fn host_names(folder: &Path) -> Vec<PathBuf> {
     (0..NAMES).map(|n| folder.join(format!("terminal-host-{}-{n}", std::process::id()))).collect()
 }
 
+/// `bind` also listens: the socket appears under `name` only when nobody listens on it any more.
+fn leave_a_dead_socket(name: &Path) {
+    let before = name.with_file_name("bound");
+    drop(UnixListener::bind(&before).unwrap());
+    std::fs::rename(before, name).unwrap();
+}
+
 // Bug caught: a start that fails for ever after a killed host.
 #[test]
 fn a_dead_socket_under_the_hosts_name_is_removed_and_the_host_starts() {
     let folder = private_folder();
     for name in host_names(folder.path()) {
-        drop(UnixListener::bind(name).unwrap());
+        leave_a_dead_socket(&name);
     }
     let config = HostConfig::new(folder.path());
     let stop = config.stop.clone();
@@ -132,7 +139,7 @@ fn a_dead_socket_under_the_hosts_name_is_removed_and_the_host_starts() {
 fn a_file_a_link_or_a_live_socket_under_the_hosts_name_is_left_and_the_start_fails() {
     let elsewhere = private_folder();
     let dead = elsewhere.path().join("dead");
-    drop(UnixListener::bind(&dead).unwrap());
+    leave_a_dead_socket(&dead);
     type Plant<'a> = Box<dyn Fn(&Path) -> Option<UnixListener> + 'a>;
     let plants: [(&str, Plant); 3] = [
         (

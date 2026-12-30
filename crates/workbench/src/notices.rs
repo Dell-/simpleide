@@ -1,9 +1,11 @@
 //! User messages: one pattern, a stack of at most three, the same text once.
 
 mod not_here;
+mod question;
 mod terminal_host;
 
 pub use not_here::{NotBuilt, NotHere, REPORT, not_built_here, not_here};
+pub use question::{Answer, DrawnFolder, FolderRows, LeftRow, Question, Returns};
 pub use terminal_host::{HostFault, RuntimeFault, HostLaunchFault, TerminalStartFault, TERMINAL_CANNOT_RUN, TERMINAL_NOT_BUILT, host_cannot_run};
 
 use std::ffi::OsStr;
@@ -253,6 +255,8 @@ const MAX_SHOWN: usize = 3;
 pub struct Notices {
     shown: Vec<Notice>,
     next_id: u64,
+    /// Apart from `shown`: the cap on notices never drops a question.
+    questions: Vec<Question>,
 }
 
 impl Notices {

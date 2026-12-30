@@ -263,3 +263,26 @@ fn a_tabs_tooltip_names_its_state(cx: &mut TestAppContext) {
     app.wait_until("the deleted mark", cx, |app, cx| app.first_strip(cx).tabs[0].strike);
     assert_eq!(app.first_strip(cx).tabs[0].tooltip.1.as_deref(), Some("Deleted on disk"));
 }
+
+// Breaks (bug): a file's name with a line break or a sign that turns the direction breaks the row that asks about
+// losing it.
+#[gpui_kit::test]
+fn a_question_row_names_a_file_without_line_breaks_or_direction_signs(cx: &mut TestAppContext) {
+    let (_guard, folder) = dir();
+    let path = folder.join("a\n\u{202e}\u{2066}b.txt");
+    std::fs::write(&path, "hello\n").unwrap();
+    // Without the file tree, whose own row does not take such a name yet.
+    let app = open_list(cx, &[editor_component::COMPONENT], Some(&folder));
+    app.keep_open(&path, "hello\n", cx);
+    app.type_key("x", Some("x"), cx);
+
+    let restart = app.window_restart(cx);
+    let task = cx.update(|cx| restart.facts(&[], cx));
+    let got = Rc::new(Cell::new(None));
+    let seen = got.clone();
+    cx.update(|cx| cx.spawn(async move |_| seen.set(Some(task.await))).detach());
+    cx.run_until_parked();
+
+    let facts = got.take().expect("facts answers");
+    assert_eq!(facts.unsaved.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(), ["ab.txt"]);
+}

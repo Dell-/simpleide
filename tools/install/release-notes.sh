@@ -50,10 +50,14 @@ awk 'FNR == NR { taken[$1]; next } /^## / { inside = $2 in taken; next } inside 
   a browser run \`xattr -d com.apple.quarantine simple-ide simple-ide-terminal-host\` there. Started from Finder, that
   \`simple-ide\` opens Terminal too.
 - **Windows x86_64:** unpack with \`tar -xzf\` in PowerShell and start \`simple-ide.exe <folder>\`; at the warning choose
-  "More info", then "Run anyway". Terminals and deleting to the trash do not work there yet.
+  "More info", then "Run anyway". Terminals need Windows 10 1809 or later and end with the window, also at a restart or
+  an update. Deleting to the trash does not work there yet.
   It has no console: when it cannot start, and for \`--version\` typed in a console, it shows nothing.
+  Unpack into a folder of its own and keep \`simple-ide.exe\` and \`simple-ide-terminal-host.exe\` together in it.
 
-The builds for macOS and Windows are not signed, and nobody has used their window yet.
+The builds for macOS and Windows are not signed. Nobody has used the window of the macOS build yet. The window and the
+terminals on Windows were checked on one PC with an NVIDIA card; copying with the mouse, switching the keyboard language
+and network folders were not tried there.
 The program from an archive updates itself in its folder, so give it a folder of its own; for \`Simple IDE.app\` this is not
 tried yet.
 MD

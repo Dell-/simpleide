@@ -99,6 +99,8 @@ pub struct TerminalTab {
     beside: FocusHandle,
     /// While set, a tab whose shell was taken keeps its last frame.
     silent: Rc<Cell<bool>>,
+    /// The window's: the one that had the kept shells had ended.
+    writer_gone: Rc<Cell<bool>>,
 }
 
 enum State {
@@ -130,9 +132,15 @@ struct Starting {
 }
 
 impl TerminalTab {
-    pub(crate) fn new(label: Label, silent: Rc<Cell<bool>>, asked: Asked, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        label: Label,
+        silent: Rc<Cell<bool>>,
+        writer_gone: Rc<Cell<bool>>,
+        asked: Asked,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let state = Self::starting(asked, cx);
-        Self { label, focus: cx.focus_handle(), state, control: None, beside: cx.focus_handle(), silent }
+        Self { label, focus: cx.focus_handle(), state, control: None, beside: cx.focus_handle(), silent, writer_gone }
     }
 
     /// Ends what the tab has and waits for another shell, which is the user's; what was held is dropped.

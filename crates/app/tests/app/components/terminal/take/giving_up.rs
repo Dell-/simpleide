@@ -349,7 +349,7 @@ fn a_tab_whose_attach_panicked_still_leads_to_its_shell(cx: &mut TestAppContext)
     let last = line.sessions.iter().max_by_key(|session| session.id).unwrap().clone();
     crate::warnings::panic_at(format!("terminal host: terminal {} attached,", last.id));
 
-    let (new, take) = given(&old, &line, cx);
+    let (new, take) = super::tabs::given_before_the_answer(&old, &line, cx);
     finish(&new, take, cx);
     new.wait_until("the panic", cx, |_, cx| {
         advance(cx, 100);
@@ -361,6 +361,8 @@ fn a_tab_whose_attach_panicked_still_leads_to_its_shell(cx: &mut TestAppContext)
         starting(new, cx) == 0
     });
     assert_eq!(new.not_started(cx), Some(not_back(&last.label)));
-    new.close_tab(&last.label, cx);
+    // Fails for a shell that has ended.
+    signal("-0", last.shell_pid);
+    close_waiting(&new, &last.label, cx);
     wait_until_gone(last.shell_pid, Duration::from_secs(5));
 }

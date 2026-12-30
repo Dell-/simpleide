@@ -9,6 +9,7 @@
 //! `Folders`; a shell's end is pushed to the owner as `Exited`, unless the host itself is ending. Who may say what is
 //! `registry`'s.
 
+mod mark;
 mod registry;
 mod serve;
 mod shell;
@@ -17,10 +18,9 @@ use std::collections::HashMap;
 use std::io;
 use std::net::Shutdown;
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::os::{
     self, Listener, RuntimeFault, Stream, check_runtime, file_identity, is_own_socket, is_self_or_gone,
@@ -28,8 +28,12 @@ use crate::os::{
 };
 use registry::{Registry, Shared};
 
-pub use crate::os::{close_inherited_descriptors, on_this_system};
-pub use crate::values::HelperProblem;
+pub use crate::os::{HelperProcess, close_inherited_descriptors, folder_fault, on_this_system, window_rights};
+pub use crate::values::{FolderFault, HelperProblem, WindowRights};
+pub use mark::marked;
+/// For the tests of the system where no host runs yet.
+#[cfg(feature = "test-support")]
+pub use shell::Shell as TestShell;
 
 /// The file name of the host's helper.
 pub const HELPER_NAME: &str = "simple-ide-terminal-host";
@@ -93,9 +97,9 @@ impl StopHandle {
 pub struct HostConfig {
     /// `places.runtime`: an existing folder, 0700; the sockets are created in it.
     pub runtime: PathBuf,
-    /// The owner's control connection lost: `false` ends every shell of the window (the default), `true` keeps
-    /// them running (orphaned).
-    pub orphan: bool,
+    /// How long the shells run on after the loss of the owner's control connection, before the host ends them and
+    /// returns; only a `Take` stops that clock. None, the default, ends them at the loss.
+    pub orphan: Option<Duration>,
     /// The stop request; clone it before `run` to keep a copy.
     pub stop: StopHandle,
     /// The user id a peer must have; `None` = the host's own user.
@@ -106,6 +110,10 @@ pub struct HostConfig {
     /// end of `first_owner_wait`) and before it shuts a connection or removes its socket, holding no lock. A test
     /// holds the host there.
     pub on_ending: Option<EndingHook>,
+    /// What the host's shells are started with, after their own: a PowerShell of a test must be told to keep no
+    /// history, and the thread that starts it is the host's.
+    #[cfg(feature = "test-support")]
+    pub shell_arguments: Vec<String>,
 }
 
 /// See `HostConfig::on_ending`.
@@ -123,10 +131,10 @@ pub fn socket_fits(runtime: &Path) -> bool {
     os::socket_fits(runtime)
 }
 
-/// Starts `helper` detached (its own session, standard input, output and error to null) as
+/// Starts `helper` detached (no standard stream of the caller, a session or process group of its own) as
 /// `helper --runtime <runtime>`, which runs the host there, so its socket is `terminal-host-<helper pid>-<n>`.
 /// `env` is added to the helper's inherited environment; production passes none. `HostLink::start` waits for it.
-pub fn spawn(helper: &Path, runtime: &Path, env: &[(String, String)]) -> io::Result<Child> {
+pub fn spawn(helper: &Path, runtime: &Path, env: &[(String, String)]) -> io::Result<HelperProcess> {
     os::spawn_detached(helper, runtime, env)
 }
 
@@ -150,11 +158,13 @@ impl HostConfig {
     pub fn new(runtime: impl Into<PathBuf>) -> HostConfig {
         HostConfig {
             runtime: runtime.into(),
-            orphan: false,
+            orphan: None,
             stop: StopHandle::new(),
             peer_uid: None,
             first_owner_wait: Duration::from_secs(10),
             on_ending: None,
+            #[cfg(feature = "test-support")]
+            shell_arguments: Vec::new(),
         }
     }
 }
@@ -207,10 +217,12 @@ pub(crate) fn remove_dead_socket(path: &Path) {
     }
 }
 
-/// Makes SIGTERM and SIGHUP request `stop`; on a system without them it answers `Ok` and does nothing.
-pub fn stop_on_signals(stop: &StopHandle) -> io::Result<()> {
+/// Makes SIGTERM and SIGHUP request `stop`; on a system without them it answers `Ok` and does nothing. With
+/// `hard_end`, a process that is still there that long after the first of them ends at once, with no clean-up: for a
+/// program that is nothing but its host.
+pub fn stop_on_signals(stop: &StopHandle, hard_end: Option<Duration>) -> io::Result<()> {
     let stop = stop.clone();
-    on_stop_signals(move || stop.request())
+    on_stop_signals(move || stop.request(), hard_end)
 }
 
 /// Lets the process hold the open files of a full host; the helper's `main` asks for it before `run`.
@@ -219,13 +231,20 @@ pub fn raise_open_files() {
 }
 
 /// Serve until the last shell has ended with no window attached, until no window took ownership within
-/// `config.first_owner_wait`, or until `config.stop` is requested (then the shells end first). Blocks.
+/// `config.first_owner_wait`, until the shells were without an owner for `config.orphan`, or until `config.stop` is
+/// requested (then the shells end first). Blocks.
 pub fn run(config: HostConfig) -> Result<(), HostError> {
     check_runtime(&config.runtime)?;
     let io_error = |error: io::Error| HostError::Io(error.to_string());
-    let name = format!("{}{}", socket_prefix(std::process::id()), SOCKETS.fetch_add(1, Ordering::Relaxed));
-    let path = config.runtime.join(name);
+    let pid = std::process::id();
+    let number = SOCKETS.fetch_add(1, Ordering::Relaxed);
+    let path = config.runtime.join(format!("{}{number}", socket_prefix(pid)));
+    let mark = config.orphan.map(|_| mark::path(&config.runtime, pid, number));
+    // Before the bind, so that a pair that fails leaves no socket name, and before `inheritance_lock` is taken, which
+    // it takes itself on Windows.
+    let (stopped, stop) = os::pair_in(&config.runtime).map_err(io_error)?;
     remove_dead_socket(&path);
+    mark::remove_all_of(&config.runtime, pid).map_err(io_error)?;
     let listener = Listener::bind(&path).map_err(io_error)?;
     let bound = file_identity(&path);
     let shared = Arc::new(Shared {
@@ -234,23 +253,29 @@ pub fn run(config: HostConfig) -> Result<(), HostError> {
         stop: config.stop,
         uid: config.peer_uid.unwrap_or_else(own_uid),
         orphan: config.orphan,
+        mark,
         connections: Mutex::new(HashMap::new()),
         next_connection: AtomicU64::new(0),
+        #[cfg(feature = "test-support")]
+        shell_arguments: config.shell_arguments,
     });
     listener.set_nonblocking(true).map_err(io_error)?;
     // Keeps the socket's inode after the accepting thread has ended, until the file is removed.
     let _held = listener.try_clone().map_err(io_error)?;
-    let (stopped, stop) = Stream::pair().map_err(io_error)?;
     let accepting = shared.clone();
     let accept = std::thread::spawn(move || accepting.accept(&listener, &stopped));
-    let woken = shared.stop.wait(Some(config.first_owner_wait));
-    let mut registry = shared.registry();
-    // The look for an owner and the mark are one step: an `Open` comes before both or finds the host ending.
-    if !woken && registry.had_owner() {
-        drop(registry);
-        shared.stop.wait(None);
-        registry = shared.registry();
-    }
+    let first_owner = Instant::now() + config.first_owner_wait;
+    let mut wait = shared.registry().time_left(first_owner, config.orphan);
+    // The last look for an owner and the mark are one step: an `Open` or a `Take` comes before both or finds the host
+    // ending.
+    let mut registry = loop {
+        let woken = shared.stop.wait(wait);
+        let registry = shared.registry();
+        wait = registry.time_left(first_owner, config.orphan);
+        if woken || wait.is_some_and(|left| left.is_zero()) {
+            break registry;
+        }
+    };
     registry.mark_ending();
     shared.end_shells(registry, None);
     if let Some(EndingHook(hook)) = &config.on_ending {
@@ -265,6 +290,7 @@ pub fn run(config: HostConfig) -> Result<(), HostError> {
     // Before the connections go, so that no link finds a dead socket to remove first.
     // Only the file this host bound, whose inode `_held` still holds: the name may be another's by now.
     let removed = if file_identity(&path) == bound { std::fs::remove_file(&path) } else { Ok(()) };
+    shared.unmark();
     shared.close_connections();
     match removed {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(io_error(error)),

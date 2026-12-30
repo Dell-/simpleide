@@ -34,7 +34,7 @@ pub(super) const HOST: Component = Component {
 };
 pub(super) const TREE: Component = Component {
     can_run: Some(|_| {
-        Err(contract::CannotRun { reason: "no watcher".into(), fix: "Install one.".into(), not_on_this_system: false })
+        Err(contract::CannotRun { reason: "no watcher".into(), fix: "Install one.".into(), not_on_this_system: false, said_at_start: true })
     }),
     ..part("tree", "File tree")
 };

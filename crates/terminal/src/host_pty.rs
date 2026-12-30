@@ -2,23 +2,19 @@
 
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use alacritty_terminal::event::{OnResize, WindowSize};
 use alacritty_terminal::tty::{ChildEvent, EventedPty, EventedReadWrite};
 use polling::{Event, PollMode, Poller};
 
-use crate::os::{Stream, exit_status};
-
-/// alacritty's tokens (`tty/unix.rs`): the loop reads the terminal on 0 and the child's end on 1. A test pins them
-/// against a real `Pty`.
-const READ_WRITE_TOKEN: usize = 0;
-const CHILD_EVENT_TOKEN: usize = 1;
+use crate::os::{CHILD_EVENT_TOKEN, READ_WRITE_TOKEN, Stream, exit_status, pair_in};
 
 /// The pseudo terminal of a session whose shell runs in the host: reads and writes the data connection (registered
-/// on token 0 like alacritty's own `Pty`), and reports the shell's end (token 1) once `ExitSignal::exited` is called.
+/// as alacritty's own `Pty` is), and reports the shell's end once `ExitSignal::exited` is called.
 /// The event loop is built with `drain_on_exit`, so output written before the exit is read before it.
-pub(crate) struct HostPty {
+pub struct HostPty {
     /// The connection, after the bytes `read_first` gave.
     data: io::Chain<io::Cursor<Vec<u8>>, Data>,
     /// The read end of the exit pipe: it hangs up when the signal is given.
@@ -29,7 +25,7 @@ pub(crate) struct HostPty {
 
 /// The data connection as the event loop may see it. The loop ends on an error of either side and then never asks for
 /// the exit, so a broken connection reads as ended and takes what is written; the exit signal follows it.
-pub(crate) struct Data(Stream);
+pub struct Data(Stream);
 
 fn passes(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted)
@@ -52,16 +48,21 @@ impl Write for Data {
 }
 
 /// The sending end of a `HostPty`'s exit signal: the control reader calls it when `Exited` arrives.
-pub(crate) struct ExitSignal {
+pub struct ExitSignal {
     exit_pipe: Stream,
     status: Arc<Mutex<Option<i32>>>,
 }
 
 impl HostPty {
-    /// `data`: the data connection after its `Attached` frame. `resize`: how a size change reaches the host.
-    pub(crate) fn new(data: Stream, resize: Box<dyn Fn(WindowSize) + Send>) -> io::Result<(HostPty, ExitSignal)> {
+    /// `data`: the data connection after its `Attached` frame. `runtime`: the host's runtime folder. `resize`: how a
+    /// size change reaches the host.
+    pub fn new(
+        data: Stream,
+        runtime: &Path,
+        resize: Box<dyn Fn(WindowSize) + Send>,
+    ) -> io::Result<(HostPty, ExitSignal)> {
         data.set_nonblocking(true)?;
-        let (exit_pipe, signal_pipe) = Stream::pair()?;
+        let (exit_pipe, signal_pipe) = pair_in(runtime)?;
         exit_pipe.set_nonblocking(true)?;
         let status = Arc::new(Mutex::new(None));
         let signal = ExitSignal { exit_pipe: signal_pipe, status: status.clone() };
@@ -77,8 +78,8 @@ impl HostPty {
 }
 
 impl ExitSignal {
-    /// The shell ended with `status`; wakes the event loop on token 1.
-    pub(crate) fn exited(&self, status: i32) {
+    /// The shell ended with `status`; wakes the event loop on the child's token.
+    pub fn exited(&self, status: i32) {
         *self.status.lock().unwrap() = Some(status);
         // An error means the pty is gone already.
         let _ = self.exit_pipe.shutdown(Shutdown::Write);

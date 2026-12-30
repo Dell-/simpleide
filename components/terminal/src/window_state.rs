@@ -19,6 +19,7 @@ use terminal::{Gone, HostLink, Opener, StartError, TerminalNames, Ticket};
 use terminal_points::{HostProgram, ShellHost, ShellVariables, Variables};
 
 mod kept;
+pub(crate) use kept::KeptName;
 mod late;
 mod waiting;
 
@@ -28,7 +29,7 @@ use crate::restore::{GivingUp, Restore, Restored, Take, restorer, until_attached
 use crate::start_failed::{Failure, KeptNotice, StartFailed};
 use crate::tab::{Asked, EndKept, Kept, Restores, TerminalTab};
 use crate::view::{self, Files, Started, TerminalView};
-use crate::window_host::{StartHost, WindowHost};
+use crate::window_host::{CommandOfHost, WindowHost};
 
 /// The window close waits this long for the shells to go before it kills them.
 const CLOSE_WAIT: Duration = Duration::from_millis(1500);
@@ -86,6 +87,8 @@ pub(crate) struct TerminalWindow {
     variables: OnceCell<Vec<Variables>>,
     /// The window's shells are being handed to another program: a tab says nothing of the one that was taken.
     silent: Rc<Cell<bool>>,
+    /// The window that handed over had ended: no old window is named to the user.
+    writer_gone: Rc<Cell<bool>>,
     pub(crate) late: late::LateTake,
 }
 
@@ -117,14 +120,12 @@ impl TerminalWindow {
         self.names.borrow_mut().take_besides(&shell(cx), kept)
     }
 
-    /// `label` as the own name of a terminal that comes back; false when it is a name the user gave or an open terminal
-    /// has it.
-    pub(crate) fn claim_own_name(&self, label: &str, cx: &App) -> bool {
-        TerminalNames::is_own(label, &shell(cx)) && self.names.borrow_mut().claim(label)
-    }
-
     pub(crate) fn silent(&self) -> Rc<Cell<bool>> {
         self.silent.clone()
+    }
+
+    pub(crate) fn set_handing_over(&self, handing_over: bool) {
+        self.host.set_handing_over(handing_over);
     }
 
     pub(crate) fn fall_silent(&self) {
@@ -175,8 +176,8 @@ impl TerminalWindow {
         let opener = self.opener.get_or_init(|| {
             let launch = self.launch.get().expect("the window hears its ports before its first shell");
             let program = self.host_program.get().expect("heard with the launch");
-            let start_host = program.map(|program| program.start);
-            opener(launch.clone(), start_host, self.host.clone(), cx)
+            let host_command = program.map(|program| program.command);
+            opener(launch.clone(), host_command, self.host.clone(), cx)
         });
         let answer = opener.ask(request);
         let files = Files { open: open_file, folder: folder.into() };
@@ -224,6 +225,10 @@ impl TerminalWindow {
 
     pub(crate) fn listed(&self) -> Option<Vec<(u32, u32)>> {
         self.host.listed()
+    }
+
+    pub(crate) fn current_link(&self) -> Option<Arc<HostLink>> {
+        self.host.current()
     }
 
     /// The taken link, while a listed session has no `Session` on it.
@@ -482,6 +487,9 @@ impl TerminalWindow {
     /// than the frame's bound: what is left of the shells is killed at the 2 s of `Session::end`.
     pub(crate) fn end_all(&self, bound: Duration, cx: &App) {
         self.look.take();
+        self.host.close_began(self.rows.borrow().iter().any(|row| row.tab.read(cx).waits_for().is_some()));
+        // Else the last view's end drops a link before `EndAll` is on it.
+        let links = self.host.links();
         let views = self.running(cx);
         for view in &views {
             view.read(cx).end();
@@ -496,6 +504,9 @@ impl TerminalWindow {
         for view in &views {
             view.read(cx).end_blocking(deadline.saturating_duration_since(Instant::now()));
         }
+        let handing_over = self.silent.get();
+        self.host.end_hosts(deadline, |pid, cut| self.late.spares(pid, cut, handing_over));
+        drop(links);
     }
 }
 
@@ -504,12 +515,14 @@ impl TerminalWindow {
 #[cfg_attr(not(feature = "test-support"), allow(unused_variables))]
 fn opener(
     launch: Arc<dyn LaunchFacts>,
-    start_host: Option<StartHost>,
+    host_command: Option<CommandOfHost>,
     window_host: Arc<WindowHost>,
     cx: &App,
 ) -> Opener<Request, Result<Started, Failure>> {
     #[cfg(feature = "test-support")]
     let before = cx.try_global::<crate::test_support::BeforeStart>().map(|hook| hook.0.clone());
+    #[cfg(feature = "test-support")]
+    let after = cx.try_global::<crate::test_support::AfterStart>().map(|hook| hook.0.clone());
     let start = move |request: Request, open: &dyn Fn() -> bool| {
         let program = request.shell.clone();
         let started = panic::catch_unwind(panic::AssertUnwindSafe(|| {
@@ -525,10 +538,10 @@ fn opener(
                     kind => Failure::FolderClosed(request.folder, kind),
                 });
             }
-            let for_request = |start_host| {
-                window_host.for_request(&*launch, start_host, &request.host_env, request.pressed, open)
+            let for_request = |host_command| {
+                window_host.for_request(&*launch, host_command, &request.host_env, request.pressed, open)
             };
-            let host = start_host.map(for_request).transpose()?;
+            let host = host_command.map(for_request).transpose()?;
             let (link, deadline) = host.unzip();
             let started = view::start(request.shell, request.folder, request.env, link.clone(), deadline);
             if let (Err(error), Some((link, deadline))) = (&started, link.zip(deadline)) {
@@ -537,6 +550,10 @@ fn opener(
                 if lost && matches!(error, StartError::Host { .. }) {
                     return Err(Failure::NotStarted);
                 }
+            }
+            #[cfg(feature = "test-support")]
+            if let Some(after) = &after {
+                after();
             }
             started.map_err(Failure::Start)
         }));

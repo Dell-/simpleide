@@ -103,7 +103,8 @@ struct Read {
 }
 
 fn missing(folder: &Path, lists: &[Option<&Pairs>]) -> Vec<Rule> {
-    let lists = lists.iter().flatten().filter_map(|lines| list_of(lines).ok());
+    // The names that a release adds are no paths: the level makes no difference here.
+    let lists = lists.iter().flatten().filter_map(|lines| list_of(SettingsLevel::Project, lines).ok());
     let rules = lists.flat_map(|(list, _)| list.rows).map(|row| row.rule);
     let is_gone = |rule: &Rule| {
         let found = rule.path().map(|path| folder.join(path).symlink_metadata());
@@ -117,22 +118,27 @@ fn at(level: SettingsLevel) -> usize {
 }
 
 /// The list, and a word about a line that says nothing; an error for a file that is no list.
-fn list_of(lines: &Pairs) -> Result<(HideList, Option<SharedString>), String> {
+fn list_of(level: SettingsLevel, lines: &Pairs) -> Result<(HideList, Option<SharedString>), String> {
     if let Some(why) = HideList::too_much(lines) {
         return Err(why);
     }
-    let (list, refused) = HideList::from_lines(lines);
+    let (list, refused) = match level {
+        SettingsLevel::Global => HideList::from_global_lines(lines),
+        SettingsLevel::Project => HideList::from_lines(lines),
+    };
     let line = refused.first().map(|line| shown_name(line));
     Ok((list, line.map(|line| format!("“{line}” says nothing and is left out.").into())))
 }
 
 /// The lines with the change made, those of a newer version kept; an error leaves them as they are.
 fn edited(lines: &Pairs, change: &Change) -> Result<Pairs, String> {
-    let (list, _) = list_of(lines)?;
-    let mut edited = list.changed(&change.before, &change.after).lines();
-    HideList::too_much(&edited).map_or(Ok(()), Err)?;
-    edited.extend(lines.iter().filter(|(key, _)| !HideList::KEYS.contains(&key.as_str())).cloned());
-    Ok(edited)
+    let (list, _) = list_of(change.level, lines)?;
+    let list = list.changed(&change.before, &change.after);
+    HideList::too_much(&list.lines()).map_or(Ok(()), Err)?;
+    Ok(match change.level {
+        SettingsLevel::Global => list.global_lines(lines),
+        SettingsLevel::Project => list.lines_over(lines),
+    })
 }
 
 impl HiddenFiles {
@@ -311,7 +317,7 @@ impl HiddenFiles {
         };
         let (global, global_fault) = match read.global {
             Ok(None) => (HideList::initial(), None),
-            Ok(Some(lines)) => list_of(&lines).unwrap_or_else(initial),
+            Ok(Some(lines)) => list_of(SettingsLevel::Global, &lines).unwrap_or_else(initial),
             Err(error) => initial(error.reason()),
         };
         let none = |why: String| {
@@ -335,7 +341,7 @@ impl HiddenFiles {
             }
             Some(Ok(ProjectLines::Lines(lines))) => {
                 linked = Some(read.linked);
-                list_of(&lines).unwrap_or_else(none)
+                list_of(SettingsLevel::Project, &lines).unwrap_or_else(none)
             }
             // The next change makes the file again, whole.
             Some(Ok(ProjectLines::Deleted)) => in_hand(),

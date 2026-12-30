@@ -14,12 +14,13 @@ use contract::{
     TerminalOpening, TerminalReader, TerminalRoutes, TerminalTarget, TerminalsHost, Tone, WindowParts,
 };
 use gpui_kit::*;
-use workbench::path_in;
+use workbench::{Answer, Question, path_in};
 
 use super::placement::KindPlacement;
 use super::{AppWindow, SideSettled, frame_notice};
 use crate::choices;
 use crate::notices_view::{NoticeMarks, toasts};
+use crate::question_view::{Answerer, question_toast};
 use crate::recent::{ProjectsSetup, contract_civil};
 use crate::registry::{Launch, Registry};
 use crate::route::route;
@@ -179,15 +180,39 @@ impl AppWindow {
         )
     }
 
+    /// Shows the part's question; `answer` hears its buttons and takes it down with `left_answered`.
+    #[cfg_attr(not(feature = "test-support"), expect(dead_code, reason = "the question after a crash is being built"))]
+    pub fn ask_about_left(&mut self, question: Question, answer: Answerer, cx: &mut Context<Self>) {
+        self.answerers.insert(question.part.clone(), answer);
+        self.notices.ask(question);
+        cx.notify();
+    }
+
+    #[cfg_attr(not(feature = "test-support"), expect(dead_code, reason = "the question after a crash is being built"))]
+    pub fn left_failed(&mut self, part: &str, answer: Answer, reason: &str, cx: &mut Context<Self>) {
+        self.notices.fail(part, answer, reason);
+        cx.notify();
+    }
+
+    #[cfg_attr(not(feature = "test-support"), expect(dead_code, reason = "the question after a crash is being built"))]
+    pub fn left_answered(&mut self, part: &str, cx: &mut Context<Self>) {
+        self.answerers.remove(part);
+        self.notices.answered(part);
+        cx.notify();
+    }
+
     pub(super) fn toast_stack(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.notices.shown().is_empty() {
+        if self.notices.shown().is_empty() && self.notices.questions().is_empty() {
             return None;
         }
         let this = cx.weak_entity();
         let dismiss = Rc::new(move |id, cx: &mut App| {
             let _ = this.update(cx, |this, cx| this.dismiss_notice(id, cx));
         });
-        let stack = toasts(self.notices.shown(), &self.marks, dismiss, self.folder.path().is_some(), window);
+        let questions = self.notices.questions().iter();
+        let questions = questions.filter_map(|q| Some(question_toast(q, self.answerers.get(&q.part)?, window)));
+        let has_strip = self.folder.path().is_some();
+        let stack = toasts(self.notices.shown(), &self.marks, dismiss, has_strip, questions.collect(), window);
         // A carried tab is a deferred draw: only another one, made later, lies over it.
         if self.work.read(cx).carries_tab(cx.background_executor().now()) {
             return Some(deferred(stack).into_any_element());

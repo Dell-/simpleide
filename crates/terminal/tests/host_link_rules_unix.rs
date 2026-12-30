@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use host_common::owner::{Folder, socket_name, wait_until};
 use host_common::{Control, Host, LIMIT, pid_after, read_limit, wait_dead};
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketType};
 use temp_home::temp_home_env;
 use terminal::host::{self, HostConfig};
 use terminal::protocol::{
@@ -159,7 +160,7 @@ fn adopting_refuses_another_process_and_every_name_that_is_not_the_hosts_socket(
     let deadline = || Instant::now() + LIMIT;
     let name = format!("terminal-host-{pid}-0");
     let listener = UnixListener::bind(runtime.path().join(&name)).unwrap();
-    let refused = HostLink::adopt(runtime.path(), &name, pid, deadline()).map(|_| ());
+    let refused = HostLink::adopt(runtime.path(), &name, pid, deadline(), &|| true).map(|_| ());
     assert_eq!(refused, Err(LinkError::Peer));
     assert_eq!(received(&listener), Some(vec![]), "bytes were sent to another process");
 
@@ -187,7 +188,7 @@ fn adopting_refuses_another_process_and_every_name_that_is_not_the_hosts_socket(
         regular,
     ];
     for name in names {
-        assert!(HostLink::adopt(runtime.path(), &name, own, deadline()).is_err(), "{name} is taken");
+        assert!(HostLink::adopt(runtime.path(), &name, own, deadline(), &|| true).is_err(), "{name} is taken");
     }
     for (what, listener) in
         [("a sub-folder's", inner), ("a suffixed", suffix), ("another pid's", wrong_pid), ("a linked", target)]
@@ -232,9 +233,11 @@ fn a_start_ends_within_its_deadline_and_leaves_no_process_and_no_socket() {
     let written = pid_file.clone();
     let bound = std::thread::spawn(move || {
         let socket = folder.join(format!("terminal-host-{}-0", recorded_pid(&written)));
-        // `bind` also listens: under its real name the socket appears only when nobody listens any more.
+        // Not `UnixListener::bind`, which listens too: a start that connected before the close found this process. And
+        // under its real name the socket appears only when it is bound.
         let before = folder.join("bound");
-        drop(UnixListener::bind(&before).unwrap());
+        let unheard = rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None).unwrap();
+        rustix::net::bind(&unheard, &SocketAddrUnix::new(&before).unwrap()).unwrap();
         std::fs::rename(&before, &socket).unwrap();
         socket
     });
@@ -245,7 +248,10 @@ fn a_start_ends_within_its_deadline_and_leaves_no_process_and_no_socket() {
         Err(LinkError::Start(StartFault::Silent { connect: Some(error) })) => {
             assert!(error.contains("Connection refused"), "{error}");
         }
-        other => panic!("{other:?}"),
+        other => {
+            let pid = std::fs::read_to_string(&pid_file);
+            panic!("{other:?}; helper {pid:?}, test process {}", std::process::id())
+        }
     }
     assert!(!bound.join().unwrap().exists(), "the socket is left");
     assert!(wait_dead(recorded_pid(&pid_file), Duration::from_secs(5)), "the helper is left");
@@ -570,10 +576,16 @@ fn a_relative_name_counts_from_the_folder_the_hosted_shell_works_in() {
     let folder = Folder::new();
     let top = folder.path().canonicalize().unwrap();
     let shell = sh(&top, &host.link());
-    run(&shell, "mkdir sub && cd sub && touch note.txt && echo note.txt");
-    wait_until("the name on a row of its own", || row_of(&shell, "note.txt").is_some());
+    // The line is typed before the shell's prompt may be there: the name starts its own row.
+    run(&shell, "mkdir sub && cd sub && touch note.txt && printf '\\nnote.txt\\n'");
+    let started = Instant::now();
+    while row_of(&shell, "note.txt").is_none() {
+        assert!(started.elapsed() < LIMIT, "no row is the name alone:\n{}", screen(&shell));
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let name = shell.file_name_at(row_of(&shell, "note.txt").unwrap(), 0).expect("a file name");
-    assert_eq!(shell.foreground_probe().file(&name, top.clone()), Some(top.join("sub/note.txt")));
+    let found = shell.foreground_probe().file(&name, top.clone());
+    assert_eq!(found, Some(top.join("sub/note.txt")), "screen:\n{}", screen(&shell));
 }
 
 fn wait_pixels(shell: &Session, expected: &str) {
@@ -605,7 +617,7 @@ fn a_hosted_shell_has_its_pid_its_cell_size_and_its_own_variables() {
     wait_pixels(&first, "px=[800x510]");
 
     let (_adopted, list) =
-        HostLink::adopt(host.runtime.path(), &socket_name(&host), std::process::id(), Instant::now() + LIMIT)
+        HostLink::adopt(host.runtime.path(), &socket_name(&host), std::process::id(), Instant::now() + LIMIT, &|| true)
             .expect("the host is adopted");
     assert_eq!(list.iter().find(|info| info.shell_pid == pid).map(|info| info.shell_pid), Some(pid));
 }

@@ -10,5 +10,5 @@ pub(crate) fn check(starts_shells: bool) -> Result<(), CannotRun> {
         return Ok(());
     }
     let (reason, fix) = TERMINAL_CANNOT_RUN;
-    Err(CannotRun { reason: reason.into(), fix: fix.into(), not_on_this_system: true })
+    Err(CannotRun { reason: reason.into(), fix: fix.into(), not_on_this_system: true, said_at_start: true })
 }

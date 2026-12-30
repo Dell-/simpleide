@@ -18,8 +18,34 @@ fn folder() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
+/// The lines that are a number alone. macOS's terminal driver writes "\r\r\n" for a newline that finds its output queue
+/// full after the "\r" (`ttyoutput` in XNU's `bsd/kern/tty.c`), so a line may end in more than one "\r".
 fn digit_lines(text: &str) -> Vec<u64> {
-    text.split("\r\n").filter(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_digit())).map(|l| l.parse().unwrap()).collect()
+    let lines = text.split('\n').filter_map(|line| line.strip_suffix('\r')).map(|line| line.trim_end_matches('\r'));
+    lines.filter(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_digit())).map(|l| l.parse().unwrap()).collect()
+}
+
+/// Fails with the output's bytes around the first number that is not the next one.
+fn assert_counts_up(text: &str, first: u64, last: u64) {
+    let numbers = digit_lines(text);
+    let Some(at) = (0..numbers.len().max((last + 1 - first) as usize))
+        .find(|&i| numbers.get(i) != Some(&(first + i as u64)) || first + i as u64 > last)
+    else {
+        return;
+    };
+    let before = if at == 0 { String::new() } else { format!("\n{}\r", numbers[at - 1]) };
+    let from = text.find(&before).unwrap_or(0);
+    let near: String = text[from..].chars().take(80).collect();
+    let (expected, came, count) = (first + at as u64, numbers.get(at), numbers.len());
+    panic!("{expected} is expected, {came:?} came, {count} numbers in all; the output there: {near:?}");
+}
+
+#[test]
+fn a_doubled_carriage_return_is_no_lost_line_and_a_lost_doubled_or_moved_number_is_seen() {
+    assert_counts_up("x\r\n1\r\n2\r\r\n3\r\n", 1, 3);
+    for wrong in ["1\r\n3\r\n", "1\r\n2\r\n2\r\n3\r\n", "1\r\n3\r\n2\r\n", "1\r\n2\r\n", "1\r\n23\r\n", "1\r\n2\r\n3\r\n4\r\n"] {
+        assert!(std::panic::catch_unwind(|| assert_counts_up(wrong, 1, 3)).is_err(), "{wrong:?} passed");
+    }
 }
 
 // Break: a relay that drops or reorders output under a flood (a non-blocking write that gives up on a full socket) is
@@ -36,8 +62,7 @@ fn bytes_typed_through_a_data_connection_reach_the_shell_and_a_flood_returns_who
     assert!(out.contains("typed-42"));
     // The empty line first: the prompt after `typed-42` may come after this command's echo and would share a line with 1.
     let out = data.run("echo; seq 1 30000; echo done-$((1+1))", "done-2");
-    let expected: Vec<u64> = (1..=30000).collect();
-    assert_eq!(digit_lines(&out), expected);
+    assert_counts_up(&out, 1, 30000);
 }
 
 // Break: a seam at the join of the kept log and live output (a chunk in both, or one in neither) is a bug; so is a
@@ -55,15 +80,15 @@ fn an_attach_after_more_output_than_the_log_keeps_gets_prefix_then_log_then_live
     let mut second = Data::attach(&host, 1);
     assert!(second.log_cut(), "6.8 MB went through a 4 MB log: {:?}", second.attached);
     second.send("echo live-$((3+4))\n");
-    second.read_until("live-7\r\n", LIMIT);
+    second.read_until("live-7\r", LIMIT);
     let text = String::from_utf8_lossy(&second.seen).into_owned();
     assert!(text.starts_with('\x1b'), "the mode prefix comes first: {:?}", &text[..text.len().min(40)]);
     assert!(text.as_bytes()[..128].windows(4).any(|w| w == b"1004"), "the prefix restores focus events (1004)");
-    let end_at = text.find("end-2\r\n").expect("the kept log reaches the last line");
-    let live_at = text.find("live-7\r\n").expect("live output follows");
+    let end_at = text.find("end-2\r").expect("the kept log reaches the last line");
+    let live_at = text.find("live-7\r").expect("live output follows");
     assert!(end_at < live_at);
-    assert_eq!(text.matches("end-2\r\n").count(), 1, "no duplicate at the join");
-    assert_eq!(text.matches("live-7\r\n").count(), 1);
+    assert_eq!(text.matches("end-2\r").count(), 1, "no duplicate at the join");
+    assert_eq!(text.matches("live-7\r").count(), 1);
     let numbers = digit_lines(&text[..end_at]);
     let kept = &numbers[1..]; // the first kept line may be cut in two
     assert!(kept.len() > 100_000, "a 4 MB log keeps far more than this");
@@ -86,8 +111,8 @@ fn an_attach_to_a_short_session_replays_everything_and_reports_no_cut() {
     drop(first);
     let mut second = Data::attach(&host, 1);
     assert!(!second.log_cut());
-    second.read_until("small-5\r\n", LIMIT);
-    assert_eq!(String::from_utf8_lossy(&second.seen).matches("small-5\r\n").count(), 1);
+    second.read_until("small-5\r", LIMIT);
+    assert_eq!(String::from_utf8_lossy(&second.seen).matches("small-5\r").count(), 1);
 }
 
 // Break: a `Take` that starts a new shell (new pid, empty history) instead of moving the old one is a bug, and so
@@ -135,7 +160,7 @@ fn a_lost_control_connection_ends_every_shell_by_default_and_the_host_exits() {
 // Break: orphan mode that ends the shells anyway, or a kept shell nobody can attach to again.
 #[test]
 fn with_orphan_config_a_lost_control_connection_keeps_the_shells_running_for_a_new_window() {
-    let host = Host::start_with(|c: &mut HostConfig| c.orphan = true);
+    let host = Host::start_with(|c: &mut HostConfig| c.orphan = Some(Duration::from_secs(600)));
     let dir = folder();
     let mut control = Control::open(&host, Role::Open);
     control.spawn(1, dir.path(), temp_home_env(dir.path()));
@@ -255,7 +280,7 @@ fn a_resize_reaches_the_shell() {
     loop {
         // `stty size` prints "<rows> <cols>"; the control message has no acknowledgement, so ask again until it shows.
         let out = data.run("stty size; echo sz-$((1+1))", "sz-2");
-        if out.contains("30 100\r\n") {
+        if out.contains("30 100\r") {
             break;
         }
         assert!(started.elapsed() < LIMIT, "the shell still reports {out:?}");

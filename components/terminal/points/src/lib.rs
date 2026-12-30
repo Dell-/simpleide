@@ -1,8 +1,7 @@
 //! The points the Terminal hosts: variables another part gives the shells, and the program that runs them.
 
 use std::io;
-use std::path::Path;
-use std::process::Child;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use contract::{LaunchFacts, Point, PointId, WindowParts};
@@ -35,13 +34,20 @@ impl Point for ShellHost {
 pub struct HostProgram {
     /// Whose `keeps` row says which hosts a build can take over.
     pub component: &'static str,
-    /// Starts it, listening in `runtime`; off the UI thread.
-    pub start: fn(HostStart<'_>) -> io::Result<Child>,
+    /// What the Terminal starts as the program; off the UI thread.
+    pub command: fn(HostStart<'_>) -> io::Result<HostCommand>,
+}
+
+/// The Terminal starts `program --runtime <runtime>`, detached from the window, and the program listens there.
+pub struct HostCommand {
+    pub program: PathBuf,
+    /// Added to the program's inherited environment.
+    pub env: Vec<(String, String)>,
 }
 
 pub struct HostStart<'a> {
     pub launch: &'a dyn LaunchFacts,
     pub runtime: &'a Path,
-    /// Added to the program's inherited environment.
+    /// The variables the window wants its program to get.
     pub env: &'a [(String, String)],
 }

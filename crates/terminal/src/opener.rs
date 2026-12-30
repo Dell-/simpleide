@@ -48,6 +48,8 @@ struct State<A> {
     threaded: bool,
     starting: bool,
     closed: bool,
+    /// Shut by a panic: a crash ends no product.
+    abandoned: bool,
 }
 
 struct Waiting<A> {
@@ -70,6 +72,7 @@ impl<R: Send + 'static, A: Send + 'static> Opener<R, A> {
             threaded: false,
             starting: false,
             closed: false,
+            abandoned: false,
         };
         let shared = Shared { state: Mutex::new(state), changed: Condvar::new(), end: Box::new(end) };
         Opener { start: Arc::new(start), shared: Arc::new(shared) }
@@ -169,6 +172,11 @@ impl<A> Shared<A> {
     }
 
     fn end(&self, state: &mut State<A>, product: A) {
+        // Forgotten and not dropped: a product's drop may end it.
+        if state.abandoned || std::thread::panicking() {
+            std::mem::forget(product);
+            return;
+        }
         state.ending.retain(|gone| !gone());
         state.ending.push((self.end)(product));
         self.changed.notify_all();
@@ -176,6 +184,7 @@ impl<A> Shared<A> {
 
     fn shut(&self, state: &mut State<A>) {
         state.closed = true;
+        state.abandoned |= std::thread::panicking();
         state.queue.clear();
         let untaken: Vec<A> = state.waiting.drain().filter_map(|(_, waiting)| waiting.answer).collect();
         for product in untaken {

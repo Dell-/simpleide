@@ -40,6 +40,8 @@ mod panels;
 mod part_close;
 pub(crate) mod placement;
 #[cfg(unix)]
+mod record_follows;
+#[cfg(unix)]
 mod process_look;
 mod project_keys;
 mod projects_checks;
@@ -73,6 +75,7 @@ mod tabs;
 mod terminal_places;
 pub(crate) mod test_kind;
 mod ports;
+mod question;
 mod replaced_tree;
 #[cfg(unix)]
 mod own_restart;

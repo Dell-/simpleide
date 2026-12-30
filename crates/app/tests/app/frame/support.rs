@@ -713,5 +713,6 @@ pub(crate) fn need_helper(facts: &dyn contract::LaunchFacts, name: &str) -> Resu
         reason: "its helper is missing".into(),
         fix: "Install the helper, then restart.".into(),
         not_on_this_system: false,
+        said_at_start: true,
     })
 }

@@ -34,7 +34,7 @@ fn full_screen(folder: &Folder, first: &str, inside: &str) -> String {
 
 /// Session 1 runs it in a terminal of 80 x `lines`, and the host has kept all it printed.
 fn running(lines: u16, first: &str, inside: &str) -> (Host, Folder, Control) {
-    let host = Host::start_with(|config| config.orphan = true);
+    let host = Host::start_with(|config| config.orphan = Some(Duration::from_secs(600)));
     let folder = Folder::new();
     let mut former = Control::open(&host, Role::Open);
     let waits = format!("until [ -e sized ]; do sleep 0.02; done\n{first}");

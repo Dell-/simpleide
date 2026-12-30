@@ -5,11 +5,13 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::net::Shutdown;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use super::StopHandle;
+use super::mark;
 use super::shell::Shell;
 use crate::os::{Stream, inheritance_lock, path_from_bytes, peer_closed};
 use crate::protocol::{Message, NotStartedReason, Role, SessionInfo, write_message};
@@ -66,6 +68,8 @@ pub(super) struct Registry {
     owner: Option<Owner>,
     /// Some connection has owned the shells: `Open` makes no other one the owner.
     had_owner: bool,
+    /// When the owner was lost, while nobody has taken the shells since.
+    lost: Option<Instant>,
     /// The connections that lost the shells to a `Take`.
     former: HashSet<u64>,
     /// The host is going: it takes no owner and starts no shell.
@@ -73,8 +77,12 @@ pub(super) struct Registry {
 }
 
 impl Registry {
-    pub fn had_owner(&self) -> bool {
-        self.had_owner
+    /// How long until the host is to be looked at again: zero ends it, none waits for a stop or the host's end.
+    /// `orphan` is also the longest sleep under an owner: a loss during it falls due no sooner, so `lose` wakes nobody.
+    pub fn time_left(&self, first_owner: Instant, orphan: Option<Duration>) -> Option<Duration> {
+        let for_first_owner = (!self.had_owner).then(|| first_owner.saturating_duration_since(Instant::now()));
+        let for_next_owner = orphan.map(|limit| self.lost.map_or(limit, |lost| limit.saturating_sub(lost.elapsed())));
+        for_first_owner.into_iter().chain(for_next_owner).min()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -108,10 +116,15 @@ pub(super) struct Shared {
     pub emptied: Condvar,
     pub stop: StopHandle,
     pub uid: u32,
-    pub orphan: bool,
+    pub orphan: Option<Duration>,
+    /// The file that says, while it is there, that this host has no owner; none without `orphan`. Made and removed
+    /// under the lock of `registry`, so that a loss and a take at once cannot leave it on an owned host.
+    pub mark: Option<PathBuf>,
     /// Every open connection that counts. Locked after `registry`, never before it.
     pub connections: Mutex<HashMap<u64, Connection>>,
     pub next_connection: AtomicU64,
+    #[cfg(feature = "test-support")]
+    pub shell_arguments: Vec<String>,
 }
 
 fn write_to(mut stream: &Stream, message: &Message) -> io::Result<()> {
@@ -125,6 +138,12 @@ pub(super) fn send(writer: &Writer, message: &Message) -> io::Result<()> {
 impl Shared {
     pub fn registry(&self) -> MutexGuard<'_, Registry> {
         self.registry.lock().unwrap()
+    }
+
+    pub fn unmark(&self) {
+        if let Some(mark) = &self.mark {
+            mark::remove(mark);
+        }
     }
 
     /// `Open`: the first owner of a host that is not ending; `false` for any other.
@@ -292,7 +311,12 @@ impl Shared {
         registry.shells.retain(|_, entry| entry.ended.is_none());
         if registry.shells.is_empty() {
             self.emptied.notify_all();
-        } else if self.orphan {
+        } else if self.orphan.is_some() {
+            registry.lost = Some(Instant::now());
+            // A host that is ending has removed its mark, or is about to.
+            if let Some(mark) = self.mark.as_ref().filter(|_| !registry.ending) {
+                mark::make(mark);
+            }
             return;
         }
         registry.mark_ending();
@@ -326,6 +350,8 @@ impl Shared {
             registry.former.insert(former.connection);
         }
         registry.had_owner = true;
+        registry.lost = None;
+        self.unmark();
         // Held for the former owner, which will not show them now.
         registry.shells.retain(|_, entry| entry.ended.is_none());
         for entry in registry.shells.values_mut() {

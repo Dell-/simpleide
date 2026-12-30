@@ -147,7 +147,11 @@ jobs:
             tools/install/release-manifest.sh target/release/simple-ide "$VERSION" texts/notes "${helpers[@]}" \
               >"dist/simple-ide-$PLATFORM.2.manifest"
           else
-            tools/install/release-manifest.sh "target/release/${files[0]}" "$VERSION" texts/notes >"dist/simple-ide-$PLATFORM.2.manifest"
+            source tools/install/read-helpers.sh
+            read_helpers
+            files+=("${helpers[@]/%/.exe}")
+            tools/install/release-manifest.sh "target/release/${files[0]}" "$VERSION" texts/notes "${helpers[@]}" \
+              >"dist/simple-ide-$PLATFORM.2.manifest"
           fi
           if [[ "$RUNNER_OS" == macOS ]]; then
             tools/install/macos-app.sh target/release "dist/${ARCHIVE%.tar.gz}.app.zip" "${files[@]}"
@@ -161,7 +165,7 @@ jobs:
             [[ ! -f "$file" ]] || "${sum[@]}" "$file" >"$file.sha256"
           done
       - name: Check that the packed archive holds what its manifest names
-        if: runner.os == 'macOS'
+        if: runner.os != 'Linux'
         run: tools/install/check-archive.sh "dist/$ARCHIVE" "dist/simple-ide-$PLATFORM.2.manifest"
       - name: Open the packed app as Finder does
         if: runner.os == 'macOS'

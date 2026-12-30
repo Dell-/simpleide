@@ -4,97 +4,17 @@
 use std::env::consts::{ARCH, EXE_SUFFIX, OS};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
-use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::process::Command;
 
+mod fake;
+
+use fake::{HELPER, Running, compile, file, soon, v, version_of};
 use update::{
     Install, Manifest, PutBack, RestartRequest, Version, fetch_release, install_build, restart, scan, start_detached,
 };
 
-const HELPER: &str = "simple-ide-terminal-host";
-
-/// Does not answer while the file `<its own name>.refused` is there.
-const HELPER_SOURCE: &str = r#"
-fn main() {
-    if std::env::current_exe().unwrap().with_extension("refused").exists() {
-        std::process::exit(1);
-    }
-    println!("NAME VERSION");
-}
-"#;
-
-/// Answers rightly, and leaves the file `<its own name>.ran` behind.
-const MARKING_SOURCE: &str = r#"
-fn main() {
-    std::fs::write(std::env::current_exe().unwrap().with_extension("ran"), "").unwrap();
-    println!("NAME VERSION");
-}
-"#;
-
-/// Answers `--version`; `hold <file>` makes the file and runs on; with a restart file it does as a new window does, or
-/// ends at once when it is a broken build.
-const SOURCE: &str = r#"
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args[0].as_str() {
-        "--version" => println!("simple-ide VERSION"),
-        "hold" => {
-            std::fs::write(&args[1], "").unwrap();
-            std::thread::sleep(std::time::Duration::from_secs(120));
-        }
-        _ if BROKEN => std::process::exit(3),
-        _ => std::fs::remove_file(&args[1]).unwrap(),
-    }
-}
-"#;
-
-fn v(text: &str) -> Version {
-    Version::parse(text).unwrap()
-}
-
-fn soon() -> Instant {
-    Instant::now() + Duration::from_secs(60)
-}
-
-fn file(dir: &Path, name: &str) -> PathBuf {
-    dir.join(format!("{name}{EXE_SUFFIX}"))
-}
-
 fn build(into: &Path, version: &str, broken: bool) -> PathBuf {
-    let code = SOURCE.replace("VERSION", version).replace("BROKEN", &broken.to_string());
-    compile(into, "simple-ide", &code)
-}
-
-fn build_named(into: &Path, name: &str, version: &str, code: &str) -> PathBuf {
-    compile(into, name, &code.replace("NAME", name).replace("VERSION", version))
-}
-
-fn compile(into: &Path, name: &str, code: &str) -> PathBuf {
-    let source = into.join("fake.rs");
-    fs::write(&source, code).unwrap();
-    let program = file(into, name);
-    let built = Command::new("rustc").arg(&source).arg("-o").arg(&program).current_dir(into).status().unwrap();
-    assert!(built.success());
-    fs::remove_file(source).unwrap();
-    // On Windows the linker leaves the debug information beside the program.
-    let _ = fs::remove_file(program.with_extension("pdb"));
-    program
-}
-
-fn version_of(program: &Path) -> String {
-    let answer = Command::new(program).arg("--version").output().unwrap();
-    String::from_utf8(answer.stdout).unwrap().trim_end().into()
-}
-
-/// Ends the process when a test fails too: Windows cannot remove the folder of a running program.
-struct Running(Child);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
+    compile(into, if broken { "broken" } else { "app" }, "simple-ide", version)
 }
 
 struct Unpacked {
@@ -125,14 +45,8 @@ fn running_with(broken: bool, old: Old, new_helper: bool) -> Unpacked {
     fs::create_dir_all(&home).unwrap();
     fs::create_dir_all(&release).unwrap();
     let program = build(&home, "0.8.0", false);
-    let helper = (old != Old::Alone).then(|| build_named(&home, HELPER, "0.8.0", HELPER_SOURCE));
-    let ready = dir.path().join("ready");
-    let window = Running(Command::new(&program).arg("hold").arg(&ready).spawn().unwrap());
-    let deadline = soon();
-    while !ready.exists() {
-        assert!(Instant::now() < deadline, "the old program did not start");
-        sleep(Duration::from_millis(20));
-    }
+    let helper = (old != Old::Alone).then(|| compile(&home, "helper", HELPER, "0.8.0"));
+    let window = Running::hold(&program, &dir.path().join("ready"));
     let install = Install::beside(&program).expect("a folder of our own");
     assert!(install.is_running_copy(&program));
     if old == Old::RefusingAtFirst {
@@ -151,7 +65,7 @@ fn running_with(broken: bool, old: Old, new_helper: bool) -> Unpacked {
     let mut packed = vec![format!("simple-ide{EXE_SUFFIX}")];
     let mut helper_line = String::new();
     if new_helper {
-        let helper = build_named(&release, HELPER, "0.9.0", HELPER_SOURCE);
+        let helper = compile(&release, "helper", HELPER, "0.9.0");
         helper_line = format!("helper = {HELPER} {}\n", fs::metadata(helper).unwrap().len());
         packed.push(format!("{HELPER}{EXE_SUFFIX}"));
     }
@@ -264,8 +178,8 @@ fn a_copy_without_a_helper_takes_a_release_with_one() {
 fn no_file_is_started_but_the_program_and_the_listed_helpers() {
     let dir = tempfile::tempdir().unwrap();
     let install = Install::beside(&build(dir.path(), "0.8.0", false)).unwrap();
-    let stranger = build_named(dir.path(), "simple-ide-x", "0.8.0", MARKING_SOURCE);
-    let unlisted = build_named(dir.path(), HELPER, "0.8.0", MARKING_SOURCE);
+    let stranger = compile(dir.path(), "marking", "simple-ide-x", "0.8.0");
+    let unlisted = compile(dir.path(), "marking", HELPER, "0.8.0");
 
     install.adopt(v("0.8.0"), &[], soon());
     assert!(!unlisted.with_extension("ran").exists() && !stranger.with_extension("ran").exists());
@@ -279,8 +193,7 @@ fn no_file_is_started_but_the_program_and_the_listed_helpers() {
 /// Bug: the running copy is described by a list other than the one its build was made with.
 #[test]
 fn the_build_knows_its_helpers() {
-    let expected: &[&str] = if cfg!(windows) { &[] } else { &[HELPER] };
-    assert_eq!(update::build_helpers(), expected);
+    assert_eq!(update::build_helpers(), [HELPER]);
 }
 
 /// Bug: the manifest describes the build from before a program that the user replaced by hand, so that a failed update

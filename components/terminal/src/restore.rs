@@ -28,8 +28,8 @@ const TRIES_APART: Duration = Duration::from_millis(500);
 pub(crate) struct Take {
     pub(crate) socket: String,
     pub(crate) host_pid: u32,
-    /// The host's start time, set for a take made long after the restart: the pid may be another process's by then.
-    pub(crate) recorded_start: Option<u64>,
+    /// The host's start time: the pid may be another process's by the time of the take.
+    pub(crate) recorded_start: u64,
     pub(crate) until: Instant,
 }
 
@@ -200,9 +200,9 @@ pub(crate) async fn until_attached(
 /// The thread that takes another window's host and attaches to its shells. A panic is a failure of that request, else
 /// the starts and the tabs would wait for it.
 pub(crate) fn restorer(launch: Arc<dyn LaunchFacts>, window_host: Arc<WindowHost>) -> Opener<Restore, Restored> {
-    let restore = move |request: Restore, _: &dyn Fn() -> bool| match request {
+    let restore = move |request: Restore, open: &dyn Fn() -> bool| match request {
         Restore::Take(take) => {
-            let taken = panic::catch_unwind(panic::AssertUnwindSafe(|| take_over(&*launch, &window_host, take)));
+            let taken = panic::catch_unwind(panic::AssertUnwindSafe(|| take_over(&*launch, &window_host, take, open)));
             if taken.is_err() {
                 log::warn!("terminal host: the take of the shells failed");
             }
@@ -225,16 +225,17 @@ pub(crate) fn restorer(launch: Arc<dyn LaunchFacts>, window_host: Arc<WindowHost
     })
 }
 
-fn take_over(launch: &dyn LaunchFacts, window_host: &WindowHost, take: Take) {
+fn take_over(launch: &dyn LaunchFacts, window_host: &WindowHost, take: Take, open: &dyn Fn() -> bool) {
     let runtime = match launch.runtime() {
         Ok(runtime) => runtime,
         Err(problem) => return log::warn!("terminal host: {}", NoHost::Runtime(problem)),
     };
-    if take.recorded_start.is_some_and(|start| !record::same_process(take.host_pid, start)) {
+    if !record::same_process(take.host_pid, take.recorded_start) {
         window_host.host_gone();
         return log::warn!("terminal host: the process that held the shells is gone");
     }
-    match HostLink::adopt(&runtime, &take.socket, take.host_pid, take.until) {
+    let goes_on = || open() && !window_host.is_handing_over();
+    match HostLink::adopt(&runtime, &take.socket, take.host_pid, take.until, &goes_on) {
         Ok((link, listed)) => {
             window_host.taken_over(link, listed.iter().map(|session| (session.id, session.shell_pid)).collect());
         }

@@ -38,6 +38,8 @@ mod files;
 mod items;
 mod keep;
 mod key_files;
+#[allow(dead_code, unused_imports, reason = "the question after a crash is being built")]
+mod left_behind;
 pub(crate) use key_files::KEYS;
 mod open_files;
 mod open_folder;
@@ -97,6 +99,8 @@ pub struct AppWindow {
     notices: Notices,
     /// What a part's notices carry beyond the model: the tone and the buttons.
     marks: Vec<crate::notices_view::NoticeMarks>,
+    /// Who hears the buttons of each part's question.
+    answerers: std::collections::HashMap<String, crate::question_view::Answerer>,
     registry: Registry,
     /// The side bar's view of the open folder, from the first `SideView` contribution; none with no folder, with the
     /// folder gone or with no component that has one.
@@ -110,6 +114,8 @@ pub struct AppWindow {
     /// The side bar's width in pixels; its right edge is dragged to change it.
     side_width: f32,
     side_drag: bool,
+    own_record: own_record::OwnRecord,
+    left: left_behind::LeftBehind,
     /// The layout as last kept, and whether a kept one is being brought back.
     kept_text: String,
     layout_pending: Option<(PathBuf, String)>,
@@ -274,6 +280,7 @@ impl AppWindow {
             start_instance,
             folder: Folder::default(),
             notices: Notices::default(),
+            answerers: Default::default(),
             marks: Vec::new(),
             registry,
             side: None,
@@ -282,6 +289,8 @@ impl AppWindow {
             side_pending: false,
             side_width: 280.,
             side_drag: false,
+            own_record: Default::default(),
+            left: Default::default(),
             kept_text: String::new(),
             layout_pending: None,
             layout_writing: false,
@@ -501,6 +510,7 @@ impl AppWindow {
 impl Render for AppWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.keep_layout(cx);
+        self.keep_record(cx);
         #[cfg(feature = "test-support")]
         {
             self.focus_at_draw = window.focused(cx);

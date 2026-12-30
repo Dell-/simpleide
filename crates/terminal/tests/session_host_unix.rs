@@ -10,9 +10,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use host_common::{Host, pid_alive};
+use host_common::{Host, pid_alive, wait_dead};
 use temp_home::temp_home_env;
-use terminal::{HostLink, Palette, Rgb, Session, SessionConfig, SessionEvent, Size, StartError};
+use terminal::{Gone, HostLink, Opener, Palette, Rgb, Session, SessionConfig, SessionEvent, Size, StartError};
 
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -173,4 +173,101 @@ fn output_written_just_before_the_shell_exits_is_on_the_screen_when_the_exit_is_
     let text = screen_text(&rig.session);
     assert!(text.contains("last-42"), "the screen at the exit event lacks the last line:\n{text}");
     assert!(text.contains("5000"), "the screen at the exit event lacks the end of the output:\n{text}");
+}
+
+/// Longer than a shell takes to go after its `End`.
+const NO_END: Duration = Duration::from_millis(700);
+
+// Each test holds a link of its own: the loss of the last one would end the shells by itself.
+
+/// Drops `value` as the unwinding of a panic on its thread does.
+fn drop_by_panic<T: Send + 'static>(value: T) {
+    let panicked = std::thread::spawn(move || {
+        let _value = value;
+        panic!("a test's panic");
+    });
+    assert!(panicked.join().is_err());
+}
+
+fn hosted_shell(link: &Arc<HostLink>, folder: &Path) -> (Session, u32) {
+    let session = Session::start(config("/bin/sh", folder, Some(link.clone())), |_| {}).expect("sh starts");
+    let pid = session.shell_pid().unwrap();
+    (session, pid)
+}
+
+// Bug: a crash by panic that ends every terminal it should have kept.
+#[test]
+fn a_hosted_session_dropped_by_a_panic_sends_no_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start();
+    let link = host.link();
+    let (session, pid) = hosted_shell(&link, dir.path());
+    host.track(pid);
+    drop_by_panic(session);
+    std::thread::sleep(NO_END);
+    assert!(pid_alive(pid), "the shell was ended");
+}
+
+#[test]
+fn a_hosted_session_dropped_without_a_panic_ends_its_shell() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::start();
+    let link = host.link();
+    let (session, pid) = hosted_shell(&link, dir.path());
+    host.track(pid);
+    drop(session);
+    assert!(wait_dead(pid, LIMIT), "the shell runs on");
+}
+
+/// What a window holds of two kept tabs: the first has its session, the second's attach is asked.
+fn two_kept_tabs(
+    link: Arc<HostLink>,
+    folder: &Path,
+    gate: Receiver<()>,
+    started: std::sync::mpsc::Sender<u32>,
+) -> (Session, terminal::Ticket<Session>, Opener<(), Session>) {
+    let (first, pid) = hosted_shell(&link, folder);
+    started.send(pid).unwrap();
+    let folder = folder.to_path_buf();
+    let gate = std::sync::Mutex::new(gate);
+    let opener = Opener::new(
+        move |(): (), _: &dyn Fn() -> bool| {
+            let (second, pid) = hosted_shell(&link, &folder);
+            started.send(pid).unwrap();
+            let _ = gate.lock().unwrap().recv_timeout(LIMIT);
+            second
+        },
+        |session: Session| -> Gone {
+            session.end();
+            Box::new(move || session.is_gone())
+        },
+    );
+    let second = opener.ask(());
+    (first, second, opener)
+}
+
+// Bug: the panic ends the shell of an attach that nobody took yet, answered or still under way.
+#[test]
+fn a_panic_of_the_owner_ends_no_shell_of_an_attach_that_answered() {
+    for answered_before_the_drop in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::start();
+        let (release, gate) = channel();
+        let (started, pids) = channel();
+        let link = host.link();
+        let tabs = two_kept_tabs(link.clone(), dir.path(), gate, started);
+        let both = [pids.recv_timeout(LIMIT).unwrap(), pids.recv_timeout(LIMIT).unwrap()];
+        both.iter().for_each(|pid| host.track(*pid));
+        if answered_before_the_drop {
+            release.send(()).unwrap();
+            // The answer is handed back a moment after the start returns.
+            std::thread::sleep(NO_END);
+            drop_by_panic(tabs);
+        } else {
+            drop_by_panic(tabs);
+            release.send(()).unwrap();
+        }
+        std::thread::sleep(NO_END);
+        assert_eq!(both.map(pid_alive), [true, true], "answered before the drop: {answered_before_the_drop}");
+    }
 }

@@ -12,7 +12,7 @@ const GKIND: Component = Component {
     ..part("gone", |start| start.contribute::<ItemKind>(kind("gkind")))
 };
 const CANNOT_RUN: Component = Component {
-    can_run: Some(|_| Err(contract::CannotRun { reason: "its helper is missing".into(), fix: "Install it.".into(), not_on_this_system: false })),
+    can_run: Some(|_| Err(contract::CannotRun { reason: "its helper is missing".into(), fix: "Install it.".into(), not_on_this_system: false, said_at_start: true })),
     ..GKIND
 };
 const NO_KIND: Component = Component {

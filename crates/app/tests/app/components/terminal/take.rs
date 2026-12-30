@@ -24,14 +24,20 @@ use super::*;
 use crate::components::agent_tools::terminals::rename_tab;
 use crate::frame::process_init::window_only;
 
+mod closed;
+mod crashed;
 mod cut_line;
 #[cfg(unix)]
 mod ended;
 mod giving_up;
+mod holds;
 mod late;
+mod left;
 mod owners;
 mod pressed;
+mod proof;
 mod slow;
+mod stuck;
 mod tabs;
 mod waits;
 mod words;
@@ -86,7 +92,7 @@ struct Old {
 }
 
 fn keeps() -> Vec<Keeps> {
-    ["terminal", "terminal-host"].map(|id| Keeps { component: id.into(), version: PROTOCOL }).into()
+    ["terminal", "terminal-host", "keeping-host"].map(|id| Keeps { component: id.into(), version: PROTOCOL }).into()
 }
 
 fn old_window(user: &User, cx: &mut TestAppContext) -> Old {
@@ -101,11 +107,17 @@ fn old_window(user: &User, cx: &mut TestAppContext) -> Old {
     Old { app, host, line: kept.text, folder, _guard: guard }
 }
 
+/// The writer of a record that lives.
+fn this_process() -> Process {
+    let pid = std::process::id();
+    Process { pid, start: workbench::record::process_start(pid).unwrap() }
+}
+
 fn adopted(line: &str, alive: &[u32], wait: Duration) -> Adopted {
     let until = Instant::now() + wait;
     let start = |pid| workbench::record::process_start(pid).unwrap_or(0);
     let alive = alive.iter().map(|&pid| Process { pid, start: start(pid) }).collect();
-    Adopted { text: line.into(), alive, until, give_up: until + Duration::from_secs(60) }
+    Adopted { text: line.into(), alive, until, give_up: until + Duration::from_secs(60), writer_gone: false, writer: this_process() }
 }
 
 fn adopt(app: &Fixture, given: Adopted, cx: &mut TestAppContext) -> Task<()> {
@@ -246,6 +258,9 @@ fn a_window_that_waits_for_the_take_closes_and_starts_no_host(cx: &mut TestAppCo
     assert!(closing.elapsed() < Duration::from_millis(2500), "{:?}", closing.elapsed());
     assert_eq!(user.hosts(), [host]);
     drop(stopped);
+    // Long enough for a `Take` sent now to reach the host, and its answer the owner.
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!old.is_taken(), "the closed window took the host");
 }
 
 // Breaks (bug): another window's shells taken on a line that says nothing true.
@@ -382,6 +397,7 @@ fn a_start_under_way_at_the_take_keeps_its_own_host_and_the_next_one_is_on_the_t
     assert_ne!(host_of_shell(&new, &folder, "a", cx), old.host);
     new.click("new-terminal", cx);
     assert_eq!(host_of_shell(&new, &folder, "b", cx), old.host);
+    let own_shell = shell_of_tab(&new, &folder, "c", cx);
 
     let restart = new.window_restart(cx);
     let facts = cx.update(|cx| restart.facts(&keeps(), cx));
@@ -394,6 +410,21 @@ fn a_start_under_way_at_the_take_keeps_its_own_host_and_the_next_one_is_on_the_t
     });
     assert_eq!(answer.take().unwrap().impacts, [("terminal", Impact::Ends)]);
     assert!(cx.update(|cx| (WINDOW_STATE.save)(&keeps(), new.app.read(cx).parts(), cx)).is_none());
+
+    let held = holds::held(&new, cx).expect("a state");
+    let line = StateLine::decode(&held.text).expect("a line");
+    assert_eq!(line.host_pid, old.host);
+    let taken_shells = [StateLine::decode(&old.line).expect("a line").sessions[0].shell_pid, own_shell];
+    let mut named: Vec<u32> = line.sessions.iter().map(|session| session.shell_pid).collect();
+    named.sort();
+    let mut expected = taken_shells.to_vec();
+    expected.sort();
+    assert_eq!(named, expected);
+    let mut processes = held.processes;
+    processes.sort();
+    let mut hosts = user.hosts();
+    hosts.sort();
+    assert_eq!(processes, hosts);
 }
 
 /// What the window would hand over now.

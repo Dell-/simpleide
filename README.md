@@ -38,7 +38,10 @@ Questions, bugs and proposals: open an issue. Code: [how to contribute](CONTRIBU
 |---|---|
 | Linux x86_64 | Released, with an installer and updates |
 | macOS (Apple silicon) | [With Homebrew](#install-on-macos); also released as an app and as an archive, not signed; the program from the archive updates itself in its folder, for the app this is not tried yet |
-| Windows x86_64 | Released as an archive, not signed, but not ready for use: the window was never tested, and terminals and deleting to the trash do not work yet |
+| Windows x86_64 | Released as an archive, not signed. Terminals need Windows 10 1809 or later and end with the window, also at a restart or an update. Checked on one Windows PC with an NVIDIA card; copying with the mouse, switching the keyboard language and network folders were not tried. Deleting to the trash does not work yet |
+
+On Windows, unpack the archive into a folder of its own and keep `simple-ide.exe` and `simple-ide-terminal-host.exe`
+together in it.
 
 Linux needs a Vulkan driver, a Wayland or X11 session, fontconfig with a monospace font, libxkbcommon (and
 libxkbcommon-x11 on X11). Deleting to the trash uses `gio`.

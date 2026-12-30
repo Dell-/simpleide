@@ -43,8 +43,16 @@ impl TerminalTab {
                  closes it.",
             ),
             Without::NotKept => (
-                format!("Cannot bring back {label}: its shell ended during the restart."),
+                if self.writer_gone.get() {
+                    format!("Cannot bring back {label}: its shell has ended.")
+                } else {
+                    format!("Cannot bring back {label}: its shell ended during the restart.")
+                },
                 "Its programs have ended. Restart Terminal starts a new shell in this tab; Close Terminal closes it.",
+            ),
+            Without::InOldWindow(..) if self.writer_gone.get() => (
+                format!("{label} is not back yet."),
+                "Try Again brings it back.",
             ),
             Without::InOldWindow(..) => {
                 (format!("{label} is still in the old window."), "Its programs keep running there.")

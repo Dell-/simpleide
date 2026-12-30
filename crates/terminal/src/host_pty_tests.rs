@@ -58,7 +58,7 @@ fn the_host_pty_registers_on_the_same_tokens_as_a_real_pty() {
     assert_eq!(real, BTreeSet::from([0, 1]), "alacritty's own tokens");
 
     let (data, mut peer) = UnixStream::pair().unwrap();
-    let (mut host_pty, signal) = HostPty::new(data, Box::new(|_| {})).unwrap();
+    let (mut host_pty, signal) = HostPty::new(data, Path::new(""), Box::new(|_| {})).unwrap();
     let poller = Arc::new(Poller::new().unwrap());
     unsafe { host_pty.register(&poller, Event::readable(5), PollMode::Level) }.unwrap();
     peer.write_all(b"x").unwrap();
@@ -71,7 +71,7 @@ fn the_host_pty_registers_on_the_same_tokens_as_a_real_pty() {
 #[test]
 fn the_host_pty_is_the_data_connection_and_reports_the_exit() {
     let (data, mut peer) = UnixStream::pair().unwrap();
-    let (mut host_pty, signal) = HostPty::new(data, Box::new(|_| {})).unwrap();
+    let (mut host_pty, signal) = HostPty::new(data, Path::new(""), Box::new(|_| {})).unwrap();
     let poller = Arc::new(Poller::new().unwrap());
     unsafe { host_pty.register(&poller, Event::readable(0), PollMode::Level) }.unwrap();
 
@@ -98,7 +98,7 @@ fn the_host_pty_is_the_data_connection_and_reports_the_exit() {
 #[test]
 fn a_connection_that_broke_reads_as_ended_and_takes_what_is_written() {
     let (data, peer) = UnixStream::pair().unwrap();
-    let (mut host_pty, _signal) = HostPty::new(data, Box::new(|_| {})).unwrap();
+    let (mut host_pty, _signal) = HostPty::new(data, Path::new(""), Box::new(|_| {})).unwrap();
     host_pty.writer().write_all(b"typed").unwrap();
     drop(peer);
     let mut buf = [0u8; 64];
@@ -113,9 +113,8 @@ fn a_connection_that_broke_reads_as_ended_and_takes_what_is_written() {
 fn a_resize_reaches_the_host_with_columns_before_rows() {
     let (data, _peer) = UnixStream::pair().unwrap();
     let (tx, rx) = channel();
-    let (mut host_pty, _signal) =
-        HostPty::new(data, Box::new(move |size: WindowSize| tx.send((size.num_cols, size.num_lines)).unwrap()))
-            .unwrap();
+    let resize = move |size: WindowSize| tx.send((size.num_cols, size.num_lines)).unwrap();
+    let (mut host_pty, _signal) = HostPty::new(data, Path::new(""), Box::new(resize)).unwrap();
     host_pty.on_resize(WindowSize { num_lines: 12, num_cols: 40, cell_width: 8, cell_height: 17 });
     assert_eq!(rx.recv_timeout(LIMIT), Ok((40, 12)));
 }

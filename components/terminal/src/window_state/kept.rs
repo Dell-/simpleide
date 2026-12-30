@@ -3,11 +3,30 @@
 use std::path::Path;
 
 use gpui_kit::App;
+use terminal::TerminalNames;
 
-use super::TerminalWindow;
+use super::{TerminalWindow, shell};
 use crate::handover::KeptSession;
 
+/// What the label of a terminal that comes back is to the window's own names.
+pub(crate) enum KeptName {
+    Claimed,
+    /// An own name that an open terminal has.
+    Taken,
+    UserGiven,
+}
+
 impl TerminalWindow {
+    pub(crate) fn claim_own_name(&self, label: &str, cx: &App) -> KeptName {
+        if !TerminalNames::is_own(label, &shell(cx)) {
+            KeptName::UserGiven
+        } else if self.names.borrow_mut().claim(label) {
+            KeptName::Claimed
+        } else {
+            KeptName::Taken
+        }
+    }
+
     /// The host of `kept` has ended: the tabs that ask for these sessions are told so, and no host is reached.
     pub(crate) fn keep_of_gone_host(&self, kept: Vec<KeptSession>) {
         self.kept.replace(kept);

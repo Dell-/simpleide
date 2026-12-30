@@ -119,6 +119,8 @@ struct Shared {
     closed: AtomicBool,
     /// The control connection ended without `Taken`; the sessions hear of it once the host's socket is removed.
     ended: AtomicBool,
+    /// A write ran into its limit: the host does not read.
+    stuck: AtomicBool,
 }
 
 impl Shared {
@@ -264,6 +266,20 @@ impl HostLink {
         let _ = self.send(&Message::End { session });
     }
 
+    /// Ends every shell of the host, also those no `Session` holds. Nothing more can be sent: the host answers by
+    /// closing the connection, which `LinkWatch::host_hangs` waits for. Never from a `Drop`: a panic keeps the shells.
+    pub fn end_all(&self) {
+        // A failed write has ended the connection, or another window has the shells.
+        if self.send(&Message::EndAll).is_ok() {
+            let _ = self.control.lock().unwrap().shutdown(Shutdown::Write);
+        }
+    }
+
+    /// What can still be asked about the link's host once the link is dropped.
+    pub fn watch(&self) -> LinkWatch {
+        LinkWatch(self.shared.clone())
+    }
+
     /// Nothing is sent once another window has the shells.
     fn send(&self, message: &Message) -> io::Result<()> {
         if self.is_taken() {
@@ -282,7 +298,10 @@ impl HostLink {
             self.shared.sessions().lost = true;
             match error.kind() {
                 // What a socket's write limit answers.
-                io::ErrorKind::WouldBlock => io::ErrorKind::TimedOut.into(),
+                io::ErrorKind::WouldBlock => {
+                    self.shared.stuck.store(true, Ordering::SeqCst);
+                    io::ErrorKind::TimedOut.into()
+                }
                 _ => error,
             }
         })
@@ -401,7 +420,9 @@ impl HostLink {
             // An error means the host is gone, and the shell with it.
             let _ = link.send(&Message::Resize { session: id, size });
         };
-        let (pty, signal) = HostPty::new(data, Box::new(resize))?;
+        // The socket stands in the runtime folder.
+        let runtime = self.socket.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let (pty, signal) = HostPty::new(data, runtime, Box::new(resize))?;
         if let Some(slot) = self.shared.sessions().slots.get_mut(&id) {
             if let Some(status) = slot.exited {
                 signal.exited(status);
@@ -409,6 +430,29 @@ impl HostLink {
             slot.signal = Some(signal);
         }
         Ok(pty)
+    }
+}
+
+pub struct LinkWatch(Arc<Shared>);
+
+impl LinkWatch {
+    /// The link gave the connection up itself, at a write that ran into its limit or by being dropped: the host's end
+    /// cannot be heard on it, nor can `Taken`.
+    pub fn is_cut(&self) -> bool {
+        self.0.stuck.load(Ordering::SeqCst) || self.0.closed.load(Ordering::SeqCst)
+    }
+
+    /// Waits, until `deadline` at the latest, for the host to close the connection. `true`: the shells are not known to
+    /// be another window's, and the host has not let go of them or the link is cut.
+    pub fn host_hangs(&self, deadline: Instant) -> bool {
+        let shared = &self.0;
+        let limit = deadline.saturating_duration_since(Instant::now());
+        let waited = shared.changed.wait_timeout_while(shared.sessions(), limit, |sessions| {
+            !sessions.taken && !shared.ended.load(Ordering::SeqCst)
+        });
+        let taken = waited.unwrap().0.taken;
+        // A cut link's `ended` is its own shutdown, not the host's.
+        !taken && (self.is_cut() || !shared.ended.load(Ordering::SeqCst))
     }
 }
 

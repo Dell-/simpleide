@@ -16,6 +16,8 @@ use super::*;
 #[derive(Default)]
 struct PartState {
     answer: Option<KeptState>,
+    /// What `state` answers.
+    holds: Option<KeptState>,
     taken: bool,
     saves: u32,
     overs: Vec<&'static str>,
@@ -33,6 +35,7 @@ struct PartState {
     makes: u32,
     /// What came at each opening of a folder.
     takes: Vec<Take>,
+    waits: Vec<u32>,
 }
 
 /// The bytes the first take read, whether a second take got something, and whether a restart would still get a standard
@@ -138,6 +141,11 @@ fn over(_: &WindowParts, why: Over, _: &mut App) {
     });
 }
 
+/// From now on `adopt` notes which of these files are there, see `there_at_adopt`.
+pub(super) fn watch_files(watched: Vec<PathBuf>) {
+    PART.with_borrow_mut(|part| part.watched = watched);
+}
+
 /// The test part tells that its state was taken after all.
 pub(super) fn tell_late(cx: &mut TestAppContext) {
     let late = PART.with_borrow(|part| part.late.clone()).expect("the part was told to wait");
@@ -145,9 +153,32 @@ pub(super) fn tell_late(cx: &mut TestAppContext) {
     cx.run_until_parked();
 }
 
+/// The pids a tab of the test part waits for from now on.
+pub(super) fn part_waits(pids: Vec<u32>) {
+    PART.with_borrow_mut(|part| part.waits = pids);
+}
+
+/// What the test part says the window holds from now on; none when `text` is none.
+pub(super) fn part_holds(text: Option<&str>, pids: Vec<u32>) {
+    PART.with_borrow_mut(|part| part.holds = text.map(|text| KeptState { text: text.into(), processes: pids }));
+}
+
 pub(crate) const TSTATE: Component = part("tstate", |start| {
     let takes = |_: &Contributions| true;
-    start.contribute::<WindowState>(WindowStatePart { component: "tstate", kind: "tkind", save, takes, adopt, taken, over });
+    start.contribute::<WindowState>(WindowStatePart {
+        component: "tstate",
+        kind: "tkind",
+        save,
+        takes,
+        adopt,
+        taken,
+        over,
+        state: |_, _| PART.with_borrow(|part| part.holds.clone()),
+        left: None,
+        unowned: None,
+        waits: Some(|_, _| PART.with_borrow(|part| part.waits.clone())),
+        kept_running: |_| "kept".into(),
+    });
     start.contribute::<FolderOpened>(Rc::new(opened));
 });
 const COMPONENTS: &[Component] = &[TKIND, TSTATE];
@@ -181,7 +212,7 @@ pub(crate) fn overs() -> Vec<&'static str> {
     PART.with_borrow(|part| part.overs.clone())
 }
 
-fn saves() -> u32 {
+pub(super) fn saves() -> u32 {
     PART.with_borrow(|part| part.saves)
 }
 
@@ -284,9 +315,16 @@ fn begin_records_what_the_parts_save(cx: &mut TestAppContext) {
     let head = vec![
         Entry::State { component: "tstate".into(), value: b"one two".to_vec() },
         Entry::Process { component: "tstate".into(), pid, start },
+        Entry::Unknown { key: "hand-over".into(), value: b"1".to_vec() },
     ];
     assert_eq!(written, WindowRecord { folder: Some(window.folder.clone()), head, layout: None });
     assert_eq!(overs(), [""; 0], "the hand-over goes on");
+    cx.update(|cx| handing.failed(cx));
+    cx.run_until_parked();
+    let _later = window.begin(cx).expect("a second hand-over");
+    let written = record::read(&window.records().join(own_record_name())).unwrap();
+    let second = Entry::Unknown { key: "hand-over".into(), value: b"2".to_vec() };
+    assert_eq!(written.head.last(), Some(&second), "two hand-overs with one text are told apart");
 }
 
 // Breaks (bug): a restart with nothing to keep that needs a record (blocked where none can be written), or one that

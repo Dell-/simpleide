@@ -2,16 +2,18 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Child;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::{CONTROL_WRITE_LIMIT, HostLink, LinkError, Shared, Slot, StartFault, remove_socket_of_gone_host};
+use super::{
+    CONTROL_WRITE_LIMIT, HostLink, LinkError, QUESTION_LIMIT, Shared, Slot, StartFault, remove_socket_of_gone_host,
+};
 use crate::deadline::{ASK_EVERY, Until, While};
-use crate::host::{remove_dead_socket, socket_prefix};
+use crate::host::{HelperProcess, remove_dead_socket, socket_prefix};
 use crate::os::{RuntimeFault, Stream, check_runtime, is_own_socket, own_uid, peer, set_read_limit, set_write_limit};
 use crate::protocol::{Message, PROTOCOL, Role, SessionInfo, read_message, write_message};
+use crate::values::Running;
 
 const START_POLL: Duration = Duration::from_millis(2);
 
@@ -75,7 +77,7 @@ fn find_socket(runtime: &Path, pid: u32) -> Option<PathBuf> {
 
 /// Connects to the host `child` runs once it listens; gives up when `child` ends, when nothing can cure the fault, or
 /// when `goes_on` says no.
-fn wait_for_host(child: &mut Child, runtime: &Path, goes_on: &dyn Fn() -> bool) -> Result<HostLink, LinkError> {
+fn wait_for_host(child: &mut HelperProcess, runtime: &Path, goes_on: &dyn Fn() -> bool) -> Result<HostLink, LinkError> {
     let system = |error: io::Error| LinkError::Start(StartFault::System(error.to_string()));
     let waiting_since = Instant::now();
     let mut connect_error = None;
@@ -111,12 +113,44 @@ fn wait_for_host(child: &mut Child, runtime: &Path, goes_on: &dyn Fn() -> bool) 
     }
 }
 
+/// A connection of `role` to the host of the process `host_pid` whose socket in `runtime` is named `socket_name`,
+/// greeted by `deadline`, with its number and the sessions the host holds. It changes nothing in the host.
+fn visit(
+    runtime: &Path,
+    socket_name: &str,
+    host_pid: u32,
+    role: Role,
+    deadline: Instant,
+) -> Result<(Stream, u64, Vec<SessionInfo>), LinkError> {
+    let socket = runtime.join(socket_name);
+    let named = HostLink::is_socket_name(socket_name, host_pid);
+    if !named || !is_own_socket(&socket) {
+        let missing = socket.symlink_metadata().is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+        return Err(if named && missing {
+            LinkError::Gone
+        } else {
+            LinkError::Io(format!("{socket_name} is not the socket of a terminal host"))
+        });
+    }
+    let stream = reach(&socket, host_pid).map_err(unreached)?.ok_or(LinkError::Peer)?;
+    let hello = |stream: &Stream| read_message(&mut Until { stream, deadline });
+    let (mut stream, connection) = greet(stream, role, hello).map_err(|error| match error {
+        LinkError::Io(_) => cut_off(deadline),
+        other => other,
+    })?;
+    write_message(&mut stream, &Message::AskSessions).map_err(|_| cut_off(deadline))?;
+    let Some(Message::Sessions(sessions)) = read_message(&mut Until { stream: &stream, deadline }) else {
+        return Err(cut_off(deadline));
+    };
+    Ok((stream, connection, sessions))
+}
+
 impl HostLink {
     /// Starts the helper that `spawn` gives (`host::spawn`), waits until its host listens in `runtime`, and attaches
     /// to it, for as long as `goes_on` says. Nothing is spawned for a folder no host may listen in.
     pub fn start(
         runtime: &Path,
-        spawn: impl FnOnce() -> io::Result<Child>,
+        spawn: impl FnOnce() -> io::Result<HelperProcess>,
         goes_on: &dyn Fn() -> bool,
     ) -> Result<HostLink, LinkError> {
         // The helper's standard error is closed: only here can the folder's fault be named.
@@ -169,9 +203,30 @@ impl HostLink {
             .is_some_and(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
     }
 
+    /// What the host of the process `host_pid` in `runtime` runs, asked as a bystander: it takes nothing, so an owner
+    /// keeps its shells and a host without one keeps its clock. It gives up at `deadline`, and after `QUESTION_LIMIT`
+    /// at the latest. As with `adopt`, the caller compares the process's start time first.
+    pub fn look(runtime: &Path, host_pid: u32, deadline: Instant) -> Result<Vec<(SessionInfo, Running)>, LinkError> {
+        let deadline = deadline.min(Instant::now() + QUESTION_LIMIT);
+        let socket = find_socket(runtime, host_pid).ok_or(LinkError::Gone)?;
+        let socket_name = socket.file_name().and_then(|name| name.to_str()).ok_or(LinkError::Gone)?;
+        let (mut stream, _, sessions) = visit(runtime, socket_name, host_pid, Role::Inspect, deadline)?;
+        sessions
+            .into_iter()
+            .map(|info| {
+                let question = Message::AskRunning { session: info.id, question: info.id };
+                write_message(&mut stream, &question).map_err(|_| cut_off(deadline))?;
+                match read_message(&mut Until { stream: &stream, deadline }) {
+                    Some(Message::Running { kind, .. }) => Ok((info, kind)),
+                    _ => Err(cut_off(deadline)),
+                }
+            })
+            .collect()
+    }
+
     /// Takes over the running host of the process `host_pid`, whose socket in `runtime` is named `socket_name`, and
     /// returns the link with the sessions the host holds. Until its `Take` it changes nothing in the host and gives up
-    /// at `deadline`.
+    /// at `deadline`; no `Take` is sent once `goes_on` says no.
     ///
     /// It belongs off the UI thread: after its `Take` it waits for the answer or the connection's end and cannot be
     /// cancelled. A caller that stops waiting still gets the shells when the host answers, so it either uses the late
@@ -184,31 +239,16 @@ impl HostLink {
         socket_name: &str,
         host_pid: u32,
         deadline: Instant,
+        goes_on: &dyn Fn() -> bool,
     ) -> Result<(Arc<HostLink>, Vec<SessionInfo>), LinkError> {
-        let socket = runtime.join(socket_name);
-        let named = HostLink::is_socket_name(socket_name, host_pid);
-        if !named || !is_own_socket(&socket) {
-            let missing = socket.symlink_metadata().is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
-            return Err(if named && missing {
-                LinkError::Gone
-            } else {
-                LinkError::Io(format!("{socket_name} is not the socket of a terminal host"))
-            });
-        }
-        let stream = reach(&socket, host_pid).map_err(unreached)?.ok_or(LinkError::Peer)?;
-        let hello = |stream: &Stream| read_message(&mut Until { stream, deadline });
-        let (mut stream, connection) = greet(stream, Role::Attach, hello).map_err(|error| match error {
-            LinkError::Io(_) => cut_off(deadline),
-            other => other,
-        })?;
-        write_message(&mut stream, &Message::AskSessions).map_err(|_| cut_off(deadline))?;
-        let Some(Message::Sessions(_)) = read_message(&mut Until { stream: &stream, deadline }) else {
-            return Err(cut_off(deadline));
-        };
+        let (mut stream, connection, _) = visit(runtime, socket_name, host_pid, Role::Attach, deadline)?;
         // Cloned before `Take`: a failure after it would close the owner's connection, and end every shell.
         let reader = stream.try_clone().map_err(io_error)?;
         // No deadline from here: closing a connection the host has made the owner would end every shell.
         set_read_limit(&stream, None).map_err(io_error)?;
+        if !goes_on() {
+            return Err(LinkError::Io("the take was given up".into()));
+        }
         write_message(&mut stream, &Message::Take).map_err(|_| LinkError::Gone)?;
         let sessions = loop {
             match read_message(&mut stream) {
@@ -217,7 +257,7 @@ impl HostLink {
                 None => return Err(LinkError::Gone),
             }
         };
-        let link = HostLink::new(socket, host_pid, stream, reader, connection, &sessions)?;
+        let link = HostLink::new(runtime.join(socket_name), host_pid, stream, reader, connection, &sessions)?;
         Ok((Arc::new(link), sessions))
     }
 

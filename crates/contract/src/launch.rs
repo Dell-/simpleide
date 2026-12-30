@@ -63,6 +63,9 @@ pub struct CannotRun {
     pub fix: String,
     /// The part is not built for the system it runs on.
     pub not_on_this_system: bool,
+    /// The launch says the reason in a notice; else only the page Components of Settings does. For what the user can
+    /// repair: nobody is told at each start of a choice or of how their account is set up.
+    pub said_at_start: bool,
 }
 
 /// Why this launch has no runtime folder to use.
@@ -83,7 +86,7 @@ pub enum RuntimeFault {
 /// The prepared launch facts given to prerequisite checks and every window's component start. They hold the whole
 /// environment, so they have no `Debug`.
 pub trait LaunchFacts: Send + Sync {
-    /// Locate a helper by its ordinary filename. An empty path means the path is unavailable.
+    /// Locate a helper by its name, without the system's ending. An empty path means the path is unavailable.
     fn helper(&self, name: &str) -> PathBuf;
     /// Read an OS string from the captured environment.
     fn var(&self, _name: &str) -> Option<OsString> {

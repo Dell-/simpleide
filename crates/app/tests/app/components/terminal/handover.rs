@@ -109,6 +109,16 @@ fn a_label_outside_its_bounds_is_refused() {
     assert_refused(&line("", "codex"), &good);
 }
 
+// Breaks (bug): a name an older version wrote that costs every terminal its state.
+#[test]
+fn a_label_with_a_character_that_turns_the_writing_direction_is_read_without_it() {
+    let line = |label: &str| format!("{HEAD} 3 1003 {}:{label} 0: u", label.len());
+    let read = Some(state(vec![session(3, "sh", "", Hand::User)]));
+    assert_eq!(StateLine::decode(&line("s\u{2068}h")), read);
+    assert_refused(&line("\u{2068}"), &line("sh"));
+    assert_refused(&line("s\u{2068}\u{7}h"), &line("sh"));
+}
+
 // Breaks (bug): a damaged field that gives an agent a terminal of the user, takes a hand from the user, or costs
 // every terminal its state.
 #[test]
@@ -175,6 +185,13 @@ mod window {
     use crate::frame::layout_keep_labels::kept_file;
 
     const BECAUSE: &str = "This update changes the terminal host, so the terminals restart:";
+
+    // Breaks (bug): "1 terminals", or a number that nobody knows.
+    #[test]
+    fn the_terminals_left_running_are_counted_in_words() {
+        let words = [Some(1), Some(3), None].map(WINDOW_STATE.kept_running);
+        assert_eq!(words, ["1 terminal kept running", "3 terminals kept running", "terminals kept running"]);
+    }
 
     fn row(component: &str, version: u32) -> Keeps {
         Keeps { component: component.into(), version }
@@ -376,7 +393,7 @@ mod window {
         let [host] = broken.user.hosts()[..] else { panic!("one host") };
         let until = Instant::now() + Duration::from_secs(10);
         let socket = socket_of(&broken, host);
-        let _other = HostLink::adopt(&broken.runtime(), &socket, host, until).expect("another window");
+        let _other = HostLink::adopt(&broken.runtime(), &socket, host, until, &|| true).expect("another window");
         app.wait_until("the shells to be taken", cx, |app, cx| {
             advance(cx, 10);
             app.not_started(cx).is_some()
@@ -451,7 +468,7 @@ mod window {
         let [host] = broken.user.hosts()[..] else { panic!("one host") };
         let until = Instant::now() + Duration::from_secs(10);
         let socket = socket_of(broken, host);
-        let (link, _) = HostLink::adopt(&broken.runtime(), &socket, host, until).expect("a second link");
+        let (link, _) = HostLink::adopt(&broken.runtime(), &socket, host, until, &|| true).expect("a second link");
         app.wait_until("the shells to be taken", cx, taken);
         // The views hear of their shells' end on their own threads.
         for _ in 0..50 {
@@ -520,7 +537,8 @@ mod window {
         let (broken, app) = two_shells(&folder, cx);
         app.wait_for_shells(cx);
         let records = broken.user.root.join("state/simple-ide/windows");
-        std::fs::create_dir_all(records.parent().unwrap()).unwrap();
+        // The window's own record has made the folder by now.
+        std::fs::remove_dir_all(&records).unwrap();
         std::fs::write(records, "in the way").unwrap();
         assert!(begin(&app, cx).is_err());
         let _link = take(&broken, &app, cx);
@@ -535,6 +553,8 @@ mod window {
         app.wait_for_shells(cx);
         let handing = begin(&app, cx).expect("a hand-over starts");
         let done = cx.update(|cx| handing.done(cx));
+        // Past the wait for the take, by the test's clock: in small steps it may outlast `finish`'s real limit.
+        advance(cx, 6000);
         assert_eq!(finish(&app, done, cx), Done::Stayed { knows: false });
         let _link = take(&broken, &app, cx);
         every_tab_says_taken(&app, cx);

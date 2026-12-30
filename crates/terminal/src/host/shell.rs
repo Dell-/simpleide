@@ -9,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::kept::Kept;
-use crate::os::{Process, Stream, make_blocking, path_bytes};
+use crate::os::{Process, Stream, path_bytes};
 use crate::protocol::{MAX_PATH, Message, SessionInfo, write_message};
 use crate::session::open_pty;
 use crate::values::{Running, Size};
@@ -43,7 +43,7 @@ struct OwnerSize {
     nudging: bool,
 }
 
-pub(super) struct Shell {
+pub struct Shell {
     folder: PathBuf,
     /// Holds the terminal's one master side, which the reader and the client's bytes share.
     process: Process,
@@ -51,7 +51,7 @@ pub(super) struct Shell {
     /// stopped reading holds.
     log_cut: AtomicBool,
     relay: Mutex<Relay>,
-    /// Its own lock, under which no other is taken: a resize must not wait for the relay.
+    /// Its own lock, under which no lock that is held for long is taken: a resize must not wait for the relay.
     size: Mutex<OwnerSize>,
     /// The output has reached the log to its end.
     drained: (Mutex<bool>, Condvar),
@@ -69,8 +69,8 @@ impl Shell {
         on_exit: impl FnOnce(i32) + Send + 'static,
     ) -> io::Result<Arc<Shell>> {
         let pty = open_pty(shell, folder, env, size)?;
-        let process = Process::capture(&pty)?;
-        make_blocking(&pty)?;
+        let mut process = Process::capture(&pty)?;
+        let pty = process.make_blocking(pty)?;
         let shell = Arc::new(Shell {
             folder: folder.into(),
             process,

@@ -36,7 +36,7 @@ fn adopt_nothing(_: Adopted, _: &WindowParts, _: &Ports, _: Placement, _: &mut A
 }
 
 fn cannot(_: &dyn LaunchFacts) -> Result<(), CannotRun> {
-    Err(CannotRun { reason: "no".into(), fix: "none".into(), not_on_this_system: false })
+    Err(CannotRun { reason: "no".into(), fix: "none".into(), not_on_this_system: false, said_at_start: true })
 }
 
 const BASE: Component = part("base", |_| {});
@@ -52,6 +52,11 @@ const SAVER: Component = part("zsaver", |start| {
         adopt: adopt_nothing,
         taken: |_, _| true,
         over: |_, _: Over, _| {},
+        state: |_, _| None,
+        left: None,
+        unowned: None,
+        waits: None,
+        kept_running: |_| "kept".into(),
     })
 });
 const PARTS: &[Component] = &[BASE, NEEDS, BROKEN, OTHER, SAVER];
@@ -258,15 +263,15 @@ const IMPACT: Component = part("zimpact", |start| {
     start.contribute::<RestartImpact>(RestartImpactPart { kind: "tkind", impact: |_, _, _| Impact::Ends })
 });
 
-// Breaks (bug, running programs end unasked): a program that began after a look without rows goes with the window.
-#[gpui_kit::test]
-fn a_program_begun_after_a_look_without_rows_keeps_the_window(cx: &mut TestAppContext) {
+/// A look that had `kept` programs kept and no row, a hand-over with nothing to save, then a program begins before
+/// the new window is up.
+fn a_program_begun_after_a_look(kept: usize, cx: &mut TestAppContext) {
     let (_guard, folder) = dir();
     let size = size(px(1280.), px(800.));
     let parts = &[TKIND, IMPACT];
     let app = open_launched(cx, size, parts, &Choices::all_on(), &[], "/bin/sh", ProjectsSetup::none(), Some(&folder));
     app.add_items(1, cx);
-    let shown = look(&app, cx);
+    let shown = RestartFacts { kept, ..look(&app, cx) };
     assert!(shown.rows.is_empty(), "the item is still opening");
     let restart = app.window_restart(cx);
     let task = cx.update(|cx| restart.begin(&shown, cx));
@@ -279,4 +284,17 @@ fn a_program_begun_after_a_look_without_rows_keeps_the_window(cx: &mut TestAppCo
     assert_eq!(settle_with(done, Duration::from_secs(3), cx, |_| {}), Some(Done::Stayed { knows: false }));
     assert!(cx.update_window(app.window.into(), |_, _, _| ()).is_ok(), "the window is open");
     assert_eq!(item.closes.get(), 0);
+}
+
+// Breaks (bug, running programs end unasked): a program that began after a look without rows goes with the window.
+#[gpui_kit::test]
+fn a_program_begun_after_a_look_without_rows_keeps_the_window(cx: &mut TestAppContext) {
+    a_program_begun_after_a_look(0, cx);
+}
+
+// Breaks (bug, running programs end unasked): the kept programs of the look end before the save, and one begun during
+// the start goes with the window.
+#[gpui_kit::test]
+fn a_program_begun_after_the_kept_ones_ended_keeps_the_window(cx: &mut TestAppContext) {
+    a_program_begun_after_a_look(1, cx);
 }

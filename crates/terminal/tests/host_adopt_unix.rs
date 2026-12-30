@@ -74,7 +74,7 @@ fn adopting() -> (StandIn, Receiver<Adopted>, tempfile::TempDir, Instant) {
     let (tell, result) = channel();
     let started = Instant::now();
     std::thread::spawn(move || {
-        let adopted = HostLink::adopt(&folder, &name, std::process::id(), Instant::now() + BOUND);
+        let adopted = HostLink::adopt(&folder, &name, std::process::id(), Instant::now() + BOUND, &|| true);
         // The link is kept until the test ends: its drop would close the connection.
         match adopted {
             Ok((link, list)) => {
@@ -139,10 +139,13 @@ fn a_host_that_is_not_there_is_gone() {
     let name = format!("terminal-host-{}-0", std::process::id());
     let adopt = || {
         let deadline = Instant::now() + BOUND;
-        HostLink::adopt(runtime.path(), &name, std::process::id(), deadline).map(|(_, list)| list)
+        HostLink::adopt(runtime.path(), &name, std::process::id(), deadline, &|| true).map(|(_, list)| list)
     };
     assert_eq!(adopt(), Err(LinkError::Gone), "no socket");
-    drop(UnixListener::bind(runtime.path().join(&name)).unwrap());
+    // `bind` also listens: under its real name the socket appears only when nobody listens any more.
+    let before = runtime.path().join("bound");
+    drop(UnixListener::bind(&before).unwrap());
+    std::fs::rename(before, runtime.path().join(&name)).unwrap();
     assert_eq!(adopt(), Err(LinkError::Gone), "nobody listens");
 }
 
@@ -173,7 +176,7 @@ fn a_new_session_on_an_adopted_link_starts_and_has_a_number_of_its_own() {
         owner.start_sh(&host, session, &folder);
     }
     let (link, list) =
-        HostLink::adopt(host.runtime.path(), &socket_name(&host), std::process::id(), Instant::now() + LIMIT)
+        HostLink::adopt(host.runtime.path(), &socket_name(&host), std::process::id(), Instant::now() + LIMIT, &|| true)
             .expect("the running host is adopted");
     assert_eq!(ids(&list), [1, 2, 3]);
     let grey = Rgb(0x80, 0x80, 0x80);

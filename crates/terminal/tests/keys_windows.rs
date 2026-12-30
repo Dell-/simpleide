@@ -4,8 +4,13 @@
 
 mod windows_common;
 
+use std::os::windows::process::CommandExt;
+use std::process::{Command, Stdio};
+
 use terminal::{Key, Modifiers, Session};
-use windows_common::{enter, powershell, start_powershell, wait_until};
+use windows_common::{
+    ARROWS_BEFORE_AND_AFTER_MODE_1, cmd, enter, powershell, start, start_powershell, wait_until,
+};
 
 const NONE: Modifiers = Modifiers { shift: false, ctrl: false, alt: false };
 const SHIFT: Modifiers = Modifiers { shift: true, ..NONE };
@@ -213,6 +218,25 @@ fn a_paste_reaches_a_program_that_asked_for_brackets_inside_them() {
     assert_eq!(got, "got 27 91 50 48 48 126 97 98 27 91 50 48 49 126");
 }
 
+// Bug: the window never learns a program's mode 1, so a program with VT input gets the arrows in the normal form.
+#[test]
+fn the_arrows_reach_a_program_that_set_mode_1_in_the_application_form() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = prompt_in(dir.path());
+    enter(&session, ARROWS_BEFORE_AND_AFTER_MODE_1);
+
+    for word in ["ready-normal", "ready-application"] {
+        wait_for_row(&session, word);
+        for key in [Key::Up, Key::Down, Key::Right, Key::Left] {
+            press(&session, key, NONE);
+        }
+        text(&session, "q");
+    }
+
+    wait_for_row(&session, "application 27 79 65 27 79 66 27 79 67 27 79 68");
+    assert_eq!(count(&session, "normal 27 91 65 27 91 66 27 91 67 27 91 68"), 1);
+}
+
 #[test]
 fn ctrl_c_interrupts_a_running_program() {
     let dir = tempfile::tempdir().unwrap();
@@ -226,4 +250,62 @@ fn ctrl_c_interrupts_a_running_program() {
     enter(&session, "\"aft\" + \"er\"");
 
     wait_for_row(&session, "after");
+}
+
+/// Set for the helpers' process; without it a helper is a test that does nothing.
+const CASE: &str = "TERMINAL_CTRL_C_CASE";
+/// The flag a restarted window and a window opened from another one are started with.
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
+
+#[test]
+fn helper_interrupts_ping_in_cmd() {
+    if std::env::var_os(CASE).is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (session, _events) = start(&cmd(), &["/d"], dir.path());
+    let folder = format!("{}>", dir.path().file_name().unwrap().to_str().unwrap());
+    let prompts = || rows(&session).iter().filter(|row| row.contains(&folder)).count();
+    wait_until("the prompt", || prompts() == 1);
+    enter(&session, "ping -t 127.0.0.1");
+    wait_until("a reply of ping", || rows(&session).iter().any(|row| row.contains("TTL=")));
+
+    press(&session, Key::Char('c'), CTRL);
+    wait_until("the prompt again", || prompts() == 2);
+}
+
+#[test]
+fn helper_interrupts_ping_in_powershell() {
+    if std::env::var_os(CASE).is_some() {
+        ctrl_c_interrupts_a_running_program();
+    }
+}
+
+fn run_in_a_process(helper: &str, flags: u32) {
+    let ran = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", helper])
+        .env(CASE, "1")
+        .creation_flags(flags)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+
+    let said = String::from_utf8_lossy(&ran.stdout);
+    assert!(ran.status.success() && said.contains("1 passed"), "{helper}: {said}");
+}
+
+#[test]
+fn a_process_in_a_console_group_as_usual_interrupts_a_program() {
+    run_in_a_process("helper_interrupts_ping_in_cmd", 0);
+    run_in_a_process("helper_interrupts_ping_in_powershell", 0);
+}
+
+#[test]
+fn a_process_in_a_group_of_its_own_interrupts_a_program_of_cmd() {
+    run_in_a_process("helper_interrupts_ping_in_cmd", CREATE_NEW_PROCESS_GROUP);
+}
+
+#[test]
+fn a_process_in_a_group_of_its_own_interrupts_a_program_of_powershell() {
+    run_in_a_process("helper_interrupts_ping_in_powershell", CREATE_NEW_PROCESS_GROUP);
 }

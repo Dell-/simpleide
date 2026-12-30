@@ -33,6 +33,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{EditorState, InputEvent, MoveToStart, RopeExt as _, TabSize};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use workbench::label_of;
 
 use crate::documents::{self, Document};
 use crate::follow;
@@ -89,7 +90,7 @@ impl TextItem {
     }
 
     fn name(&self) -> String {
-        documents::file_name(&self.document.path.borrow())
+        label_of(&documents::file_name(&self.document.path.borrow()))
     }
 }
 

@@ -2,7 +2,6 @@
 
 use std::collections::HashSet;
 use std::io;
-use std::process::Child;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -11,8 +10,9 @@ use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::future::{Either, select};
 use gpui_kit::BackgroundExecutor;
-use terminal::{HostLink, OPEN_LIMIT, StartError, host};
-use terminal_points::HostStart;
+use terminal::{HostLink, LinkWatch, OPEN_LIMIT, StartError, host};
+use terminal_points::{HostCommand, HostStart};
+use workbench::record;
 
 use crate::start_failed::{Failure, NoHost};
 
@@ -21,8 +21,10 @@ use crate::start_failed::{Failure, NoHost};
 const ANSWER_LEAD: Duration = Duration::from_millis(100);
 /// How often a start that waits for the take asks whether the window still takes starts.
 const ASK_OPEN_EVERY: Duration = Duration::from_millis(50);
+/// What a host that reads is given to close its connection, though the close's time is used up.
+const HOST_LETS_GO: Duration = Duration::from_millis(200);
 
-pub(crate) type StartHost = fn(HostStart<'_>) -> io::Result<Child>;
+pub(crate) type CommandOfHost = fn(HostStart<'_>) -> io::Result<HostCommand>;
 
 /// The UI thread locks `state` too: it is never held across a start of the host or an open.
 #[derive(Default)]
@@ -52,7 +54,27 @@ struct State {
     /// When the last host was there.
     there: Option<Instant>,
     starting: bool,
+    handing_over: bool,
+    /// Once the window closes: whether a tab waited for a take then, so that the close asked about that host.
+    closed: Option<bool>,
     told: Vec<UnboundedSender<bool>>,
+    /// Every link the window has had: a host that hangs may have lost its link, with its last session, long ago.
+    made: Vec<Made>,
+}
+
+struct Made {
+    link: Weak<HostLink>,
+    watch: LinkWatch,
+    /// The host's pid and start time, read while it answered; none where the system does not tell.
+    host: Option<(u32, u64)>,
+}
+
+impl Made {
+    fn new(link: &Arc<HostLink>) -> Made {
+        let pid = link.host_pid();
+        let host = record::process_start(pid).ok().map(|start| (pid, start));
+        Made { link: Arc::downgrade(link), watch: link.watch(), host }
+    }
 }
 
 /// The link taken from another window, held while a session the host listed has no `Session` that would keep it.
@@ -127,9 +149,25 @@ impl WindowHost {
     pub(crate) fn take_asked(&self, until: Instant) {
         let mut state = self.state();
         state.take = Some(PendingTake { asked: Instant::now(), until });
+        // What an earlier take found, which may have been of another host.
+        (state.gone, state.listed, state.taken_late) = (false, None, false);
         // Of an earlier take, which moved nothing: those sessions get their tabs again.
         state.unwanted.clear();
         state.tell();
+    }
+
+    /// A hand-over is open from `save` to `over`: no `Take` is written meanwhile.
+    pub(crate) fn set_handing_over(&self, handing_over: bool) {
+        self.state().handing_over = handing_over;
+    }
+
+    pub(crate) fn is_handing_over(&self) -> bool {
+        self.state().handing_over
+    }
+
+    /// Before the close ends anything: a take answered from now on leaves no link behind.
+    pub(crate) fn close_began(&self, tab_waits: bool) {
+        self.state().closed = Some(tab_waits);
     }
 
     pub(crate) fn host_gone(&self) {
@@ -148,7 +186,20 @@ impl WindowHost {
 
     /// The taken link is the window's link.
     pub(crate) fn taken_over(&self, link: Arc<HostLink>, listed: Vec<(u32, u32)>) {
+        let made = Made::new(&link);
         let mut state = self.state();
+        if let Some(tab_waited) = state.closed {
+            let unwanted = std::mem::take(&mut state.unwanted);
+            drop(state);
+            if tab_waited {
+                link.end_all();
+            } else {
+                // The other shells stay: the close asked about none of them.
+                unwanted.iter().filter(|one| listed.contains(one)).for_each(|&(session, _)| link.end(session));
+            }
+            return;
+        }
+        state.made.push(made);
         state.link = Arc::downgrade(&link);
         // A take that is no longer pending is one whose time was over.
         state.taken_late = state.take.is_none_or(|take| take.until < Instant::now());
@@ -189,6 +240,11 @@ impl WindowHost {
         self.state().taken_late
     }
 
+    /// The link that the window's next shell starts on.
+    pub(crate) fn current(&self) -> Option<Arc<HostLink>> {
+        self.state().link.upgrade()
+    }
+
     /// The link whose sessions wait to be attached; none without a take that succeeded.
     pub(crate) fn adopted(&self) -> Option<Arc<HostLink>> {
         self.state().adopted.as_ref().map(|adopted| adopted.link.clone())
@@ -201,6 +257,36 @@ impl WindowHost {
         adopted.without_session.remove(&session);
         if adopted.without_session.is_empty() {
             state.adopted = None;
+        }
+    }
+
+    /// The links that are still there. Held over a close, so that none is dropped before its host was told.
+    pub(crate) fn links(&self) -> Vec<Arc<HostLink>> {
+        self.state().made.iter().filter_map(|made| made.link.upgrade()).collect()
+    }
+
+    /// The deliberate end of the window's hosts: every shell is told to end, and a host that has not let go by
+    /// `deadline` is ended, unless `spared` says so of its pid and of whether its link is cut.
+    pub(crate) fn end_hosts(&self, deadline: Instant, spared: impl Fn(u32, bool) -> bool) {
+        // Also those made since the close began.
+        let links = self.links();
+        links.iter().for_each(|link| link.end_all());
+        let made = std::mem::take(&mut self.state().made);
+        let deadline = deadline.max(Instant::now() + HOST_LETS_GO);
+        for one in made {
+            if !one.watch.host_hangs(deadline) {
+                continue;
+            }
+            let Some((pid, start)) = one.host else { continue };
+            if spared(pid, one.watch.is_cut()) {
+                continue;
+            }
+            match record::end_process(pid, start) {
+                // A dropped link's host has mostly gone by itself.
+                Ok(record::Ended::Gone) => {}
+                Ok(_) => log::warn!("terminal host: the host did not end its shells and is ended"),
+                Err(error) => log::warn!("terminal host: the host was not ended: {error}"),
+            }
         }
     }
 
@@ -241,7 +327,7 @@ impl WindowHost {
     pub(crate) fn for_request(
         &self,
         launch: &dyn LaunchFacts,
-        start_host: StartHost,
+        host_command: CommandOfHost,
         env: &[(String, String)],
         pressed: Instant,
         open: &dyn Fn() -> bool,
@@ -266,11 +352,16 @@ impl WindowHost {
         if !host::socket_fits(&runtime) {
             return Err(self.fail(NoHost::PathTooLong(runtime)));
         }
-        let spawn = || start_host(HostStart { launch, runtime: &runtime, env });
+        let spawn = || {
+            let command = host_command(HostStart { launch, runtime: &runtime, env })?;
+            host::spawn(&command.program, &runtime, &command.env)
+        };
         match HostLink::start(&runtime, spawn, open) {
             Ok(link) => {
                 let (link, there) = (Arc::new(link), Instant::now());
+                let made = Made::new(&link);
                 let mut state = self.state();
+                state.made.push(made);
                 // A start that was under way at the take keeps its host to itself.
                 if !state.link.upgrade().is_some_and(|taken| !taken.is_lost() && !taken.is_taken()) {
                     state.link = Arc::downgrade(&link);

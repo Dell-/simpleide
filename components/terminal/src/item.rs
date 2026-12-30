@@ -45,7 +45,7 @@ impl TerminalItem {
         let folder = asked.files.folder.clone();
         let kept = asked.restores.is_some();
         let label = Label::new(Names::new(title.clone()).into());
-        let tab = cx.new(|cx| TerminalTab::new(label.clone(), window.silent(), asked, cx));
+        let tab = cx.new(|cx| TerminalTab::new(label.clone(), window.silent(), window.writer_gone(), asked, cx));
         let row = window.enlist(&title, &folder, &tab, &ended, by, ports.open_file);
         let _events = watch(&tab, row, &label, &window, ended, ports.notices, cx);
         // The count of the kept terminals has one more.

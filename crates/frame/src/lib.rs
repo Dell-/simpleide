@@ -9,6 +9,7 @@ mod kinds;
 mod notices_view;
 mod os;
 mod project_list;
+mod question_view;
 mod recent;
 pub mod registry;
 mod saved_choices;
@@ -37,6 +38,7 @@ pub mod test_support {
         AppWindow, DrawnLine, DrawnNotice, DrawnProject, SideSettled, OpenProjectButton, ShownNotice, ShownPopup,
         ShownProject, StartInstance, WindowSetup,
     };
+    pub use crate::question_view::Answerer;
     pub use crate::route::route;
     pub use crate::settings::test_support::{
         bottom_line, component_lines, component_switches, fail, key_caps, key_words, open_row_disabled, open_row_focus, open_row_lines, open_settings, restart_button,

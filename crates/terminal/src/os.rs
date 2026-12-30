@@ -17,14 +17,58 @@ mod program;
 mod shell_env;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+mod windows_access;
+#[cfg(any(windows, test))]
+mod windows_command;
+#[cfg(any(windows, test))]
+mod windows_elevation;
+#[cfg(windows)]
+mod windows_console;
+#[cfg(windows)]
+mod windows_helper;
 mod windows_shell;
-pub use host::{MACOS, close_inherited_descriptors, on_this_system, starts_shells};
+/// The host's transport, for the tests of the system whose own it is.
+#[cfg(feature = "test-support")]
+pub mod test_transport {
+    #[cfg(windows)]
+    pub use super::windows::socket::{Listener, Stream};
+    #[cfg(windows)]
+    pub use super::windows_helper::start_helper;
+    #[cfg(windows)]
+    pub use crate::host_pty::{ExitSignal, HostPty};
+    #[cfg(windows)]
+    pub use crate::host::TestShell;
+    #[cfg(windows)]
+    pub use super::windows_access::{
+        check_folder, give_socket_to_user, is_own_socket, same_sids, set_test_failing_call, test_group_in_force,
+        test_machine_number, test_witnesses,
+    };
+
+    #[cfg(windows)]
+    pub fn file_identity(path: &std::path::Path) -> Option<(u64, u64)> {
+        super::host::file_identity(path)
+    }
+
+    #[cfg(windows)]
+    pub fn is_self_or_gone(pid: u32) -> bool {
+        super::host::is_self_or_gone(pid)
+    }
+
+    #[cfg(windows)]
+    pub fn peer(stream: &Stream) -> std::io::Result<(u32, u32)> {
+        super::host::peer(stream)
+    }
+}
+pub use host::{MACOS, close_inherited_descriptors, folder_fault, on_this_system, starts_shells, window_rights};
 pub use windows_shell::{ShellCommand, shell_command, windows_shell};
 pub(crate) use windows_shell::shell_folder;
 pub(crate) use host::{
-    RuntimeFault, accept_until, check_runtime, file_identity, helper_problem, inheritance_lock, is_own_socket,
-    is_self_or_gone, keep_inherited_descriptors_from_children, on_stop_signals, path_bytes, path_from_bytes, peer,
-    peer_closed, raise_open_files, set_read_limit, set_write_limit, socket_fits,
+    CHILD_EVENT_TOKEN, READ_WRITE_TOKEN, RuntimeFault, accept_until, check_runtime, file_identity, helper_problem,
+    inheritance_lock, is_own_socket,
+    is_self_or_gone, keep_inherited_descriptors_from_children, on_stop_signals, pair_in, path_bytes,
+    path_from_bytes, peer, peer_closed, raise_open_files, set_read_limit,
+    set_write_limit, socket_fits,
 };
 
 #[cfg(feature = "test-support")]
@@ -89,6 +133,10 @@ pub(crate) use login::{missing_lang, shell_arguments};
 pub(crate) use program::running_system;
 pub(crate) use shell_env::ask_path;
 
+/// Only Windows hands "ignore Ctrl+C" down from a process to all it starts.
+#[cfg(not(windows))]
+pub(crate) fn heed_ctrl_c() {}
+
 /// Only Windows looks for the library that opens a pseudoterminal by its name.
 #[cfg(not(windows))]
 pub(crate) fn restrict_library_search() -> std::io::Result<()> {
@@ -109,13 +157,16 @@ pub(crate) fn shell_options(shell: &str, more_arguments: Vec<String>) -> std::io
 }
 
 #[cfg(unix)]
-pub(crate) use unix::{
-    Listener, Process, Stream, exit_status, is_executable, make_blocking, own_uid, spawn_detached,
-};
+pub use unix::HelperProcess;
+#[cfg(unix)]
+pub(crate) use unix::{Listener, Process, Stream, exit_status, is_executable, own_uid, spawn_detached};
+#[cfg(windows)]
+pub use windows_helper::HelperProcess;
+#[cfg(windows)]
+pub(crate) use windows_helper::spawn_detached;
 #[cfg(windows)]
 pub(crate) use windows::{
-    Listener, Process, Stream, exit_status, is_executable, make_blocking, own_uid, restrict_library_search,
-    spawn_detached,
+    Listener, Process, Stream, exit_status, heed_ctrl_c, is_executable, own_uid, restrict_library_search,
 };
 
 #[cfg(unix)]
@@ -155,15 +206,35 @@ mod unix {
         std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
     }
 
+    pub struct HelperProcess(Child);
+
+    impl HelperProcess {
+        pub fn id(&self) -> u32 {
+            self.0.id()
+        }
+
+        pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+            self.0.try_wait()
+        }
+
+        pub fn wait(&mut self) -> io::Result<ExitStatus> {
+            self.0.wait()
+        }
+
+        pub fn kill(&mut self) -> io::Result<()> {
+            self.0.kill()
+        }
+    }
+
     /// Starts `helper --runtime <runtime>` detached from the caller: its own session, so the window's terminal
     /// and its hang-up never reach it, and standard input, output and error to null, so it holds none of the app's pipes.
-    pub(crate) fn spawn_detached(helper: &Path, runtime: &Path, env: &[(String, String)]) -> io::Result<Child> {
+    pub(crate) fn spawn_detached(helper: &Path, runtime: &Path, env: &[(String, String)]) -> io::Result<HelperProcess> {
         let mut command = Command::new(helper);
         command.envs(env.iter().map(|(name, value)| (name, value)));
         command.arg("--runtime").arg(runtime).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         // SAFETY: `setsid` is async-signal-safe and uses no memory of the parent.
         unsafe { command.pre_exec(|| setsid().map(|_| ()).map_err(io::Error::from)) };
-        command.spawn()
+        command.spawn().map(HelperProcess)
     }
 
     /// The status the host reported for a shell (its exit code, or 128 plus the signal that killed it) as the system's
@@ -174,12 +245,6 @@ mod unix {
             129..=255 => Some(ExitStatus::from_raw(status - 128)),
             _ => None,
         }
-    }
-
-    /// Makes the terminal's master side one a thread can block on. `alacritty_terminal` makes it non-blocking; the
-    /// flag belongs to the open file, so every copy of it changes.
-    pub(crate) fn make_blocking(pty: &tty::Pty) -> io::Result<()> {
-        Ok(fcntl_setfl(pty.file(), fcntl_getfl(pty.file())? - OFlags::NONBLOCK)?)
     }
 
     /// What runs behind a shell that holds its terminal, read in the process folder `root` (`/proc` in production): the
@@ -333,6 +398,13 @@ mod unix {
 
         pub fn pid(&self) -> u32 {
             self.pid.as_raw_nonzero().get() as u32
+        }
+
+        /// Makes the terminal's master side one a thread can block on, and gives the terminal back.
+        /// `alacritty_terminal` makes it non-blocking; the flag belongs to the open file, so every copy of it changes.
+        pub fn make_blocking(&mut self, pty: tty::Pty) -> io::Result<tty::Pty> {
+            fcntl_setfl(&self.master, fcntl_getfl(&self.master)? - OFlags::NONBLOCK)?;
+            Ok(pty)
         }
 
         pub fn master(&self) -> &File {

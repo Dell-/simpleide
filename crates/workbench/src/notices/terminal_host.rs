@@ -26,6 +26,8 @@ pub enum RuntimeFault<'a> {
     PathTooLong(&'a Path),
     /// No home is known, so there is no folder to name.
     NoHome,
+    OpenToOthers(&'a Path),
+    Link(&'a Path),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,6 +37,9 @@ pub enum HostLaunchFault<'a> {
     HelperUnusable,
     Runtime(RuntimeFault<'a>),
     NotOnThisSystem,
+    StartedAsAdministrator,
+    /// Windows did not say whether the window runs as administrator.
+    CannotTellRights,
 }
 
 /// Why the window's terminal host did not start.
@@ -82,6 +87,14 @@ pub fn host_cannot_run(fault: HostLaunchFault, home: Option<&Path>) -> (String, 
         HostLaunchFault::NotOnThisSystem => {
             ("this system has no terminal host yet".into(), "The terminals work, but a restart or an update ends them.".into())
         }
+        HostLaunchFault::StartedAsAdministrator => (
+            "simple-ide runs as administrator".into(),
+            restart_ends_them("To keep them, close simple-ide and open it without administrator rights."),
+        ),
+        HostLaunchFault::CannotTellRights => (
+            "Windows did not say whether simple-ide runs as administrator".into(),
+            restart_ends_them("Close simple-ide and open it again."),
+        ),
         HostLaunchFault::Runtime(fault) => {
             let words = runtime_words(fault, |folder| display_path(folder, home));
             (words.reason.text, restart_ends_them(&format!("{}, then restart simple-ide.", words.action.text)))
@@ -90,16 +103,20 @@ pub fn host_cannot_run(fault: HostLaunchFault, home: Option<&Path>) -> (String, 
     (reason, fix)
 }
 
+/// The subject of a notice's title for the terminals of `labels`, at least one.
+fn which_are(labels: &[String]) -> String {
+    match labels {
+        [label] => format!("{label} is"),
+        _ => format!("{} terminals are", labels.len()),
+    }
+}
+
 impl Notice {
     /// For the kept terminals that a restart has not brought back yet; `labels` are their titles, at least one.
     pub fn terminals_not_back(labels: &[String]) -> Notice {
-        let which = match labels {
-            [label] => format!("{label} is"),
-            _ => format!("{} terminals are", labels.len()),
-        };
         Notice {
             id: 0,
-            title: format!("{which} not back yet: the terminals' background process does not answer."),
+            title: format!("{} not back yet: the terminals' background process does not answer.", which_are(labels)),
             detail: "The computer may be overloaded, or that process may be stuck. Try Again tries now.".into(),
             path: None,
             detail_path: None,
@@ -108,16 +125,26 @@ impl Notice {
 
     /// For the kept terminals that a take left with the window that restarted; `labels` are their titles, at least one.
     pub fn terminals_in_old_window(labels: &[String]) -> Notice {
-        let which = match labels {
-            [label] => format!("{label} is"),
-            _ => format!("{} terminals are", labels.len()),
-        };
         Notice {
             id: 0,
-            title: format!("{which} still in the old window: the terminals' background process did not answer."),
+            title: format!("{} still in the old window: the terminals' background process did not answer.", which_are(labels)),
             detail: "The computer may be overloaded, or that process may be stuck. Try Again moves them here, and the \
                      old window closes."
                 .into(),
+            path: None,
+            detail_path: None,
+        }
+    }
+
+    /// As `terminals_in_old_window`, where that window has ended.
+    pub fn terminals_not_taken(labels: &[String]) -> Notice {
+        let them = if labels.len() == 1 { "it" } else { "them" };
+        Notice {
+            id: 0,
+            title: format!("{} not back yet: the terminals' background process did not answer.", which_are(labels)),
+            detail: format!(
+                "The computer may be overloaded, or that process may be stuck. Try Again brings {them} back."
+            ),
             path: None,
             detail_path: None,
         }
@@ -232,6 +259,14 @@ fn runtime_words(fault: RuntimeFault, show: impl Fn(&Path) -> String) -> Runtime
             Sentence::plain("Set the HOME variable to your home folder"),
             false,
         ),
+        RuntimeFault::OpenToOthers(folder) => {
+            let folder = show(folder);
+            (Sentence::around("other users of this computer can open ", &folder, ""), delete(&folder), true)
+        }
+        RuntimeFault::Link(folder) => {
+            let folder = show(folder);
+            (Sentence::around("", &folder, " is a link to another place"), delete(&folder), true)
+        }
     };
     RuntimeWords { reason, action, try_again_helps }
 }
@@ -282,6 +317,27 @@ mod tests {
                 L::Runtime(R::NoHome),
                 "Background terminals cannot run: the home folder is unknown.",
                 "The terminals work, but a restart or an update ends them. Set the HOME variable to your home folder, then restart simple-ide.",
+            ),
+            (
+                L::StartedAsAdministrator,
+                "Background terminals cannot run: simple-ide runs as administrator.",
+                "The terminals work, but a restart or an update ends them. To keep them, close simple-ide and open it \
+                 without administrator rights.",
+            ),
+            (
+                L::CannotTellRights,
+                "Background terminals cannot run: Windows did not say whether simple-ide runs as administrator.",
+                "The terminals work, but a restart or an update ends them. Close simple-ide and open it again.",
+            ),
+            (
+                L::Runtime(R::OpenToOthers(run)),
+                "Background terminals cannot run: other users of this computer can open /run/user/1000/simple-ide.",
+                delete,
+            ),
+            (
+                L::Runtime(R::Link(run)),
+                "Background terminals cannot run: /run/user/1000/simple-ide is a link to another place.",
+                delete,
             ),
         ];
         for (fault, first, second) in rows {
@@ -400,6 +456,8 @@ mod tests {
                 (R::AnotherUsers(path), true),
                 (R::Refused(path, "Permission denied"), true),
                 (R::PathTooLong(path), false),
+                (R::OpenToOthers(path), true),
+                (R::Link(path), true),
             ];
             for (fault, second_line_shows_it) in rows {
                 let notice = Notice::cannot_start_terminal(TerminalStartFault::Runtime(fault));

@@ -228,7 +228,7 @@ impl AppWindow {
                 None => Found::Nothing,
             };
             let committed = match pending {
-                Some(pending) => pending.committed(cx.background_executor().clone()).await,
+                Some(pending) => pending.claimed(&this, cx).await,
                 None => None,
             };
             // One update: the parts have their state before any item of the layout is brought back.

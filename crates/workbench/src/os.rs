@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
+#[cfg(windows)]
+mod windows;
+
 use crate::places::RuntimeDirError;
 use crate::shortcuts::System;
 
@@ -23,6 +26,14 @@ impl System {
 /// The environment variable that names the user's home.
 pub(crate) const HOME_VARIABLE: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 
+/// The home that a shown path may be shortened to `~` against. None on Windows: `~` cannot be pasted into Explorer.
+pub fn home_to_shorten(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    var("HOME").filter(|_| !cfg!(windows)).map(PathBuf::from)
+}
+
+/// The app's own folder in the user's home.
+pub(crate) const APP_HOME: &str = ".simple-ide";
+
 /// The per-user state folder (`<state home>/simple-ide`) from an injected environment; `None` where there is
 /// no home. Unix: an absolute `XDG_STATE_HOME`, else `$HOME/.local/state`.
 #[cfg(unix)]
@@ -32,10 +43,10 @@ pub(crate) fn state_dir(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBu
     Some(state_home.join("simple-ide"))
 }
 
-/// Other systems have no arm: what the app keeps there lies in `Places::prepare_app_home`.
-#[cfg(not(unix))]
-pub(crate) fn state_dir(_env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    None
+/// On Windows the app's own folder, where its other data lies already.
+#[cfg(windows)]
+pub(crate) fn state_dir(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    absolute_var(env, HOME_VARIABLE).map(|home| home.join(APP_HOME))
 }
 
 /// Create `dir` and the parents that are missing; every folder it creates gets mode 0700 (unix). A folder that
@@ -161,9 +172,17 @@ pub(crate) fn prepare_runtime_dir(dir: &Path) -> Result<(), RuntimeDirError> {
     prepare_runtime_dir_as(dir, user_id()?)
 }
 
-#[cfg(not(unix))]
-pub(crate) fn prepare_runtime_dir(_dir: &Path) -> Result<(), RuntimeDirError> {
-    Err(RuntimeDirError::NotBuilt)
+/// The runtime folder ready for use as the current user: made with a list of the user alone when missing. One that is
+/// there is not repaired: `terminal` says whether it is fit.
+#[cfg(windows)]
+pub(crate) fn prepare_runtime_dir(dir: &Path) -> Result<(), RuntimeDirError> {
+    windows::make_runtime_folder(dir).map_err(|source| io_error(dir.to_path_buf(), source))?;
+    // A junction is a link to `symlink_metadata`, so it is no folder here.
+    let meta = fs::symlink_metadata(dir).map_err(|source| io_error(dir.to_path_buf(), source))?;
+    if !meta.is_dir() {
+        return Err(RuntimeDirError::NotAFolder(dir.to_path_buf()));
+    }
+    Ok(())
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -202,7 +221,6 @@ fn prepare_runtime_dir_as(dir: &Path, uid: u32) -> Result<(), RuntimeDirError> {
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|source| io_error(dir.to_path_buf(), source))
 }
 
-#[cfg(unix)]
 fn io_error(path: PathBuf, source: io::Error) -> RuntimeDirError {
     RuntimeDirError::Io { path, source }
 }
@@ -213,6 +231,82 @@ pub(crate) enum Sameness {
     Alive,
     Gone,
     CannotTell,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    Signalled,
+    Gone,
+    CannotTell,
+}
+
+/// `record::end_process` with the check of the process as an argument (a test gives another one).
+pub(crate) fn end_process(pid: u32, start: u64, same: impl Fn(u32, u64) -> Sameness) -> io::Result<Ended> {
+    // 0 and the numbers over `i32::MAX` name groups or nobody to the system's calls, 1 is the system's own.
+    let Some(id) = i32::try_from(pid).ok().filter(|&id| id > 1 && pid != std::process::id()) else {
+        return Err(io::ErrorKind::InvalidInput.into());
+    };
+    signal_to_end(id, || same(pid, start))
+}
+
+/// SIGTERM, then SIGCONT so that a stopped process gets to act on it.
+#[cfg(target_os = "linux")]
+fn signal_to_end(id: i32, same: impl Fn() -> Sameness) -> io::Result<Ended> {
+    use rustix::io::Errno;
+    use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
+    let Some(id) = Pid::from_raw(id) else { return Ok(Ended::Gone) };
+    // Opened before the check, so the check and both signals mean one process. No `kill` where this cannot be had: the
+    // pid may be another process by then.
+    let process = match pidfd_open(id, PidfdFlags::empty()) {
+        Ok(process) => process,
+        Err(Errno::SRCH) => return Ok(Ended::Gone),
+        Err(_) => return Ok(Ended::CannotTell),
+    };
+    match same() {
+        Sameness::Alive => {}
+        Sameness::Gone => return Ok(Ended::Gone),
+        Sameness::CannotTell => return Ok(Ended::CannotTell),
+    }
+    match pidfd_send_signal(&process, Signal::TERM) {
+        Ok(()) => {}
+        Err(Errno::SRCH) => return Ok(Ended::Gone),
+        Err(error) => return Err(error.into()),
+    }
+    // It may have ended already.
+    let _ = pidfd_send_signal(&process, Signal::CONT);
+    Ok(Ended::Signalled)
+}
+
+/// SIGTERM, then SIGCONT so that a stopped process gets to act on it. macOS has no handle to a process, so each signal
+/// follows its own check with nothing between.
+#[cfg(target_os = "macos")]
+fn signal_to_end(id: i32, same: impl Fn() -> Sameness) -> io::Result<Ended> {
+    let send = |signal| {
+        match same() {
+            Sameness::Alive => {}
+            Sameness::Gone => return Ok(Ended::Gone),
+            Sameness::CannotTell => return Ok(Ended::CannotTell),
+        }
+        // SAFETY: takes two numbers and writes nothing.
+        if unsafe { libc::kill(id, signal) } == 0 {
+            return Ok(Ended::Signalled);
+        }
+        // The same number on macOS and Linux; std gives it no `ErrorKind`.
+        const ESRCH: i32 = 3;
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(ESRCH) { Ok(Ended::Gone) } else { Err(error) }
+    };
+    let ended = send(libc::SIGTERM)?;
+    if ended == Ended::Signalled {
+        // It may have ended already.
+        let _ = send(libc::SIGCONT);
+    }
+    Ok(ended)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn signal_to_end(_id: i32, _same: impl Fn() -> Sameness) -> io::Result<Ended> {
+    Ok(Ended::CannotTell)
 }
 
 /// The process `pid` is the one that started at `start`, in the unit of `process_start`.

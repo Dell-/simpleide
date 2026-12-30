@@ -31,6 +31,11 @@ const INITIAL: [&str; 14] = [
     ".cursor",
     ".windsurf",
 ];
+/// How many of `INITIAL` each release of it had, the oldest first: names are only ever added, at the end.
+const RELEASES: [usize; 2] = [6, INITIAL.len()];
+/// The line of the global file that says which release of `INITIAL` its rows know. Not one of `HideList::KEYS`: an older
+/// program carries it along.
+const DEFAULTS: &str = "defaults";
 
 /// Why a row is drawn as a hidden one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +122,48 @@ impl HideList {
             }
         }
         (list, refused)
+    }
+
+    /// The list of the global file's lines, which hold all its rows: the names that a later release of the initial list
+    /// brought come on top, once. One that the user took off since stays off.
+    pub fn from_global_lines(lines: &[(String, Vec<u8>)]) -> (Self, Vec<String>) {
+        let (mut list, refused) = Self::from_lines(lines);
+        let initial = Self::initial().rows;
+        let known = Self::release_of(lines).unwrap_or_else(|| {
+            // Written before the line was: a list with first names and none of the later ones is as old as they are. One
+            // with none at all was emptied by the user.
+            let has = |rows: &[HideRow]| rows.iter().any(|row| list.row(&row.rule).is_some());
+            let (first, later) = initial.split_at(RELEASES[0]);
+            if has(first) && !has(later) { 1 } else { RELEASES.len() }
+        });
+        let from = known.checked_sub(1).map_or(0, |at| RELEASES.get(at).copied().unwrap_or(INITIAL.len()));
+        for row in initial.into_iter().skip(from) {
+            if list.row(&row.rule).is_none() {
+                list.rows.push(row);
+            }
+        }
+        (list, refused)
+    }
+
+    fn release_of(lines: &[(String, Vec<u8>)]) -> Option<usize> {
+        let values = lines.iter().filter(|(key, _)| key == DEFAULTS);
+        values.filter_map(|(_, value)| std::str::from_utf8(value).ok()?.parse().ok()).max()
+    }
+
+    /// What the global file is once `self` stands in place of its list: the lines of a newer version are kept.
+    pub fn global_lines(&self, file: &[(String, Vec<u8>)]) -> Vec<(String, Vec<u8>)> {
+        let release = Self::release_of(file).map_or(RELEASES.len(), |release| release.max(RELEASES.len()));
+        let mut lines = self.lines_over(file);
+        lines.retain(|(key, _)| key != DEFAULTS);
+        lines.push((DEFAULTS.to_owned(), release.to_string().into_bytes()));
+        lines
+    }
+
+    /// Its lines, then those of `file` that are not a list's own.
+    pub fn lines_over(&self, file: &[(String, Vec<u8>)]) -> Vec<(String, Vec<u8>)> {
+        let mut lines = self.lines();
+        lines.extend(file.iter().filter(|(key, _)| !Self::KEYS.contains(&key.as_str())).cloned());
+        lines
     }
 
     /// The lines of its file, sorted, so that two people's changes meet in few places.

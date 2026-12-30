@@ -1,4 +1,4 @@
-Contract version: 13
+Contract version: 14
 
 # Writing a component for simple-ide
 
@@ -26,13 +26,13 @@ and the guide is stale (AR-15, MC-11).
   `[package]`, `[lib]` (`test = false`, `doctest = false`) and dependency lines of `components/sample/Cargo.toml`
   (MC-10).
 
-## 3. The contract (version 13)
+## 3. The contract (version 14)
 
 The contract is the crate `crates/contract`; its version is `contract::VERSION`, raised by a change
 an existing component must react to.
 
 - **The descriptor**: a `pub const COMPONENT: contract::Component` that the crate publishes. Its fields: `id`; `name` (its name in words); `icon` (the kit's `IconName`);
-  `written_for` (write the number, `13` for this version, as the sample does; the conformance module fails on a
+  `written_for` (write the number, `14` for this version, as the sample does; the conformance module fails on a
   difference, and MC-11 refuses the constant `VERSION` in the sample); `keeps` (the
   version of what the component keeps alive across an update, so that the manifest can name it: `None` unless it has
   such a thing; Terminal and Background terminals name the host's protocol); `requires` and `replaces` (section 4); `contributes` (section 5); `start`.
@@ -40,7 +40,7 @@ an existing component must react to.
   `&dyn contract::LaunchFacts` before GPUI starts. It may inspect file metadata. It starts no process, opens no connection, reads no file
   contents, writes nothing and uses no GPUI. Ask the launch facts for an ordinary helper filename. An empty path
   means unavailable. Stop before lookup and do not use it as a base or try the working directory or search path.
-  Return `CannotRun { reason, fix, not_on_this_system }` to explain the failed prerequisite and how the user can fix
+  Return `CannotRun { reason, fix, not_on_this_system, said_at_start }` to explain the failed prerequisite and how the user can fix
   it. `not_on_this_system` is `true` only where the part is not built for the system it runs on; for a part that gives
   `TerminalService` the window then shows, at the launch and at a request for a terminal, its own notice with a button
   that reports it, in place of `reason` and `fix`. Write
@@ -50,6 +50,9 @@ an existing component must react to.
   `start`.
   A part is not asked while a part it needs is off. `not_on_this_system` of a part that gives no `TerminalService`
   brings no notice at all: the page Components of Settings says "Cannot run on this system".
+  `said_at_start` is `true` for what the user can repair. `false` brings no notice at the launch: a choice of the user,
+  the way their account is set up or an unknown is said only in Settings, Components, as "Cannot run: {reason}" with
+  `fix` below it. It changes nothing where `not_on_this_system` is `true`.
 - **`start`**: `fn(&mut Start)`; it gives the component's contributions with `Start::contribute::<P>(value)` and does
   nothing else at launch. Read injected launch facts through `Start::facts()`
   for the app home, the runtime folder and environment values: `var` gives one, `vars` the whole captured
@@ -210,7 +213,7 @@ an existing component must react to.
 
 ## 6. Offering a point of its own
 
-The File tree hosts the first point, `file_tree_points::FolderMenu` (section 5), and `file_tree_points::FileIcon` (section 5). The Terminal hosts `terminal_points::ShellHost`: a `HostProgram { component, start }`, the program beside the window that runs its shells; the first contribution counts, and with none a shell runs in the window (`components/terminal-host`). It hosts `terminal_points::ShellVariables`: a maker, called once per window, of the variables each new shell gets; every program there reads them, so no secret goes in. The Editor hosts the second, `editor_points::ShownFile`: a maker, called once per window, of a listener that hears a `ShownState`: the file on screen with its selection, a hidden one by its path only, or nothing (contributors: `components/claude-ide`, `components/file-tree`, `components/agent-tools`). It hosts a third, `editor_points::Highlighter` (crate `components/editor/points`, package `editor-points`): `{ name, files: FileTypes { names, extensions }, make: fn() -> Box<dyn LineHighlight> }` colours one line at a
+The File tree hosts the first point, `file_tree_points::FolderMenu` (section 5), and `file_tree_points::FileIcon` (section 5). The Terminal hosts `terminal_points::ShellHost`: a `HostProgram { component, command }`, where `command` answers a `HostCommand { program, env }`: the program beside the window that runs its shells, which the Terminal starts; the first contribution counts, and with none a shell runs in the window (`components/terminal-host`). It hosts `terminal_points::ShellVariables`: a maker, called once per window, of the variables each new shell gets; every program there reads them, so no secret goes in. The Editor hosts the second, `editor_points::ShownFile`: a maker, called once per window, of a listener that hears a `ShownState`: the file on screen with its selection, a hidden one by its path only, or nothing (contributors: `components/claude-ide`, `components/file-tree`, `components/agent-tools`). It hosts a third, `editor_points::Highlighter` (crate `components/editor/points`, package `editor-points`): `{ name, files: FileTypes { names, extensions }, make: fn() -> Box<dyn LineHighlight> }` colours one line at a
 time (`initial`, `line(text, state, spans) -> state`; the spans ascending, not overlapping, on character boundaries,
 their `class` one of the 16 of `editor_points::class`, an unknown one plain). For a file it names, it replaces the
 Editor's built-in language in the text tab, the large view and Compare; an exact name beats an extension, a longer
@@ -246,9 +249,26 @@ The new window reads the record the restart file names and, once it has removed 
 started part that saved and `takes`, before it brings the kept layout back, so that a kind's `restore` finds the state.
 `Adopted` holds the saved text, the recorded processes that may still run and the two deadlines. The `Placement` given to `adopt`
 takes tabs for the part's `kind` as long as the window lives: it has room for every tab, also in a hidden panel, and it
-follows the window into another folder. The record is deleted after `adopt` was called; a restart file that cannot be
-removed, or a folder that does not open, leaves the record and calls nothing. A point to offer what a crash left
-(`Leftovers`) is not built yet.
+follows the window into another folder. The record is claimed before `adopt` is called: a record that the old window has
+taken back is not adopted. A restart file that cannot be removed, or a folder that does not open, leaves the record and
+calls nothing. `Adopted.writer_gone` says that the window that saved the state had ended when this one took it over; its deadlines
+then count from the claim, and a record whose process a living window holds, or may hold, is not adopted. `Adopted.writer` is that
+window's pid and start time; it may end later than `writer_gone` was asked.
+
+`state` answers what the window holds now, for its record while it works; unlike `save` it changes nothing and may be
+asked at every draw, from memory alone: no file, no process, no wait. `waits` names, under the same rule, the adopted
+processes that a tab of this window still waits for; it is `None` for a part whose `adopt` leaves nothing waiting.
+`kept_running` gives the words for so many of the part's programs, or for a number that is not known ("2 terminals kept
+running").
+
+For what a gone window left, `left` answers for a saved state and one recorded process (`LeftState`, with the
+`launch` facts of the window that asks, for a part that has heard no ports of it): how many run (`count`, none when
+that is not known), one `LeftRow` each (`label`; `detail`, a program's name, drawn in the mono font; `note`, muted words
+after it), and `stays`, why this launch cannot bring them back, as the first half of a sentence. `unowned`, given the
+same `launch` facts, gives the
+part's programs that no record names, one `UnownedLeft` per folder. Both are `None` for a part whose programs end with
+their window.
+The offer of what a crash left, which asks them, is not built yet.
 `WorkItem::busy_probe` tells the frame what closing an item would end, off the UI thread; an item that holds no program
 leaves it at `None`.
 
@@ -425,3 +445,7 @@ Its second contribution is one `file_tree_points::FolderMenu` entry (section 5):
   starts the new program (`NewWindow`) and gets how it ended (`Restarted`); a part that restarts calls it instead of
   `begin`, `done` and `failed`. `RestartFacts::got_worse` compares the facts shown with those of the press. A part whose
   `impact` answered `Kept` has to save a state while its kind holds a program, or the restart does not begin (section 7).
+- **Version 14**: write `written_for: 14`. `WindowStatePart` has `state`, `left`, `unowned`, `waits` and
+  `kept_running`, the new `LeftState` holds `launch`, `unowned` is given it too, and `Adopted` has `writer_gone` and `writer` (section 7).
+  `CannotRun` has `said_at_start`; a part with a launch check writes `true`, unless nobody can repair what it says
+  (section 3).

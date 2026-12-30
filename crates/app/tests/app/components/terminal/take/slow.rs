@@ -4,6 +4,7 @@ use std::io::{Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ::terminal::protocol::{Message, encode};
 
@@ -28,6 +29,10 @@ pub(super) enum Data {
 struct Ways {
     data: Data,
     hold_take: bool,
+    /// The host's answer to a `Take` does not reach the window.
+    hold_answer: bool,
+    /// The window's connection is closed where the answer to its `Take` would reach it.
+    drop_answer: bool,
     /// The one session whose data connections are closed at once.
     refused: Option<u32>,
     kept: Vec<u32>,
@@ -76,6 +81,23 @@ impl Relay {
 
     pub(super) fn hold_take(&self, hold: bool) {
         self.ways.lock().unwrap().hold_take = hold;
+    }
+
+    pub(super) fn hold_answer(&self) {
+        self.ways.lock().unwrap().hold_answer = true;
+    }
+
+    /// From a thread of its own: a window's close holds the test's thread.
+    pub(super) fn release_answer_after(&self, wait: Duration) {
+        let ways = self.ways.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(wait);
+            ways.lock().unwrap().hold_answer = false;
+        });
+    }
+
+    pub(super) fn drop_answer(&self) {
+        self.ways.lock().unwrap().drop_answer = true;
     }
 
     pub(super) fn takes(&self) -> usize {
@@ -145,6 +167,8 @@ fn serve(mut client: UnixStream, host: &Path, ways: &Arc<Mutex<Ways>>) {
     }
     let (mut from, mut to) = (server.try_clone().unwrap(), client.try_clone().unwrap());
     let answers = ways.clone();
+    let took = Arc::new(AtomicBool::new(false));
+    let answering = took.clone();
     std::thread::spawn(move || {
         let mut buffer = [0; 16 * 1024];
         let mut noted = false;
@@ -160,6 +184,14 @@ fn serve(mut client: UnixStream, host: &Path, ways: &Arc<Mutex<Ways>>) {
                 drop(ways);
                 std::thread::sleep(Duration::from_millis(10));
             }
+            if answering.load(Ordering::SeqCst) {
+                if answers.lock().unwrap().drop_answer {
+                    break;
+                }
+                while answers.lock().unwrap().hold_answer {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
             if to.write_all(&buffer[..count]).is_err() {
                 break;
             }
@@ -172,6 +204,7 @@ fn serve(mut client: UnixStream, host: &Path, ways: &Arc<Mutex<Ways>>) {
     while let Ok(count @ 1..) = client.read(&mut buffer) {
         if buffer[..count] == take[..] {
             ways.lock().unwrap().takes += 1;
+            took.store(true, Ordering::SeqCst);
         }
         while buffer[..count] == take[..] && ways.lock().unwrap().hold_take {
             std::thread::sleep(Duration::from_millis(10));

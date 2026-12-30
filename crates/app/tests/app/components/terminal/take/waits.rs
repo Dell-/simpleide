@@ -2,9 +2,14 @@
 
 use contract::{TerminalError, Tone};
 
+use std::process::{Child, Command};
+
+use super::closed::window_without_the_answer;
+use super::crashed::{not_taken, not_taken_notice};
 use super::pressed::{through, waiting};
-use super::slow::Relay;
-use super::words::after_the_first_second;
+use super::slow::{Relay, assert_attached};
+use super::words::{after_the_first_second, click};
+use super::super::deliberate_end::kept;
 use super::*;
 
 pub(super) fn in_old_window(tab: &str) -> [String; 2] {
@@ -29,6 +34,203 @@ fn assert_both_tabs_wait_for_the_old_window(new: &Fixture, cx: &mut TestAppConte
     let both = "2 terminals are still in the old window: the terminals' background process did not answer.";
     assert_eq!(titles, [both]);
     assert_info(new, cx);
+}
+
+fn waited_for(app: &Fixture, cx: &mut TestAppContext) -> Vec<u32> {
+    let waits = WINDOW_STATE.waits.expect("Terminal says what its tabs wait for");
+    cx.update(|cx| waits(app.app.read(cx).parts(), cx))
+}
+
+// Breaks (bug): a host that no tab waits for, so never asked about; one that a tab still waits for, asked about.
+#[gpui_kit::test]
+fn the_old_host_is_waited_for_while_a_tab_waits_for_the_old_window(cx: &mut TestAppContext) {
+    let user = User::new();
+    user.init(cx);
+    let (old, line) = two_tabs(&user, cx);
+    let (new, take) = given_alive(&old, &unreachable_line(&user, &old, &line), &[old.host], cx);
+    finish(&new, take, cx);
+    assert_both_tabs_wait_for_the_old_window(&new, cx);
+    assert_eq!(waited_for(&new, cx), [old.host]);
+
+    new.close_tab("sh 1", cx);
+    assert_eq!(waited_for(&new, cx), [old.host]);
+    new.close_tab("sh 2", cx);
+    assert_eq!(waited_for(&new, cx), [0u32; 0]);
+}
+
+// Breaks (bug): the old host waited for by tabs that are gone with their folder.
+#[gpui_kit::test]
+fn after_another_folder_is_opened_no_host_is_waited_for(cx: &mut TestAppContext) {
+    let user = User::new();
+    user.init(cx);
+    let (old, line) = two_tabs(&user, cx);
+    let (new, take) = given_alive(&old, &unreachable_line(&user, &old, &line), &[old.host], cx);
+    finish(&new, take, cx);
+    assert_both_tabs_wait_for_the_old_window(&new, cx);
+
+    std::fs::remove_dir_all(&old.folder).unwrap();
+    new.wait_until("the folder to be gone", cx, |new, cx| new.is_gone(cx));
+    let (_guard, other) = dir();
+    new.click("open-folder-gone", cx);
+    new.choose(&other, cx);
+    new.wait_for_shells(cx);
+    assert_eq!(waited_for(&new, cx), [0u32; 0]);
+}
+
+// Breaks (bug): a host that has its tabs, still said to be waited for.
+#[gpui_kit::test]
+fn a_host_that_was_taken_is_waited_for_no_more(cx: &mut TestAppContext) {
+    let user = User::new();
+    user.init(cx);
+    let (old, line) = two_tabs(&user, cx);
+    let (new, take) = given_alive(&old, &line.encode(), &[old.host], cx);
+    finish(&new, take, cx);
+    new.wait_for_shells(cx);
+    assert_eq!(waited_for(&new, cx), [0u32; 0]);
+}
+
+// Breaks (bug): the host of a take with no answer asked about while a tab still waits for its shell, or never after.
+#[gpui_kit::test]
+fn the_host_of_a_take_without_an_answer_is_waited_for_until_its_last_tab_closes(cx: &mut TestAppContext) {
+    let kept = kept(cx);
+    let (new, _take, relay) = window_without_the_answer(&kept, cx);
+    assert_eq!(waited_for(&new, cx), [relay.line.host_pid]);
+
+    // `Fixture::close_tab` waits for every terminal's shell.
+    let label = &relay.line.sessions[0].label;
+    let tab = new.numbered("tab", label, cx);
+    new.hover(tab, cx);
+    new.frame(cx);
+    let close = new.numbered("close", label, cx);
+    cx.update_window(new.window.into(), |_, window, cx| window.click(close, cx)).unwrap();
+    cx.run_until_parked();
+    // A tab whose shell is not back yet may run anything, so its close asks; the answer comes from another thread.
+    new.wait_tab_question(cx);
+    press(&new, "close-confirm-accept", cx);
+    assert_eq!(new.tabs(cx), [""; 0]);
+    assert_eq!(waited_for(&new, cx), [0u32; 0]);
+}
+
+/// A process that stands for the old window; it is ended with the guard.
+struct Writer(Child);
+
+impl Writer {
+    fn new() -> Self {
+        Self(Command::new("sleep").arg("600").env_clear().spawn().unwrap())
+    }
+
+    fn process(&self) -> Process {
+        let pid = self.0.id();
+        Process { pid, start: workbench::record::process_start(pid).unwrap() }
+    }
+
+    fn end(&mut self) {
+        self.0.kill().unwrap();
+        self.0.wait().unwrap();
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Two kept tabs whose take was not answered, of an old window that lives as long as `writer`.
+fn waiting_for_a_writer(old: &Old, line: &StateLine, writer: &Writer, cx: &mut TestAppContext) -> Fixture {
+    let new = window_only(cx, None);
+    let given = adopted(&line.encode(), &[old.host], Duration::from_secs(4));
+    let take = adopt(&new, Adopted { writer: writer.process(), ..given }, cx);
+    open_folder(&new, &old.folder, cx);
+    new.wait_until("the kept tabs", cx, |new, cx| new.tabs(cx) == ["sh 1", "sh 2"]);
+    finish(&new, take, cx);
+    assert_both_tabs_wait_for_the_old_window(&new, cx);
+    new
+}
+
+/// Past two looks at the processes that a waiting tab depends on.
+fn two_looks(app: &Fixture, cx: &mut TestAppContext) {
+    for _ in 0..2 {
+        advance(cx, 10_000);
+    }
+    app.frame(cx);
+}
+
+// Breaks (bug): a tab that goes on naming a window that has died, with no word that its programs outlive a close.
+#[gpui_kit::test]
+fn a_waiting_tab_stops_naming_an_old_window_that_ends(cx: &mut TestAppContext) {
+    let user = User::new();
+    user.init(cx);
+    let (old, line) = two_tabs(&user, cx);
+    let mut writer = Writer::new();
+    let stopped = Stopped::pid(old.host);
+    let new = waiting_for_a_writer(&old, &line, &writer, cx);
+
+    two_looks(&new, cx);
+    assert_eq!(new.not_started(cx), Some(in_old_window("sh 2")), "the old window lives");
+
+    writer.end();
+    two_looks(&new, cx);
+    for tab in ["sh 1", "sh 2"] {
+        new.select_tab(tab, cx);
+        assert_eq!(new.not_started(cx), Some(not_taken(tab)));
+    }
+    assert_eq!(new.toasts(cx), [not_taken_notice("2 terminals are", "them")]);
+    assert!(looking(&new, cx), "no look at the host while a tab waits");
+
+    drop(stopped);
+    after_the_first_second(&new, cx);
+    click(&new, "terminal-try-again", cx);
+    assert_attached(&new, &old, &line, &["sh 1", "sh 2"], cx);
+}
+
+// Breaks (bug): the new words unsaid because the old ones were closed, or said again at every look.
+#[gpui_kit::test]
+fn a_closed_notice_comes_once_more_when_the_old_window_ends(cx: &mut TestAppContext) {
+    let user = User::new();
+    user.init(cx);
+    let (old, line) = two_tabs(&user, cx);
+    let mut writer = Writer::new();
+    let _stopped = Stopped::pid(old.host);
+    let new = waiting_for_a_writer(&old, &line, &writer, cx);
+    close_notice(&new, cx);
+
+    writer.end();
+    two_looks(&new, cx);
+    assert_eq!(new.toasts(cx), [not_taken_notice("2 terminals are", "them")]);
+    close_notice(&new, cx);
+    two_looks(&new, cx);
+    assert_eq!(new.toasts(cx), []);
+}
+
+fn close_notice(app: &Fixture, cx: &mut TestAppContext) {
+    let id = app.shown_notices(cx)[0].id as usize;
+    cx.update_window(app.window.into(), |_, window, cx| window.click(("toast-close", id), cx)).unwrap();
+    cx.run_until_parked();
+    app.frame(cx);
+    assert_eq!(app.toasts(cx), []);
+}
+
+// Breaks (bug): a tab that promises programs of a host that ended after the old window.
+#[gpui_kit::test]
+fn a_host_that_ends_after_the_old_window_is_said_to_have_stopped(cx: &mut TestAppContext) {
+    let user = User::new();
+    user.init(cx);
+    let (old, line) = two_tabs(&user, cx);
+    let mut writer = Writer::new();
+    let _stopped = Stopped::pid(old.host);
+    let new = waiting_for_a_writer(&old, &line, &writer, cx);
+    writer.end();
+    two_looks(&new, cx);
+    assert_eq!(new.not_started(cx), Some(not_taken("sh 2")));
+
+    signal("-KILL", old.host);
+    new.wait_until("the tab to say so", cx, |new, cx| {
+        advance(cx, 10_000);
+        new.not_started(cx) == Some(lost("sh 2"))
+    });
+    assert!(!looking(&new, cx), "a look without a waiting tab");
 }
 
 pub(super) fn assert_info(app: &Fixture, cx: &mut TestAppContext) {

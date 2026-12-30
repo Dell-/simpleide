@@ -269,3 +269,35 @@ fn a_pick_for_every_project_is_the_path_and_a_second_one_takes_it_back() {
     let own = HideRules::new(HideList::default(), list(&["old"], &[], &[]));
     assert!(!own.global_alone().hides(old, false));
 }
+
+// Breaks (bug): a saved global list never gets a name that the initial list gained later, gets one back that the user took
+// off, or an emptied list fills again.
+#[test]
+fn a_saved_global_list_gets_the_later_names_once() {
+    let hide = |names: &[&str]| -> Vec<_> { names.iter().map(|name| ("hide".to_owned(), name.as_bytes().to_vec())).collect() };
+    let line = |key: &str, value: &str| (key.to_owned(), value.as_bytes().to_vec());
+    let read = |lines: &[(String, Vec<u8>)]| HideList::from_global_lines(lines).0;
+    let with = |mut lines: Vec<_>, more: (String, Vec<u8>)| {
+        lines.push(more);
+        lines
+    };
+    let whole = HideList::initial();
+
+    assert_eq!(read(&hide(&INITIAL[..6])).lines(), whole.lines(), "saved by 0.5.87");
+    assert_eq!(read(&hide(&[".git", "mine"])).rows.len(), 2 + 8, "one first name is left");
+    for kept in [&[".git", ".vscode"][..], &["mine"], &[]] {
+        assert_eq!(read(&hide(kept)).lines(), list(kept, &[], &[]).lines(), "{kept:?} is the user's own choice");
+    }
+    let shown = with(hide(&[".git"]), line("show", ".vscode"));
+    assert!(read(&shown).row(&Rule::parse(".vscode").unwrap()).unwrap().shown);
+
+    // Written once, the choice stands, also with a line of a newer version, and through an older program.
+    let mut off = whole.clone();
+    off.drop_rule(&Rule::parse(".vscode").unwrap());
+    let file = off.global_lines(&[line("later", "x")]);
+    assert_eq!(read(&file).lines(), off.lines());
+    assert!(file.contains(&line("later", "x")) && file.contains(&line("defaults", "2")), "{file:?}");
+    let first_only = list(&INITIAL[..6], &[], &[]);
+    assert_eq!(read(&first_only.lines_over(&file)).lines(), first_only.lines());
+    assert!(first_only.global_lines(&[line("defaults", "3")]).contains(&line("defaults", "3")), "a newer version's");
+}

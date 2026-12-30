@@ -1,7 +1,9 @@
 //! What the window's tabs and notices say of the kept terminals that wait.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
+use contract::Process;
 use gpui_kit::App;
 use workbench::record;
 
@@ -10,6 +12,21 @@ use crate::handover;
 use crate::quiet::ATTACH_AGAIN;
 
 impl TerminalWindow {
+    pub(crate) fn writer_gone(&self) -> Rc<Cell<bool>> {
+        self.writer_gone.clone()
+    }
+
+    /// The old window's host, while a tab says that its shell is there or waits for a take that has no answer.
+    pub(crate) fn waited_for(&self, cx: &App) -> Option<u32> {
+        let other = self.other_window()?;
+        let unanswered = self.listed().is_none();
+        let waits = self.tabs_and_openers().iter().any(|(tab, _)| {
+            let tab = tab.read(cx);
+            tab.in_old_window().is_some() || (unanswered && tab.waits_for().is_some())
+        });
+        waits.then(|| other.host().pid)
+    }
+
     /// The tabs that wait for kept shells count those that are back, and one notice speaks for every tab that says
     /// its shell is not.
     pub(crate) fn tell_not_back(self: &Rc<Self>, cx: &mut App) {
@@ -26,7 +43,12 @@ impl TerminalWindow {
                 handover::take_again(&window, cx);
             }
         };
-        self.in_old_window.tell(&elsewhere, workbench::Notice::terminals_in_old_window, take, notices, cx);
+        let said = if self.writer_gone.get() {
+            workbench::Notice::terminals_not_taken
+        } else {
+            workbench::Notice::terminals_in_old_window
+        };
+        self.in_old_window.tell(&elsewhere, said, take, notices, cx);
         let window = Rc::downgrade(self);
         let try_again = move |cx: &mut App| {
             let Some(window) = window.upgrade() else { return };
@@ -38,23 +60,36 @@ impl TerminalWindow {
         self.not_back.tell(&labels, workbench::Notice::terminals_not_back, try_again, notices, cx);
     }
 
-    /// The old window's host exits with its last shell and tells nobody, so its process is looked at while a tab
-    /// waits for it.
+    /// The old window's host exits with its last shell and tells nobody, and the old window may die, which changes
+    /// what a waiting tab says: both processes are looked at while a tab waits.
     fn look_while(self: &Rc<Self>, waits: bool, cx: &mut App) {
         let Some(other) = self.other_window().filter(|_| waits) else {
             self.look.take();
             return;
         };
         let (window, host) = (Rc::downgrade(self), other.host());
+        let mut writer = (!self.writer_gone.get()).then(|| other.writer());
         self.look.borrow_mut().get_or_insert_with(|| {
             cx.spawn(async move |cx| {
                 let executor = cx.background_executor().clone();
                 loop {
                     executor.timer(ATTACH_AGAIN).await;
                     // Off the UI thread: reading of a process may hang.
-                    let same = executor.spawn(async move { record::same_process(host.pid, host.start) });
-                    if !same.await {
+                    let looked = executor.spawn(async move {
+                        let lives = |process: Process| record::same_process(process.pid, process.start);
+                        (lives(host), writer.is_some_and(|writer| !lives(writer)))
+                    });
+                    let (host_lives, writer_ended) = looked.await;
+                    if !host_lives {
                         break;
+                    }
+                    if writer_ended {
+                        writer = None;
+                        cx.update(|cx| {
+                            if let Some(window) = window.upgrade() {
+                                window.writer_ended(cx);
+                            }
+                        });
                     }
                 }
                 cx.update(|cx| {
@@ -64,6 +99,14 @@ impl TerminalWindow {
                 });
             })
         });
+    }
+
+    fn writer_ended(self: &Rc<Self>, cx: &mut App) {
+        self.writer_gone.set(true);
+        for (tab, ..) in self.tabs_in_old_window(cx) {
+            tab.update(cx, |_, cx| cx.notify());
+        }
+        self.tell_not_back(cx);
     }
 
     fn old_window_ended(self: &Rc<Self>, cx: &mut App) {

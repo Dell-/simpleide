@@ -107,7 +107,7 @@ fn record_name(pid: u32, start: u64) -> String {
 // Break (bug): a live window's record claimed as a crash leftover.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn the_listing_returns_only_records_of_gone_processes() {
+fn a_sweep_reaches_only_the_files_of_gone_processes() {
     let dir = tempfile::tempdir().unwrap();
     let me = std::process::id();
     let my_start = os::process_start(me).unwrap();
@@ -125,16 +125,14 @@ fn the_listing_returns_only_records_of_gone_processes() {
     touch(format!("{}.tmp", record_name(me, my_start)));
     fs::create_dir(dir.path().join("claimed-5")).unwrap();
     fs::create_dir(dir.path().join(record_name(child_pid, child_start + 1))).unwrap();
-    let mut gone = list_gone(dir.path()).unwrap();
-    gone.sort();
-    let mut expected = vec![
-        dir.path().join(record_name(child_pid, child_start)),
-        dir.path().join(format!("{}.tmp", record_name(child_pid, child_start))),
-        dir.path().join(record_name(me, my_start + 1)),
-    ];
-    expected.sort();
-    assert_eq!(gone, expected);
-    assert!(dir.path().join(record_name(me, my_start)).exists(), "left in place");
+    assert!(sweep(dir.path(), None).unwrap().is_empty());
+    let kept = |name: String| dir.path().join(name).exists();
+    assert!(!kept(record_name(child_pid, child_start)));
+    assert!(!kept(format!("{}.tmp", record_name(child_pid, child_start))));
+    assert!(!kept(record_name(me, my_start + 1)));
+    assert!(kept(record_name(me, my_start)) && kept(format!("{}.tmp", record_name(me, my_start))));
+    assert!(kept("not-a-record".into()) && kept("claimed-5".into()));
+    assert!(kept(record_name(child_pid, child_start + 1)), "a folder");
 }
 
 // Break (bug): both windows showing the same leftovers.
@@ -147,14 +145,52 @@ fn of_two_claimers_exactly_one_wins() {
         fs::write(&path, example()).unwrap();
         let wins: usize = std::thread::scope(|scope| {
             let path = &path;
-            let claimers: Vec<_> = [101, 102].map(|pid| scope.spawn(move || claim(path, pid))).into();
+            let claimers: Vec<_> = [101, 102].map(|pid| scope.spawn(move || claim(path, pid, 5))).into();
             claimers.into_iter().map(|c| c.join().unwrap().unwrap().is_some() as usize).sum()
         });
         assert_eq!(wins, 1, "round {round}");
         assert!(!path.exists());
         assert!(started.elapsed() < Duration::from_secs(30));
     }
-    assert!(dir.path().join("claimed-101").exists() || dir.path().join("claimed-102").exists());
+    assert!(dir.path().join("claimed-101-5").exists() || dir.path().join("claimed-102-5").exists());
+}
+
+fn newer() -> WindowRecord {
+    WindowRecord { folder: Some("/newer".into()), head: Vec::new(), layout: None }
+}
+
+// Break (bug): a record its window has written again since the launch read it, moved away from that window.
+#[test]
+fn a_record_is_claimed_only_while_it_is_the_one_that_was_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = written(dir.path(), &newer());
+    let seen = WindowRecord { folder: Some("/seen".into()), ..newer() };
+    assert_eq!(claim_read(&path, &seen, 101, 5).unwrap(), None);
+    assert!(path.exists() && !dir.path().join("claimed-101-5").exists(), "the file was moved");
+
+    let claimed = dir.path().join("claimed-101-5").join("7-8");
+    assert_eq!(claim_read(&path, &newer(), 101, 5).unwrap(), Some(claimed.clone()));
+    assert!(claimed.exists() && !path.exists());
+    assert_eq!(claim_read(&path, &newer(), 102, 5).unwrap(), None, "gone");
+}
+
+// Break (bug): a record changed between the look and the rename stays claimed, or is put over a newer one.
+#[test]
+fn a_claimed_file_that_is_another_record_goes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = written(dir.path(), &newer());
+    let bytes = fs::read(&path).unwrap();
+    let seen = WindowRecord { folder: Some("/seen".into()), ..newer() };
+    let claimed = claim(&path, 101, 5).unwrap().unwrap();
+    assert_eq!(keep_if_same(claimed.clone(), &seen).unwrap(), None);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert!(!claimed.exists());
+
+    let claimed = claim(&path, 101, 5).unwrap().unwrap();
+    fs::write(&path, example()).unwrap();
+    assert_eq!(keep_if_same(claimed.clone(), &seen).unwrap(), None);
+    assert_eq!(fs::read_to_string(&path).unwrap(), example(), "the newer record was written over");
+    assert!(!claimed.exists(), "the older copy stays");
 }
 
 // Break (bug): a half-written record.

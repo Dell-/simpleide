@@ -53,6 +53,8 @@ impl Shared {
     }
 
     fn serve(self: &Arc<Self>, connection: u64, stream: Arc<Stream>, deadline: Instant) {
+        #[cfg(feature = "test-support")]
+        crate::session::set_test_shell_arguments(self.shell_arguments.clone());
         if peer(&stream).ok().map(|(uid, _)| uid) == Some(self.uid) {
             let until = Until { stream: &stream, deadline };
             let first = read_message_up_to(&mut SentUntil(until), FIRST_FRAME_SIZE);

@@ -73,7 +73,7 @@ impl StandIn {
         listener.set_nonblocking(true).unwrap();
         let folder = runtime.path().to_path_buf();
         let adopting = std::thread::spawn(move || {
-            HostLink::adopt(&folder, &name, std::process::id(), Instant::now() + LIMIT).expect("adopt")
+            HostLink::adopt(&folder, &name, std::process::id(), Instant::now() + LIMIT, &|| true).expect("adopt")
         });
         let mut control = accept(&listener, "adopt to connect");
         assert_eq!(next(&mut control), Some(Message::Hello { protocol: PROTOCOL, role: Role::Attach }));

@@ -13,11 +13,11 @@ use super::*;
 const TITLE: &str = "Terminal cannot run: its helper is missing.";
 
 fn not_built(_: &dyn LaunchFacts) -> Result<(), CannotRun> {
-    Err(CannotRun { reason: "its helper is missing".into(), fix: "Install it.".into(), not_on_this_system: true })
+    Err(CannotRun { reason: "its helper is missing".into(), fix: "Install it.".into(), not_on_this_system: true, said_at_start: true })
 }
 
 fn broken(_: &dyn LaunchFacts) -> Result<(), CannotRun> {
-    Err(CannotRun { reason: "its helper is missing".into(), fix: "Install it.".into(), not_on_this_system: false })
+    Err(CannotRun { reason: "its helper is missing".into(), fix: "Install it.".into(), not_on_this_system: false, said_at_start: true })
 }
 
 const NOT_BUILT: Component = Component {

@@ -17,6 +17,27 @@ pub enum HelperProblem {
     NotExecutable,
 }
 
+/// Whether this window may have a terminal host, by the rights it runs with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowRights {
+    Ordinary,
+    /// Elevated, where the same user may also run programs without these rights: they must not command its shells.
+    StartedAsAdministrator,
+    /// Elevated, in an account whose every program is an administrator's.
+    AlwaysAdministrator,
+    CannotTell,
+}
+
+/// Why a host would not listen in a runtime folder that is there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FolderFault {
+    Link,
+    AnotherUsers,
+    OpenToOthers,
+    /// With the system's text of the error.
+    Unreadable(String),
+}
+
 /// What runs in a terminal (the answer of `ForegroundProbe::running`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Running {

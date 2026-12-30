@@ -7,7 +7,7 @@ use contract::points::{RestartImpact, Running};
 use contract::{Component, Impact, Keeps, RestartImpactPart, Saved, Unsaved, WindowParts};
 use gpui_kit::{App, px, size};
 
-use super::hand_over::{TSTATE, own_record_name, part_is_not_taken, part_is_taken, part_saves};
+use super::hand_over::{TSTATE, own_record_name, part_holds, part_is_not_taken, part_is_taken, part_saves};
 use super::settings_components::NAV;
 use super::settings_offer::{button, click_button};
 use ::frame::test_support::{settings_focus, switch_question};
@@ -516,4 +516,19 @@ fn the_offer_names_the_installed_version_that_the_restart_starts(cx: &mut TestAp
         said(&stand.app, cx),
         ["1 change waits for a restart. Restart also starts 999.0.0, which is installed."]
     );
+}
+
+// Breaks (bug): Restart Now goes on past a write of the window's record that hangs, or is refused without a word.
+#[gpui_kit::test]
+fn a_restart_while_the_disk_stands_in_the_record_is_refused_and_said(cx: &mut TestAppContext) {
+    let stand = stand(cx, PARTS, UP, true);
+    let _held = cx.update(|cx| stand.app.app.update(cx, |app, _| app.hold_record_disk()));
+    part_holds(Some("held"), vec![std::process::id()]);
+    stand.app.frame(cx);
+    press(&stand.app, cx);
+    cx.run_until_parked();
+    cx.executor().advance_clock(SAVING_LIMIT);
+    let now = ended(&stand.app, cx);
+    assert_eq!(now, "failed: Cannot restart simple-ide: the window's record cannot be written.");
+    assert_eq!(stand.started(), "");
 }
