@@ -3,9 +3,11 @@
 pub mod arrived_text;
 pub mod close_text;
 pub mod command_line;
+pub mod components_file;
 pub mod kind_text;
 mod folder;
 mod keyvalue;
+mod label;
 pub mod level_file;
 mod notices;
 mod os;
@@ -27,9 +29,10 @@ pub mod window_layout;
 
 pub use command_line::CommandLine;
 pub use folder::{Folder, FolderError, FolderErrorKind, OpenDecision, check_folder, resolve_cli_argument};
+pub use label::label_of;
 pub use os::set_mode;
 pub use notices::{NotBuilt, NotHere, REPORT, TERMINAL_NOT_BUILT, not_built_here, not_here};
 pub use notices::{
-    HostFault, Notice, Notices, RecentChoice, RuntimeFault, TerminalLaunchFault, TerminalStartFault, TitleBarText,
-    display_path, folder_dialog_reason, no_folder_sentence, path_in, terminal_cannot_run,
+    HostFault, Notice, Notices, RecentChoice, RuntimeFault, HostLaunchFault, TerminalStartFault, TERMINAL_CANNOT_RUN, TitleBarText,
+    display_path, folder_dialog_reason, no_folder_sentence, path_in, host_cannot_run,
 };

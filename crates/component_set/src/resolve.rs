@@ -97,7 +97,7 @@ pub fn resolve(catalogue: &Catalogue, choices: &Choices, failures: &Failures) ->
             continue;
         }
         for host in &part.contributes_to {
-            let contribution = if runs(parts, &states, host) {
+            let contribution = if host == FRAME || runs(parts, &states, host) {
                 Contribution::Live
             } else {
                 Contribution::Idle(host.clone())
@@ -113,6 +113,9 @@ pub fn resolve(catalogue: &Catalogue, choices: &Choices, failures: &Failures) ->
     let states = parts.iter().map(|p| p.id.clone()).zip(states).collect();
     Resolution { states, contributions, mates }
 }
+
+/// The host id of the points of the window itself, which is no part and never off.
+const FRAME: &str = "frame";
 
 /// Whether `id` runs: it is on, or a part that replaces it is on (the replaced part does not stand in for its
 /// replacement). One rule for requirements and for contribution hosts.

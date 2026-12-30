@@ -6,6 +6,15 @@ use gpui_kit::{AnyView, App, FocusHandle, Task, Window};
 
 use crate::{ActionState, Lucide, Notice, Saved, TabLook, TerminalTarget, Unsaved, points};
 
+gpui_kit::actions!(
+    contract,
+    [
+        /// An item's view asks for its own tab to be closed, as by the tab's x: with the questions of that close. It is
+        /// dispatched from a focus handle inside the view; the frame takes it for the active item of that panel.
+        CloseItem
+    ]
+);
+
 /// An item of the work area (AR-8): the frame hosts any kind only through this. An item never
 /// knows its panel or where it is placed.
 pub trait WorkItem {

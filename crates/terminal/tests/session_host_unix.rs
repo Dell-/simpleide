@@ -1,5 +1,5 @@
 //! The session scenarios, run twice: direct (a PTY of the process) and over an in-process host through a
-//! `HostLink`. The same `Session` interface must give the same results. Linux (`/proc`).
+//! `HostLink`. The same `Session` interface must give the same results.
 #![cfg(unix)]
 
 mod host_common;

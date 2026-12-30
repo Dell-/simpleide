@@ -478,7 +478,7 @@ fn a_sign_acts_by_the_key_that_a_ukrainian_layout_reports_for_it(cx: &mut TestAp
 }
 
 // Break (bug): a key of the window is dead with nothing focused, or acts behind a dialog.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[gpui_kit::test]
 fn cmd_w_acts_with_nothing_focused_and_never_behind_a_dialog(cx: &mut TestAppContext) {
     let (_guard, folder) = dir();

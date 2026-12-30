@@ -20,20 +20,20 @@ tree() {
 allowed_deps() {
   case "$1" in
     agent_sessions | component_set | git | layout | update) echo "" ;;
-    workbench) echo "getrandom hmac sha2" ;;
+    workbench) echo "getrandom hmac libc sha2" ;;
     editor) echo "image local_link regex rustix similar" ;;
     claude_code) echo "agent_sessions rustix serde_json" ;;
     codex) echo "agent_sessions rustix serde_json" ;;
     file_tree) echo "log notify objc2-foundation" ;;
     agent_link) echo "local_link log serde_json" ;;
     ide_link) echo "local_link log serde_json tungstenite" ;;
-    local_link) echo "getrandom log serde_json" ;;
+    local_link) echo "getrandom log rustix serde_json" ;;
     window_link) echo "local_link log" ;;
-    terminal) echo "alacritty_terminal polling rustix signal-hook" ;;
+    terminal) echo "alacritty_terminal libc polling rustix signal-hook windows-sys" ;;
     contract | theme) echo "gpui-kit" ;;
     # The frame: no component, no domain crate but the ones its window shows; `simple-ide` holds the composition.
-    frame) echo "component_set contract gpui-kit image jiff layout log theme update window_link workbench" ;;
-    simple-ide) echo "agent_link component_set contract frame terminal update workbench" ;;
+    frame) echo "component_set contract gpui-kit image jiff layout local_link log theme update window_link workbench" ;;
+    simple-ide) echo "agent_link contract frame terminal update workbench" ;;
     # A component crate: the contract, the shared look, the kit, log and the domain crates; no other component, never
     # the frame.
     component) echo "contract theme gpui-kit image log agent_link editor file_tree futures git ide_link layout serde_json terminal update workbench" ;;
@@ -82,7 +82,7 @@ check_deps() {
 }
 
 mc1_deps() {
-  local crates
+  local crates name
   crates=$(ls crates | tr '\n' ' ')
   [[ "$crates" == "agent_link agent_sessions app claude_code codex component_set contract editor file_tree frame git ide_link layout local_link terminal theme update window_link workbench " ]] || fail 1 "crates/: expected agent_link agent_sessions app claude_code codex component_set contract editor file_tree frame git ide_link layout local_link terminal theme update window_link workbench, found $crates"
   local p manifest
@@ -90,6 +90,13 @@ mc1_deps() {
     check_deps "$p" "$p" "crates/$p/Cargo.toml" strict
   done
   check_deps frame frame crates/frame/Cargo.toml strict
+  # A domain crate's tests may not reach a crate its code may not.
+  for p in "${DOMAIN_CRATES[@]}"; do
+    while IFS= read -r name; do
+      [[ " $(allowed_deps "$p") " == *" $name "* ]] || fail 1 "crates/$p/Cargo.toml:1: $p has the extra dev-dependency $name"
+    done < <(awk '/^\[/ { dev = $0 ~ /dev-dependencies/; next } dev && /^[a-z0-9_-]+ *[=.]/ { sub(/[ .=].*/, ""); print }' \
+      "crates/$p/Cargo.toml" | grep -Fx -f <(workspace_crates))
+  done
   # The product may hold any component as a dependency, no other crate that is not listed.
   check_deps simple-ide simple-ide crates/app/Cargo.toml strict "$(component_packages | tr '\n' ' ')"
   for manifest in components/*/Cargo.toml; do
@@ -152,6 +159,21 @@ mc3() {
       fail 3 "$f:${hit%%:*}: disk access in a pure module"
     done < <(grep -nE '\b(disk|notify|list_directory|FolderWatch|WatchError)\b' "$f" | grep -vE '^[0-9]+:\s*//')
   done
+
+  while IFS= read -r hit; do
+    fail 3 "$hit: unsafe in workbench outside os.rs"
+  done < <(grep -rnwF unsafe crates/workbench/src --include=*.rs | grep -vE '^crates/workbench/src/os\.rs:|^[^:]+:[0-9]+:\s*//')
+
+  # The other files named here hold the `unsafe` of their systems.
+  while IFS= read -r hit; do
+    fail 3 "$hit: unsafe in terminal outside os.rs, os/{host,mac,shell_env,windows}.rs and host_pty.rs"
+  done < <(grep -rnwF unsafe crates/terminal/src --include=*.rs |
+    grep -vE '^crates/terminal/src/(os\.rs|os/(host|mac|shell_env|windows)\.rs|host_pty\.rs):|_tests\.rs:|^[^:]+:[0-9]+:\s*//')
+
+  while IFS= read -r hit; do
+    fail 3 "$hit: libc used in terminal outside os/mac.rs"
+  done < <(grep -rnF 'libc::' crates/terminal/src --include=*.rs |
+    grep -vE '^crates/terminal/src/os/mac\.rs:|^[^:]+:[0-9]+:\s*//')
 
   local allowed a first
   while IFS= read -r f; do
@@ -271,16 +293,16 @@ mc30() {
 
 # MC-25: the window's one way out. Under `crates/app/src` and `crates/frame/src`, `on_window_should_close` and
 # `on_close_window` appear in code lines only in `window/close_guard.rs`, and `remove_window(` only there and once in
-# `window.rs` (the update's restart). Comment lines are skipped; tests are excluded as MC-6.
+# `window/restart.rs` (the update's restart). Comment lines are skipped; tests are excluded as MC-6.
 mc25() {
   local hit file kept window_hits=0
   while IFS= read -r hit; do
     file=${hit%%:*}
     case "$file" in
       */window/close_guard.rs) continue ;;
-      */window.rs)
+      */window/restart.rs)
         if [[ "$hit" == *'remove_window('* && "$hit" != *on_window_should_close* && "$hit" != *on_close_window* ]]; then
-          ((++window_hits > 1)) && fail 25 "$hit: a second remove_window( in window.rs (only the restart port's)"
+          ((++window_hits > 1)) && fail 25 "$hit: a second remove_window( in window/restart.rs (only the restart port's)"
           continue
         fi
         ;;
@@ -349,7 +371,7 @@ mc18() {
       crates/workbench/src/side.rs | crates/workbench/src/side/* | crates/workbench/src/recent.rs | crates/workbench/src/record.rs) continue ;;
       crates/workbench/src/signed/*) continue ;;
       crates/workbench/src/private_file.rs) continue ;;
-      crates/component_set/src/settings.rs | crates/contract/src/probe.rs | crates/update/src/*) continue ;;
+      crates/contract/src/probe.rs | crates/update/src/*) continue ;;
       crates/editor/src/save.rs | crates/editor/src/save/* | crates/editor/src/kept.rs) continue ;;
       crates/agent_link/src/switch.rs | crates/ide_link/src/lock.rs | crates/local_link/src/entry.rs | crates/local_link/src/os.rs) continue ;;
       crates/frame/src/window/keep.rs | crates/file_tree/src/ops.rs) continue ;;
@@ -803,8 +825,28 @@ mc36() {
   done < <(src_hits 'Command::new[(]"git([.]exe)?"' components/*/src crates/*/src)
 }
 
+# MC-37: the terminals' host is started by its own component; another one that did would run shells no switch governs.
+mc37() {
+  local own hit
+  own=$(grep -lx 'name = "terminal-host-component"' components/*/Cargo.toml | head -n1)
+  while IFS= read -r hit; do
+    [[ "$hit" != "$(dirname "$own")"/* ]] || continue
+    fail 37 "$hit: starts the terminals' host outside its component"
+  done < <(src_hits 'host::spawn([^A-Za-z0-9_]|$)' components/*/src)
+}
+
+# MC-38: one place joins the components file and its format : a second reader would differ from the launch.
+mc38() {
+  local hit
+  while IFS= read -r hit; do
+    [[ "${hit%%:*}" == crates/frame/src/choices.rs ]] ||
+      fail 38 "$(echo "$hit" | cut -d: -f1,2): the components file and its format are joined in choices.rs only"
+  done < <(grep -rnE 'components_file::(\{[^}]*)?\b(read|change)\b|component_set::(\{[^}]*)?\bsettings\b' \
+    crates/frame/src crates/app/src --include=*.rs | grep -vE '^[^:]+:[0-9]+:\s*//')
+}
+
 RULES=(mc1_deps mc1_names mc2 mc3 mc6 mc8 mc9 mc10 mc11 mc12 mc13 mc14 mc15 mc17 mc18 mc19 mc20 mc21 mc22 mc23 mc24 mc25
-  mc26 mc27 mc28 mc29 mc30 mc31 mc32 mc33 mc34 mc35 mc36)
+  mc26 mc27 mc28 mc29 mc30 mc31 mc32 mc33 mc34 mc35 mc36 mc37 mc38)
 # `architecture.sh mc9 mc20` runs only those rules; no argument runs all.
 (($#)) || set -- "${RULES[@]}"
 for rule in "$@"; do

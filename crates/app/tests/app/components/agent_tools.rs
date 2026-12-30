@@ -33,6 +33,28 @@ fn window_with(components: &'static [Component], home: &Path, folder: &Path, cx:
     window_only(cx, Some(folder))
 }
 
+// Breaks (bug): a server, or a file of the window, of a part the user switched off; an unreadable file that leaves the
+// part off or says nothing.
+#[gpui_kit::test]
+fn the_components_file_decides_whether_a_window_serves_agents(cx: &mut TestAppContext) {
+    let (_home, home) = dir();
+    let (_guard, folder) = dir();
+    switch::set(&home.join(agent_link::FOLDER), true).unwrap();
+    let mut open = |file: &str| {
+        std::fs::write(workbench::components_file::path(&home), file).unwrap();
+        let launch = Launch::from_file(COMPONENTS, Arc::new(UserFacts::new(None, Some(&home)))).unwrap();
+        cx.executor().allow_parking();
+        cx.update(|cx| ::frame::test_support::init_prepared(cx, None, &launch));
+        let app = window_only(cx, Some(&folder));
+        app.wait_until("folder accepted", cx, |app, cx| app.folder(cx).is_some());
+        app.frame(cx);
+        cx.run_until_parked();
+        (servers(&home), app.notices(cx).len())
+    };
+    assert_eq!(open("agent-tools = off\n"), (0, 0));
+    assert_eq!(open("format = 2\nagent-tools = off\n"), (1, 1));
+}
+
 /// The files of the running servers.
 fn servers(home: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(home.join(agent_link::FOLDER)) else { return 0 };

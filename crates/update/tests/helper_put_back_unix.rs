@@ -39,8 +39,8 @@ fn read(path: PathBuf) -> String {
 
 /// The window of 0.2.0 restarts and the new process ends at once.
 fn failed_restart(install: &Install) -> PutBack {
-    let request = RestartRequest { size: None, maximized: false };
-    let result = restart(install, &request, None, &v("0.2.0"), &spawn, in_a_while());
+    let request = RestartRequest { size: None, maximized: false, record: None };
+    let result = restart(install, &request, None, None, &v("0.2.0"), &spawn, in_a_while());
     let Err(RestartError { cause: RestartCause::Exited(_), put_back }) = result else { panic!("{result:?}") };
     put_back
 }

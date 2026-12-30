@@ -1,5 +1,7 @@
 //! The `HostPty` against alacritty's own `Pty`, on a socket pair.
 
+#![cfg(unix)]
+
 use std::collections::{BTreeSet, HashMap};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;

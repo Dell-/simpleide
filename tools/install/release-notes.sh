@@ -45,8 +45,10 @@ awk 'FNR == NR { taken[$1]; next } /^## / { inside = $2 in taken; next } inside 
 - **macOS, Apple silicon:** \`brew install dell-/tap/simple-ide\`, then the command it prints, which adds the app to
   Applications. Or without Homebrew: open \`simple-ide-$version-macos-aarch64.app.zip\` and move \`Simple IDE.app\` to Applications before
   its first start. macOS refuses it once: run \`xattr -dr com.apple.quarantine "/Applications/Simple IDE.app"\`, or press
-  "Open Anyway" in System Settings, "Privacy & Security". The \`tar.gz\` holds the bare program, for updates and for
-  the command line; started from Finder that one opens Terminal too.
+  "Open Anyway" in System Settings, "Privacy & Security". The \`tar.gz\` holds the bare programs, for updates and for
+  the command line: keep \`simple-ide\` and \`simple-ide-terminal-host\` together in one folder, and after a download with
+  a browser run \`xattr -d com.apple.quarantine simple-ide simple-ide-terminal-host\` there. Started from Finder, that
+  \`simple-ide\` opens Terminal too.
 - **Windows x86_64:** unpack with \`tar -xzf\` in PowerShell and start \`simple-ide.exe <folder>\`; at the warning choose
   "More info", then "Run anyway". Terminals and deleting to the trash do not work there yet.
   It has no console: when it cannot start, and for \`--version\` typed in a console, it shows nothing.

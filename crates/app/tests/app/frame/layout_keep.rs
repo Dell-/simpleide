@@ -153,7 +153,7 @@ fn a_folder_with_no_kept_layout_opens_with_its_one_terminal(cx: &mut TestAppCont
 }
 
 // Breaks: with the Editor off, a kept layout of Editor panels only brings a part's layout back, posts a
-// notice or leaves a window that does not draw. What happens to the kept file is not pinned.
+// notice or leaves a window that does not draw. The kept file may be overwritten without those panels.
 #[gpui_kit::test]
 fn a_kept_layout_of_editor_panels_only_opens_nothing_with_the_editor_off(cx: &mut TestAppContext) {
     let (_guard, folder) = two_files();

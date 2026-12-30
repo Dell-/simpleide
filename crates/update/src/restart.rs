@@ -4,12 +4,12 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::process::{self, Child};
+use std::process::{self, Child, ExitStatus};
 use std::thread;
 use std::time::Instant;
 
 use crate::install_build::is_the_named;
-use crate::{Install, Manifest, POLL, RestartRequest, STEP_LIMIT, Version, os};
+use crate::{Install, Manifest, POLL, RestartRequest, RunningCopy, STEP_LIMIT, Version, os};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum RestartCause {
@@ -32,55 +32,101 @@ pub struct RestartError {
 }
 
 /// Starts the installed program with the restart file and `folder`; waits until the new window is up (the file
-/// is gone), it fails, or `deadline`. On a failure the previous program is put back only when
-/// `D/manifest.previous` names `own`: this window runs the build the failed one replaced.
+/// is gone), it fails, or `deadline`. Success hands back the started process. On a failure the previous program is put
+/// back only when `D/manifest.previous` names `own`: this window runs the build the failed one replaced.
 pub fn restart(
     install: &Install,
     request: &RestartRequest,
+    record: Option<&str>,
     folder: Option<&Path>,
     own: &Version,
     start: &dyn Fn(&Path, &[OsString]) -> io::Result<Child>,
     deadline: Instant,
-) -> Result<(), RestartError> {
-    let restart_file = install.restarts().join(process::id().to_string());
-    let outcome = launch(install, &restart_file, request, folder, start, deadline);
-    let _ = fs::remove_file(&restart_file);
-    outcome.map_err(|cause| RestartError { cause, put_back: put_back(install, own) })
+) -> Result<Child, RestartError> {
+    let request = RestartRequest { record: record.map(str::to_owned), ..request.clone() };
+    launch(&install.binary(), &install.restarts(), &request, folder, start, deadline)
+        .map_err(|cause| RestartError { cause, put_back: put_back(install, own) })
 }
 
+impl RunningCopy {
+    /// Starts this copy's program again, as `restart` does. `restarts`: the folder of the restart file for a copy that is
+    /// not the installed one; there nothing is put back.
+    pub fn restart(
+        &self,
+        restarts: &Path,
+        request: &RestartRequest,
+        folder: Option<&Path>,
+        own: &Version,
+        start: &dyn Fn(&Path, &[OsString]) -> io::Result<Child>,
+        deadline: Instant,
+    ) -> Result<Child, RestartError> {
+        match self.installed() {
+            Some(install) => restart(install, request, request.record.as_deref(), folder, own, start, deadline),
+            None => launch(self.program(), restarts, request, folder, start, deadline)
+                .map_err(|cause| RestartError { cause, put_back: PutBack::NotNeeded }),
+        }
+    }
+}
+
+/// One start of `program` with a restart file in `restarts`, which is gone at the return.
 fn launch(
-    install: &Install,
-    restart_file: &Path,
+    program: &Path,
+    restarts: &Path,
     request: &RestartRequest,
     folder: Option<&Path>,
     start: &dyn Fn(&Path, &[OsString]) -> io::Result<Child>,
     deadline: Instant,
-) -> Result<(), RestartCause> {
-    fs::create_dir_all(install.restarts())
-        .and_then(|()| request.write(restart_file))
+) -> Result<Child, RestartCause> {
+    let restart_file = restarts.join(process::id().to_string());
+    fs::create_dir_all(restarts)
+        .and_then(|()| request.write(&restart_file))
         .map_err(|error| RestartCause::Spawn(format!("{}: {error}", restart_file.display())))?;
     let mut args = vec![OsString::from("--restart-file"), restart_file.as_os_str().to_owned()];
     args.extend(folder.map(|folder| folder.as_os_str().to_owned()));
-    let child = start(&install.binary(), &args).map_err(|error| RestartCause::Spawn(error.to_string()))?;
-    wait_until_up(child, restart_file, deadline)
+    let outcome = start(program, &args)
+        .map_err(|error| RestartCause::Spawn(error.to_string()))
+        .and_then(|child| wait_until_up(child, &restart_file, deadline));
+    let _ = fs::remove_file(&restart_file);
+    outcome
 }
 
-fn wait_until_up(mut child: Child, restart_file: &Path, deadline: Instant) -> Result<(), RestartCause> {
+fn wait_until_up(mut child: Child, restart_file: &Path, deadline: Instant) -> Result<Child, RestartCause> {
     loop {
-        if !restart_file.exists() {
-            return Ok(());
+        // Not `exists`: it also answers "no" for a look that failed.
+        if matches!(restart_file.try_exists(), Ok(false)) {
+            return Ok(child);
         }
-        match child.try_wait() {
-            // It may have removed the file and ended between the two checks.
-            Ok(Some(_)) if !restart_file.exists() => return Ok(()),
-            Ok(Some(status)) => return Err(RestartCause::Exited(status.to_string())),
-            Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(RestartCause::Timeout);
-            }
-            Ok(None) => thread::sleep(POLL),
-            Err(error) => return Err(RestartCause::Exited(error.to_string())),
+        let waited = child.try_wait();
+        let end = || {
+            let _ = child.kill();
+            let _ = child.wait();
+        };
+        if let Some(outcome) = decide(restart_file, waited, Instant::now() >= deadline, end) {
+            return outcome.map(|()| child);
+        }
+        thread::sleep(POLL);
+    }
+}
+
+/// One look at the child; `None`: it is still awaited. A failure stands only if this window can still remove the
+/// restart file: a file already gone was taken by the new window, which then has committed and is left alone.
+fn decide(
+    restart_file: &Path,
+    waited: io::Result<Option<ExitStatus>>,
+    overdue: bool,
+    end: impl FnOnce(),
+) -> Option<Result<(), RestartCause>> {
+    let cause = match waited {
+        Ok(Some(status)) => RestartCause::Exited(status.to_string()),
+        Ok(None) if overdue => RestartCause::Timeout,
+        Ok(None) => return None,
+        Err(error) => RestartCause::Exited(error.to_string()),
+    };
+    match fs::remove_file(restart_file) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(Ok(())),
+        _ => {
+            end();
+            Some(Err(cause))
         }
     }
 }
@@ -125,3 +171,7 @@ impl std::fmt::Display for RestartError {
 }
 
 impl std::error::Error for RestartError {}
+
+#[cfg(test)]
+#[path = "restart_tests.rs"]
+mod restart_tests;

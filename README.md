@@ -131,6 +131,11 @@ The same on every system:
 cargo build --release --locked -p simple-ide
 ```
 
+A build can leave components out. List the ones to build in `components.local` at the repository's root (git ignores
+it), one a line, `#` starts a comment; the names are the component features of `crates/app/Cargo.toml`. A component that
+needs another is listed with it. `tools/install/linux.sh` reads the file and prints what it
+leaves out; a plain `cargo` command does not read it. Without the file everything is built. A component added to the repository later is left out until you add it.
+
 The program is `target/release/simple-ide` (`simple-ide.exe` on Windows). To build and open a folder at once:
 
 ```sh

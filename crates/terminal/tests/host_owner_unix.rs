@@ -1,6 +1,6 @@
 //! Who may command and who may take the shells. Raw control and data connections against
-//! an in-process host with real shells. Linux (`/proc`).
-#![cfg(target_os = "linux")]
+//! an in-process host with real shells.
+#![cfg(unix)]
 
 mod host_common;
 mod temp_home;

@@ -38,6 +38,8 @@ impl AppWindow {
 
     /// The list was not read before the window opened: the toast waits for it, to say whether it offers a row.
     fn cannot_open_from_command_line(&mut self, error: FolderError, cx: &mut Context<Self>) {
+        // The record is of that folder's window, so no folder chosen later gets it.
+        self.adoption.pending = None;
         let read = self.recent.update(cx, |recent, cx| recent.refresh(cx));
         cx.spawn(async move |this, cx| {
             read.await;

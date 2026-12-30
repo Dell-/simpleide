@@ -1,6 +1,6 @@
 //! `HostLink::adopt`. A stand-in host (this process listening under the host's name) holds
-//! each answer until the test says so; the ids after an adopt are checked against the real host. Linux.
-#![cfg(target_os = "linux")]
+//! each answer until the test says so; the ids after an adopt are checked against the real host.
+#![cfg(unix)]
 
 mod host_common;
 mod temp_home;
@@ -112,6 +112,7 @@ fn a_host_that_never_answers_gets_no_take_and_adopt_returns_at_its_deadline() {
     assert_eq!(host.next(), Some(Message::AskSessions));
     let adopted = result.recv_timeout(BOUND + MARGIN * 5).expect("adopt returns at its deadline");
     assert!(adopted.is_err(), "{adopted:?}");
+    assert_ne!(adopted, Err(LinkError::Gone), "a host that hangs is taken for gone");
     assert!(started.elapsed() < BOUND + MARGIN * 5);
     assert_eq!(host.next(), None, "something was sent after the deadline");
 }
@@ -129,6 +130,36 @@ fn an_answer_to_take_after_the_deadline_is_waited_for_and_its_list_returned() {
     host.send(&Message::Sessions(vec![listed(2)]));
     let adopted = result.recv_timeout(LIMIT).expect("adopt returns with the answer");
     assert_eq!(adopted, Ok(vec![listed(2)]));
+}
+
+// Bug: a window that waits for the shells of a host that ended, or says nothing true of them.
+#[test]
+fn a_host_that_is_not_there_is_gone() {
+    let runtime = tempfile::Builder::new().permissions(std::fs::Permissions::from_mode(0o700)).tempdir().unwrap();
+    let name = format!("terminal-host-{}-0", std::process::id());
+    let adopt = || {
+        let deadline = Instant::now() + BOUND;
+        HostLink::adopt(runtime.path(), &name, std::process::id(), deadline).map(|(_, list)| list)
+    };
+    assert_eq!(adopt(), Err(LinkError::Gone), "no socket");
+    drop(UnixListener::bind(runtime.path().join(&name)).unwrap());
+    assert_eq!(adopt(), Err(LinkError::Gone), "nobody listens");
+}
+
+// Bug: as above, for a host that ends while it is being taken.
+#[test]
+fn a_connection_that_ends_before_or_after_take_says_the_host_is_gone() {
+    for take_written in [false, true] {
+        let (mut host, result, _runtime, _started) = adopting();
+        assert_eq!(host.next(), Some(Message::AskSessions));
+        if take_written {
+            host.send(&Message::Sessions(vec![listed(1)]));
+            assert_eq!(host.next(), Some(Message::Take));
+        }
+        drop(host);
+        let adopted = result.recv_timeout(LIMIT).expect("adopt returns at the connection's end");
+        assert_eq!(adopted, Err(LinkError::Gone), "Take written: {take_written}");
+    }
 }
 
 // Bug: the adopted link counts its sessions from 1 again, so New Terminal after a restart sends a number in use and

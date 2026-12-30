@@ -47,3 +47,29 @@ fn a_cycle_names_the_components_in_it() {
     let m = msg(vec![part("x-one").requires(&["x-two"]), part("x-two").requires(&["x-one"]), part("free")]);
     assert!(names(&m, "x-one", "X-ONE") && names(&m, "x-two", "X-TWO"), "{m}");
 }
+
+// Breaks (bug): a part is asked before the replacement that answers its requirement, so a second notice can come.
+#[test]
+fn a_part_is_asked_after_every_part_that_can_answer_its_requirements() {
+    let catalogue = Catalogue::new(vec![
+        part("host").requires(&["term"]),
+        part("other-term").replaces(&["term"]).requires(&["zsh"]),
+        part("term"),
+        part("zsh"),
+    ]);
+    assert_eq!(catalogue.launch_order(), ["term", "zsh", "other-term", "host"]);
+}
+
+// Breaks (bug): a replacement that needs what needs the part it replaces, which the checks allow, hangs the launch.
+#[test]
+fn a_loop_through_a_replacement_still_lists_every_part_once() {
+    let catalogue = Catalogue::new(vec![
+        part("a-user").requires(&["base"]),
+        part("base"),
+        part("own-base").replaces(&["base"]).requires(&["a-user"]),
+    ]);
+    assert_eq!(catalogue.check(), Ok(()));
+    let mut order = catalogue.launch_order();
+    order.sort_unstable();
+    assert_eq!(order, ["a-user", "base", "own-base"]);
+}

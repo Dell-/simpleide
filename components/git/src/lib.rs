@@ -16,7 +16,7 @@ pub const COMPONENT: Component = Component {
     id: "git",
     name: "Git",
     icon: IconName::FolderOpen,
-    written_for: 9,
+    written_for: 13,
     can_run: None,
     keeps: None,
     requires: &[],

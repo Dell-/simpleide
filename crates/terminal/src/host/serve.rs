@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use super::registry::{Connection, Shared, send};
-use crate::deadline::Until;
-use crate::os::{Listener, Stream, peer};
+use crate::deadline::{SentUntil, Until};
+use crate::os::{Listener, Stream, accept_until, peer, set_read_limit};
 use crate::protocol::{Message, PROTOCOL, Role, read_message, read_message_up_to};
 
 const MAX_CONNECTIONS: usize = 256;
@@ -20,14 +20,15 @@ const FIRST_FRAME_SIZE: usize = 64;
 const ACCEPT_PAUSE: Duration = Duration::from_millis(50);
 
 impl Shared {
-    pub fn accept(self: &Arc<Self>, listener: &Listener) {
-        for incoming in listener.incoming() {
-            if self.closing.load(Ordering::SeqCst) {
-                return;
-            }
-            let Ok(stream) = incoming else {
-                std::thread::sleep(ACCEPT_PAUSE);
-                continue;
+    pub fn accept(self: &Arc<Self>, listener: &Listener, stopped: &Stream) {
+        loop {
+            let stream = match accept_until(listener, stopped) {
+                Ok(Some(stream)) => stream,
+                Ok(None) => return,
+                Err(_) => {
+                    std::thread::sleep(ACCEPT_PAUSE);
+                    continue;
+                }
             };
             let stream = Arc::new(stream);
             let accepted = Instant::now();
@@ -53,8 +54,9 @@ impl Shared {
 
     fn serve(self: &Arc<Self>, connection: u64, stream: Arc<Stream>, deadline: Instant) {
         if peer(&stream).ok().map(|(uid, _)| uid) == Some(self.uid) {
-            let first = read_message_up_to(&mut Until { stream: &stream, deadline }, FIRST_FRAME_SIZE);
-            if stream.set_read_timeout(None).is_ok() {
+            let until = Until { stream: &stream, deadline };
+            let first = read_message_up_to(&mut SentUntil(until), FIRST_FRAME_SIZE);
+            if set_read_limit(&stream, None).is_ok() {
                 match first {
                     Some(Message::Hello { protocol, role }) => self.control(connection, stream, protocol, role),
                     Some(Message::Data { session, owner }) => self.data(connection, stream, session, owner),

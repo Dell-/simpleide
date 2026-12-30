@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 use crate::places::RuntimeDirError;
@@ -24,8 +24,8 @@ impl System {
 pub(crate) const HOME_VARIABLE: &str = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
 
 /// The per-user state folder (`<state home>/simple-ide`) from an injected environment; `None` where there is
-/// no home. Linux: an absolute `XDG_STATE_HOME`, else `$HOME/.local/state`.
-#[cfg(target_os = "linux")]
+/// no home. Unix: an absolute `XDG_STATE_HOME`, else `$HOME/.local/state`.
+#[cfg(unix)]
 pub(crate) fn state_dir(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let state_home = absolute_var(env, "XDG_STATE_HOME")
         .or_else(|| absolute_var(env, "HOME").map(|home| home.join(".local/state")))?;
@@ -33,7 +33,7 @@ pub(crate) fn state_dir(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBu
 }
 
 /// Other systems have no arm: what the app keeps there lies in `Places::prepare_app_home`.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 pub(crate) fn state_dir(_env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     None
 }
@@ -46,6 +46,41 @@ pub(crate) fn ensure_private_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(dir)
+}
+
+/// The file these options create has mode 0600 (less what the umask takes) from the call that creates it, so nobody
+/// else can open it in between; systems without modes keep theirs.
+#[cfg(unix)]
+pub(crate) fn owner_only(options: &mut impl std::os::unix::fs::OpenOptionsExt) {
+    options.mode(0o600);
+}
+
+#[cfg(not(unix))]
+pub(crate) fn owner_only<T>(_options: &mut T) {}
+
+// std has no names for the open flags.
+#[cfg(target_os = "linux")]
+const O_NONBLOCK: i32 = 0o4000;
+#[cfg(all(unix, not(target_os = "linux")))]
+const O_NONBLOCK: i32 = 0x0004; // macOS and the BSDs
+#[cfg(all(target_os = "linux", not(any(target_arch = "arm", target_arch = "aarch64"))))]
+const O_NOFOLLOW: i32 = 0o400000;
+#[cfg(all(target_os = "linux", any(target_arch = "arm", target_arch = "aarch64")))]
+const O_NOFOLLOW: i32 = 0o100000;
+#[cfg(all(unix, not(target_os = "linux")))]
+const O_NOFOLLOW: i32 = 0x0100;
+
+/// An open with these options fails on a link and does not wait for a pipe's writer; the caller then asks the open
+/// file what it is. An error where the system is not built for it.
+#[cfg(unix)]
+pub(crate) fn unfollowed(options: &mut impl std::os::unix::fs::OpenOptionsExt) -> io::Result<()> {
+    options.custom_flags(O_NOFOLLOW | O_NONBLOCK);
+    Ok(())
+}
+
+#[cfg(not(unix))]
+pub(crate) fn unfollowed<T>(_options: &mut T) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 /// Sets the mode of the file or folder at `path`, whatever the umask made it; systems without modes keep theirs.
@@ -90,19 +125,19 @@ pub(crate) fn file_kind(file_type: fs::FileType) -> Kind {
 }
 
 /// The per-user config folder (`<config home>/simple-ide`); `None` without `XDG_CONFIG_HOME` or `HOME`.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(crate) fn config_dir(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let config_home = absolute_var(env, "XDG_CONFIG_HOME").or_else(|| absolute_var(env, "HOME").map(|h| h.join(".config")))?;
     Some(config_home.join("simple-ide"))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 pub(crate) fn config_dir(_env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     None
 }
 
 /// The runtime folder (`<runtime dir>/simple-ide`), else `<state>/run`.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(crate) fn runtime_dir(env: &dyn Fn(&str) -> Option<OsString>, state: &Path) -> PathBuf {
     match absolute_var(env, "XDG_RUNTIME_DIR") {
         Some(dir) => dir.join("simple-ide"),
@@ -110,7 +145,7 @@ pub(crate) fn runtime_dir(env: &dyn Fn(&str) -> Option<OsString>, state: &Path) 
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 pub(crate) fn runtime_dir(_env: &dyn Fn(&str) -> Option<OsString>, state: &Path) -> PathBuf {
     state.join("run")
 }
@@ -121,20 +156,31 @@ pub(crate) fn absolute_var(env: &dyn Fn(&str) -> Option<OsString>, name: &str) -
 }
 
 /// The runtime folder ready for use as the current user: made 0700 when missing, set to 0700 when it is the user's.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(crate) fn prepare_runtime_dir(dir: &Path) -> Result<(), RuntimeDirError> {
-    // std has no `getuid`; the owner of `/proc/self` is the user of the process.
-    let uid = fs::metadata("/proc/self").map(|meta| meta.uid()).map_err(|source| io_error("/proc/self".into(), source))?;
-    prepare_runtime_dir_as(dir, uid)
+    prepare_runtime_dir_as(dir, user_id()?)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 pub(crate) fn prepare_runtime_dir(_dir: &Path) -> Result<(), RuntimeDirError> {
     Err(RuntimeDirError::NotBuilt)
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
+fn user_id() -> Result<u32, RuntimeDirError> {
+    // std has no `getuid`; the owner of `/proc/self` is the user of the process.
+    fs::metadata("/proc/self").map(|meta| meta.uid()).map_err(|source| io_error("/proc/self".into(), source))
+}
+
+/// macOS has no `/proc`.
+#[cfg(target_os = "macos")]
+fn user_id() -> Result<u32, RuntimeDirError> {
+    // SAFETY: takes nothing, writes nothing and cannot fail.
+    Ok(unsafe { libc::getuid() })
+}
+
 /// `prepare_runtime_dir` for the user `uid` (a test gives another one).
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn prepare_runtime_dir_as(dir: &Path, uid: u32) -> Result<(), RuntimeDirError> {
     // `symlink_metadata`: a link to somebody's folder is not a folder of the user.
     let meta = match fs::symlink_metadata(dir) {
@@ -156,7 +202,7 @@ fn prepare_runtime_dir_as(dir: &Path, uid: u32) -> Result<(), RuntimeDirError> {
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|source| io_error(dir.to_path_buf(), source))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn io_error(path: PathBuf, source: io::Error) -> RuntimeDirError {
     RuntimeDirError::Io { path, source }
 }
@@ -169,35 +215,50 @@ pub(crate) enum Sameness {
     CannotTell,
 }
 
-/// The process `pid` is the one that started at `start` (Linux: field 22 of `/proc/<pid>/stat`).
-#[cfg(target_os = "linux")]
+/// The process `pid` is the one that started at `start`, in the unit of `process_start`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn same_process(pid: u32, start: u64) -> Sameness {
-    match fs::read(format!("/proc/{pid}/stat")) {
-        Ok(stat) => match parse_start_time(&String::from_utf8_lossy(&stat)) {
-            Some(found) if found == start => Sameness::Alive,
-            Some(_) => Sameness::Gone,
-            None => Sameness::CannotTell,
-        },
+    match process_start(pid) {
+        Ok(found) if found == start => Sameness::Alive,
+        Ok(_) => Sameness::Gone,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Sameness::Gone,
         Err(_) => Sameness::CannotTell,
     }
 }
 
 /// Other systems are not built yet: they cannot tell, never "gone".
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn same_process(_pid: u32, _start: u64) -> Sameness {
     Sameness::CannotTell
 }
 
-/// The start time of `pid`, as `same_process` compares it; `None` when it cannot be read.
+/// The start time of `pid`, as `same_process` compares it: field 22 of `/proc/<pid>/stat`.
 #[cfg(target_os = "linux")]
-pub(crate) fn process_start(pid: u32) -> Option<u64> {
-    parse_start_time(&String::from_utf8_lossy(&fs::read(format!("/proc/{pid}/stat")).ok()?))
+pub(crate) fn process_start(pid: u32) -> io::Result<u64> {
+    let path = format!("/proc/{pid}/stat");
+    let stat = fs::read(&path)?;
+    parse_start_time(&String::from_utf8_lossy(&stat))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("no start time in {path}")))
 }
 
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn process_start(_pid: u32) -> Option<u64> {
-    None
+/// The start time of `pid`, as `same_process` compares it: microseconds since 1970.
+#[cfg(target_os = "macos")]
+pub(crate) fn process_start(pid: u32) -> io::Result<u64> {
+    let pid = libc::c_int::try_from(pid).map_err(|_| io::Error::from(io::ErrorKind::NotFound))?;
+    let whole = size_of::<libc::proc_bsdinfo>();
+    // SAFETY: a structure of numbers and byte arrays, for which zeros are a value.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    // SAFETY: the call writes at most `whole` bytes, the size of `info`.
+    let answered = unsafe {
+        libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, std::ptr::from_mut(&mut info).cast(), whole as libc::c_int)
+    };
+    let error = io::Error::last_os_error();
+    start_of(answered, error, whole, (info.pbi_start_tvsec, info.pbi_start_tvusec))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub(crate) fn process_start(_pid: u32) -> io::Result<u64> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 /// Field 22 of a `/proc/<pid>/stat` text; the command name (field 2) may hold spaces and `)`, so the fields are
@@ -207,6 +268,22 @@ fn parse_start_time(stat: &str) -> Option<u64> {
     let after_command = &stat[stat.rfind(')')? + 1..];
     // The first field after the command is field 3.
     after_command.split_ascii_whitespace().nth(19)?.parse().ok()
+}
+
+/// The start time in microseconds from what `proc_pidinfo` of macOS gave: `answered` bytes of the `whole` structure,
+/// `error` as `errno` stood right after the call, `started` as its seconds and microseconds. `NotFound` is "gone".
+#[cfg(any(target_os = "macos", test))]
+fn start_of(answered: i32, error: io::Error, whole: usize, started: (u64, u64)) -> io::Result<u64> {
+    // The same number on macOS and Linux; std gives it no `ErrorKind`.
+    const ESRCH: i32 = 3;
+    match usize::try_from(answered) {
+        Ok(length) if length == whole => Ok(started.0 * 1_000_000 + started.1),
+        // The call answers 0 for every error, so only `errno` tells them apart.
+        Ok(0) if error.raw_os_error() == Some(ESRCH) => Err(io::ErrorKind::NotFound.into()),
+        // Wrapped: an `errno` of kind `NotFound` must not read as "gone".
+        Ok(0) | Err(_) => Err(io::Error::other(error)),
+        Ok(length) => Err(io::Error::new(io::ErrorKind::InvalidData, format!("{length} of {whole} bytes"))),
+    }
 }
 
 /// The bytes of a path as the system stores them (the list file escapes what is not UTF-8).
@@ -242,8 +319,23 @@ mod tests {
         assert_eq!(parse_start_time(""), None);
     }
 
+    // Break (bug): a refused or cut answer is taken for a process that has gone, or for a start time.
+    #[test]
+    fn the_systems_answer_is_a_start_time_or_gone_or_cannot_tell() {
+        const EPERM: i32 = 1;
+        const ENOENT: i32 = 2;
+        const ESRCH: i32 = 3;
+        let read = |answered, errno| start_of(answered, io::Error::from_raw_os_error(errno), 136, (10, 5));
+        assert_eq!(read(136, ESRCH).expect("the whole structure"), 10_000_005);
+        assert_eq!(read(0, ESRCH).expect_err("no such process").kind(), io::ErrorKind::NotFound);
+        for (answered, errno) in [(0, EPERM), (0, ENOENT), (-1, EPERM), (64, ESRCH)] {
+            let error = read(answered, errno).expect_err("not a start time");
+            assert_ne!(error.kind(), io::ErrorKind::NotFound, "{answered} bytes, errno {errno}");
+        }
+    }
+
     // Break (bug): a live window's record is called a leftover, or the reused pid is called alive.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn same_process_tells_alive_gone_and_a_reused_pid() {
         let me = std::process::id();
@@ -255,14 +347,44 @@ mod tests {
         let child_start = process_start(child_pid);
         child.wait().unwrap();
         assert_eq!(same_process(child_pid, child_start.unwrap_or(1)), Sameness::Gone);
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        assert_eq!(process_start(me).expect("own start time"), start);
+    }
+
+    // Break (bug): a child that ended and waits to be collected is told otherwise than the system tells it: macOS has
+    // no such process any more, Linux keeps it until it is collected.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_child_not_yet_waited_for_is_what_the_system_says() {
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = child.id();
+        let start = process_start(pid).expect("start of a living child");
+        child.kill().unwrap();
+        let expected = if cfg!(target_os = "macos") { Sameness::Gone } else { Sameness::Alive };
+        // The kill is delivered after the call returns.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while same_process(pid, start) != expected && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let told = same_process(pid, start);
+        child.wait().unwrap();
+        assert_eq!(told, expected);
+    }
+
+    // Not run on Linux. Break (bug): another user's process is called gone, and its record is removed.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn another_users_process_cannot_be_told() {
+        assert_eq!(same_process(1, 1), Sameness::CannotTell);
+        assert!(process_start(1).is_err());
     }
 
     // Other systems; not run on Linux. Break (bug): "gone" where nothing can be told.
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     #[test]
     fn other_systems_cannot_tell() {
         assert_eq!(same_process(std::process::id(), 1), Sameness::CannotTell);
-        assert_eq!(process_start(std::process::id()), None);
+        assert!(process_start(std::process::id()).is_err());
     }
 
     // Break (bug): created folders keep the umask default 0755, so the list of the user's folders is
@@ -288,18 +410,19 @@ mod tests {
         assert_eq!(mode(&deep), 0o750, "an existing folder keeps its mode");
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     fn mode_of(p: &Path) -> u32 {
         std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(p).unwrap().permissions()) & 0o777
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     fn my_uid() -> u32 {
-        std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap())
+        // Whoever makes a folder owns it; not every Unix has `/proc`.
+        std::os::unix::fs::MetadataExt::uid(&tempfile::tempdir().unwrap().path().metadata().unwrap())
     }
 
     // Break (bug): sockets in a world-readable folder; or the variable's own parent is changed.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     fn a_missing_runtime_dir_is_made_0700_and_the_parent_keeps_its_mode() {
         use std::os::unix::fs::PermissionsExt;
@@ -317,7 +440,7 @@ mod tests {
     }
 
     // Break (bug): a folder made by an older run stays open to others, or a good one is touched.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     fn an_own_folder_is_set_to_0700_and_a_0700_one_is_untouched() {
         use std::os::unix::fs::PermissionsExt;
@@ -334,7 +457,7 @@ mod tests {
     }
 
     // Break (bug): another user's folder is adopted, or a file makes the call panic.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     fn a_foreign_folder_and_a_file_are_errors_naming_the_path_and_change_nothing() {
         use std::os::unix::fs::PermissionsExt;
@@ -356,7 +479,7 @@ mod tests {
     }
 
     // Break (bug): the second window of a start fails because the first made the folder.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     fn two_threads_on_one_new_path_both_succeed() {
         let scratch = tempfile::tempdir().unwrap();
@@ -372,7 +495,7 @@ mod tests {
     }
 
     // Break (bug): the public call reads another uid than the user's, so it fails for the real folder.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     fn prepare_runtime_dir_works_for_the_current_user() {
         let scratch = tempfile::tempdir().unwrap();

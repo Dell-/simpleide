@@ -65,14 +65,10 @@ impl TreeView {
 
     /// Why a click cannot hide or show the row.
     pub(super) fn pick_off(&self, row: &Row) -> Option<&'static str> {
-        let level = self.picks()?;
-        let rule = || match level {
-            SettingsLevel::Global => row.path.file_name().and_then(|name| name.to_str()).and_then(Rule::of_name),
-            SettingsLevel::Project => Rule::of_path(&row.path),
-        };
+        self.picks()?;
         match () {
             () if row.hidden == Hidden::Inside => Some("Inside a hidden folder."),
-            () if rule().is_none() => Some("Its name cannot be in a list."),
+            () if Rule::of_path(&row.path).is_none() => Some("Its name cannot be in a list."),
             () => None,
         }
     }
@@ -126,8 +122,7 @@ impl TreeView {
         }
         let Some(list) = self.tree.hide_rules().everywhere(&path, self.is_system_hidden(&path), shows) else { return };
         let done = if shows { "shown" } else { "hidden" };
-        let name = path.file_name().map(|name| slashed(Path::new(name))).unwrap_or_default();
-        let text = format!("“{name}” is {done} in every project.");
+        let text = format!("“{}” is {done} in every project.", slashed(&path));
         self.hidden.update(cx, |hidden, cx| hidden.change(MadeIn::Tree, level, list, text, cx));
     }
 }

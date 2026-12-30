@@ -9,11 +9,19 @@ mod close_open;
 mod close_support;
 mod close_tab;
 mod close_window;
+mod components_file;
+mod components_launch;
 mod composition;
+mod part_rows;
 mod contrast;
 mod file_argument;
 mod focus_theme;
 mod folder;
+pub(crate) mod hand_over;
+#[cfg(unix)]
+mod hand_over_late;
+#[cfg(unix)]
+mod hand_over_new;
 mod hint;
 mod hosting;
 mod key_files;
@@ -31,6 +39,8 @@ mod not_here;
 mod panels;
 mod part_close;
 pub(crate) mod placement;
+#[cfg(unix)]
+mod process_look;
 mod project_keys;
 mod projects_checks;
 mod projects_checks_support;
@@ -63,19 +73,29 @@ mod tabs;
 mod terminal_places;
 pub(crate) mod test_kind;
 mod ports;
+mod replaced_tree;
+#[cfg(unix)]
+mod own_restart;
+mod restart_faults;
 mod restart_port;
+mod restart_rows;
+mod restart_run;
 mod settings_change;
+mod settings_components;
+mod settings_offer;
 mod settings_footer;
 mod settings_held;
 mod settings_keys;
 mod settings_page;
 mod settings_pages;
 mod settings_project;
+mod settings_question;
 mod settings_refused;
 mod settings_reset;
 mod settings_search;
 mod settings_sides;
 mod settings_small;
+mod settings_switches;
 mod settings_walk;
 mod settings_window;
 mod settings_words;
@@ -87,6 +107,8 @@ pub(crate) mod user_facts;
 mod window_shapes;
 
 pub(crate) use panels::*;
+#[cfg(unix)]
+pub(crate) use process_look::*;
 pub(crate) use support::*;
 pub(crate) use test_kind::*;
 pub(crate) use look_kind::*;

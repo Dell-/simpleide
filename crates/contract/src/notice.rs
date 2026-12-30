@@ -25,6 +25,7 @@ pub struct Notice {
 pub enum Tone {
     Error,
     Warning,
+    Info,
 }
 
 /// What a notice's button does; two are equal when they are the same closure.

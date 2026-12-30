@@ -112,7 +112,7 @@ pub(super) fn close_the_last_and_expect_no_shell(app: &Fixture, folder: &Path, c
     close_the_last(app, cx);
     let pids = std::fs::read_to_string(folder.join("pids")).unwrap();
     assert!(!pids.is_empty());
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     for pid in pids.lines() {
         wait_until_gone(pid.parse().unwrap(), Duration::from_secs(5));
     }
@@ -378,7 +378,7 @@ fn a_folder_change_while_a_terminal_waits_drops_it(cx: &mut TestAppContext) {
     assert_eq!(app.wb_views_at_close(cx), 1);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(super) fn close_takes(app: &Fixture, cx: &mut TestAppContext) -> Duration {
     let closed = Instant::now();
     cx.update_window(app.window.into(), |_, window, _| window.remove_window()).unwrap();
@@ -388,7 +388,7 @@ pub(super) fn close_takes(app: &Fixture, cx: &mut TestAppContext) -> Duration {
 
 // Breaks: a window that waits for ever for a start; running programs killed at once, or not told to end, because a
 // stalled start used up the bound.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[gpui_kit::test]
 fn the_window_closes_within_its_bound_over_a_start_that_never_returns(cx: &mut TestAppContext) {
     let (_guard, folder) = dir();
@@ -407,7 +407,7 @@ fn the_window_closes_within_its_bound_over_a_start_that_never_returns(cx: &mut T
 }
 
 // Breaks: a question whose Restart does nothing; a row that names a shell which does not exist.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[gpui_kit::test]
 fn a_waiting_terminal_is_in_no_question(cx: &mut TestAppContext) {
     let (_guard, folder) = dir();
@@ -445,7 +445,14 @@ fn a_start_that_fails_keeps_its_tab_and_the_keys_go_nowhere(cx: &mut TestAppCont
     let (_guard, folder) = dir();
     let (_shell_guard, shell) = removable_shell();
     let app = open_with(cx, Some(&folder), shell.to_str().unwrap(), None);
+    // A shell opens its script only once it runs: removed before that, it ends and takes its tab.
+    let script_is_read = |cx: &mut TestAppContext| {
+        app.run("echo up", cx);
+        app.wait_for_line("up", cx);
+    };
+    script_is_read(cx);
     app.click("new-terminal", cx);
+    script_is_read(cx);
     std::fs::remove_file(&shell).unwrap();
     app.click("new-terminal", cx);
     assert_eq!(app.tabs(cx), ["fish 1", "fish 2", "fish 3"]);

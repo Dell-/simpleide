@@ -51,6 +51,10 @@ impl TerminalNames {
     }
 }
 
+/// Without a last ".exe", as the questions name a running program.
 fn program(shell: &str) -> Cow<'_, str> {
-    Path::new(shell).file_name().map_or(shell.into(), |name| name.to_string_lossy())
+    let path = Path::new(shell);
+    let windows_program = path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("exe"));
+    let name = if windows_program { path.file_stem() } else { path.file_name() };
+    name.map_or(shell.into(), |name| name.to_string_lossy())
 }

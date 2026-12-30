@@ -1,13 +1,17 @@
-//! What `terminal` tells about how a shell starts on this system and about the host's helper. Linux.
-#![cfg(target_os = "linux")]
-
+//! What `terminal` tells about how a shell starts on this system and about the host's helper.
+#[cfg(unix)]
 use std::fs::Permissions;
+#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 
-use terminal::host::{self, HelperProblem};
-use terminal::{ShellPath, shell_path};
+use terminal::host;
+#[cfg(unix)]
+use terminal::host::HelperProblem;
+use terminal::starts_shells;
 
+#[cfg(unix)]
 fn file(folder: &Path, name: &str, mode: u32) -> PathBuf {
     let path = folder.join(name);
     std::fs::write(&path, "").unwrap();
@@ -15,12 +19,22 @@ fn file(folder: &Path, name: &str, mode: u32) -> PathBuf {
     path
 }
 
+// Bug: a build whose terminals end with their window.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn a_shell_starts_through_the_host_on_linux() {
-    assert_eq!(shell_path(), ShellPath::Host);
+fn a_shell_starts_through_the_host_on_linux_and_macos() {
+    assert!(starts_shells() && host::on_this_system());
+}
+
+// Bug: Windows says it has no terminals, or looks for a host it does not have.
+#[cfg(windows)]
+#[test]
+fn a_shell_starts_without_a_host_on_windows() {
+    assert!(starts_shells() && !host::on_this_system());
 }
 
 // Bug caught: a terminal offered with a helper that cannot run, or refused with one that can.
+#[cfg(unix)]
 #[test]
 fn each_problem_of_the_helpers_file_is_told_apart() {
     let dir = tempfile::tempdir().unwrap();

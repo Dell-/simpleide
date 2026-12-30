@@ -3,7 +3,8 @@
 # A helper's name becomes a path and an argument (crates/update, is_helper_name).
 helper_pattern='simple-ide(-[a-z]+)+'
 
-# Sets `helpers` to the listed names; exits 1 when the list cannot be read or a line is no helper's name.
+# Sets `helpers` to the listed names; exits 1 when the list cannot be read, names none or has a line that is no
+# helper's name.
 read_helpers() {
   local list=${BASH_SOURCE[0]%/*}/helpers
   [[ -r "$list" ]] || { echo "cannot read $list" >&2; exit 1; }
@@ -11,6 +12,11 @@ read_helpers() {
     echo "$list: not a helper's name (above)" >&2
     exit 1
   fi
-  # shellcheck disable=SC2034 # read by the script that sources this file
-  mapfile -t helpers <"$list"
+  # Line by line: the Bash 3.2 of macOS has no mapfile.
+  helpers=()
+  local name
+  while IFS= read -r name || [[ -n "$name" ]]; do
+    helpers+=("$name")
+  done <"$list"
+  ((${#helpers[@]})) || { echo "$list: names no helper" >&2; exit 1; }
 }

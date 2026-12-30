@@ -70,6 +70,15 @@ fn a_part_not_built_here_is_said_at_the_launch_with_a_report(cx: &mut TestAppCon
     assert!(!app.shows("kind-tkind", cx), "the part is not started");
 }
 
+// Breaks (bug): Windows is told at every launch that the host of its terminals cannot run.
+#[gpui_kit::test]
+fn a_part_not_built_here_that_serves_no_terminal_is_not_told(cx: &mut TestAppContext) {
+    const QUIET: Component = Component { id: "fixture-host", contributes: &[], start: |_| {}, ..NOT_BUILT };
+    let (_guard, folder) = dir();
+    let app = open_list(cx, &[QUIET], Some(&folder));
+    assert_eq!(app.shown_notices(cx), []);
+}
+
 // Breaks (bug): a part that really is broken is called "not built", or goes silent.
 #[gpui_kit::test]
 fn a_part_broken_for_another_reason_is_told_as_before(cx: &mut TestAppContext) {

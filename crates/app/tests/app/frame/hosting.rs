@@ -14,6 +14,7 @@ use gpui_kit::{
 };
 
 use crate::temp_home::temp_home_env;
+use super::restart_port::{begun, settle_with};
 use super::test_kind::EDITOR;
 use super::*;
 
@@ -26,8 +27,18 @@ const SAMPLE_ALONE: &[Component] = &[SAMPLE];
 /// The restart popover is the Updates component's: the lists of its tests name it.
 const UPDATES_ALONE: &[Component] = &[updates_component::COMPONENT];
 const UPDATES_AND_SAMPLE: &[Component] = &[SAMPLE, updates_component::COMPONENT];
-const UPDATES_SAMPLE_TERMINAL: &[Component] = &[SAMPLE, terminal_component::COMPONENT, updates_component::COMPONENT];
-const UPDATES_EDITOR_TERMINAL: &[Component] = &[EDITOR, terminal_component::COMPONENT, updates_component::COMPONENT];
+const UPDATES_SAMPLE_TERMINAL: &[Component] = &[
+    SAMPLE,
+    terminal_component::COMPONENT,
+    terminal_host_component::COMPONENT,
+    updates_component::COMPONENT,
+];
+const UPDATES_EDITOR_TERMINAL: &[Component] = &[
+    EDITOR,
+    terminal_component::COMPONENT,
+    terminal_host_component::COMPONENT,
+    updates_component::COMPONENT,
+];
 
 const fn part(id: &'static str, start: fn(&mut Start)) -> Component {
     Component {
@@ -336,7 +347,7 @@ fn the_no_folder_sentence_names_only_the_parts_that_are_on(cx: &mut TestAppConte
 
 /// The restart popover (0.3.1 installed, this window runs 0.3.0, folder `proj`) of a window of `components`: the sample
 /// kind's first item is opened with `busy` as what runs in it (none: no sample item), then the rows are waited for.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn restart_popover(
     cx: &mut TestAppContext,
     components: &'static [Component],
@@ -346,7 +357,7 @@ fn restart_popover(
 }
 
 /// The same, with what the sample item answers to `busy_probe`: `Some(None)` is an item that holds no program.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn restart_popover_answering(
     cx: &mut TestAppContext,
     components: &'static [Component],
@@ -361,6 +372,9 @@ fn restart_popover_answering(
     let folder = parent.join("proj");
     std::fs::create_dir(&folder).unwrap();
     let app = window_of(cx, components, Some(&folder), "/bin/sh", setup(&install, install.binary()));
+    if components.iter().any(|component| component.id == terminal_component::COMPONENT.id) {
+        app.assert_shell_in_the_helper(cx);
+    }
     // The file kind has no item until a file is opened.
     if components.iter().any(|component| component.id == EDITOR.id) {
         app.open_keep("/proj/a.rs", cx);
@@ -384,7 +398,7 @@ const FACTS: &str = "0.3.1 is installed; this window still runs 0.3.0.";
 
 // Breaks: the popover still reads the work area's terminals: with Terminal off it lists "No program is running in
 // sh 1" for a shell that is not there. A bug: nothing runs, so it lists nothing.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[gpui_kit::test]
 fn with_no_item_open_the_restart_popover_lists_no_terminal(cx: &mut TestAppContext) {
     let (lines, warning) = restart_popover(cx, UPDATES_ALONE, None);
@@ -395,7 +409,7 @@ fn with_no_item_open_the_restart_popover_lists_no_terminal(cx: &mut TestAppConte
 // Breaks: the rows ignore `busy_probe` of the items of a kind that is not Terminal, or map an answer wrongly: a busy
 // item loses its program or its row, an idle one warns, one the system cannot tell about reads as idle (a busy shell
 // would be ended without a warning), or one that holds no program (an editor tab) is listed. Bugs.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[gpui_kit::test]
 fn each_answer_of_an_item_has_its_line_and_warning_in_the_restart_popover(cx: &mut TestAppContext) {
     let ends_it = "Restart ends it. proj opens again with its tabs; each terminal starts a new shell.";
@@ -426,7 +440,7 @@ fn each_answer_of_an_item_has_its_line_and_warning_in_the_restart_popover(cx: &m
 // Breaks: the rows are grouped by kind in the strip's order, or leave a kind out (panels in their order, then
 // tabs, whatever the kind). Terminal's panel opens with the folder, the sample's second; the sample kind registers
 // first, so a grouping by kind would list "sample 1" before "sh 1". A bug.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[gpui_kit::test]
 fn the_restart_rows_of_two_kinds_follow_the_order_of_the_panels(cx: &mut TestAppContext) {
     let (lines, _) = restart_popover(cx, UPDATES_SAMPLE_TERMINAL, Some(Running::Idle));
@@ -441,7 +455,7 @@ fn the_restart_rows_of_two_kinds_follow_the_order_of_the_panels(cx: &mut TestApp
 }
 
 // Breaks: with a file open the popover words the return another way; the file is one of the tabs.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[gpui_kit::test]
 fn with_a_file_open_the_restart_popover_says_the_tabs_come_back(cx: &mut TestAppContext) {
     let (lines, _) = restart_popover(cx, UPDATES_EDITOR_TERMINAL, None);
@@ -451,7 +465,7 @@ fn with_a_file_open_the_restart_popover_says_the_tabs_come_back(cx: &mut TestApp
 // --- The Updates component, the restart rows from `busy_probe` and the frame's restart port ---
 
 // Breaks: a `None` item beside Terminal is read as idle or cannot-tell, or ends the list. Only the shell has a row. A bug.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[gpui_kit::test]
 fn an_item_that_answers_none_beside_a_shell_leaves_the_shells_row_alone(cx: &mut TestAppContext) {
     let (lines, warning) = restart_popover_answering(cx, UPDATES_SAMPLE_TERMINAL, Some(None));
@@ -473,14 +487,15 @@ fn port_of(app: &Fixture, cx: &mut TestAppContext) -> contract::WindowRestart {
 fn a_restart_close_through_the_port_closes_the_window_and_ends_what_the_parts_hold(cx: &mut TestAppContext) {
     let app = window_of(cx, &[CLOSER], None, "/bin/sh", no_updates());
     let port = port_of(&app, cx);
+    let first = begun(&port, cx);
+    let task = cx.update(|cx| port.begin(&Default::default(), cx));
+    let second = settle_with(task, Duration::from_secs(1), cx, |_| {}).expect("begin answers");
+    assert_eq!(second.err().as_deref(), Some("a restart is already under way"));
     assert!(CLOSE_BOUNDS.with_borrow(|bounds| bounds.is_empty()), "nothing before the request");
-    cx.update(|cx| port.close_for_restart(cx));
-    cx.run_until_parked();
+    let done = cx.update(|cx| first.done(cx));
+    assert_eq!(settle_with(done, Duration::from_secs(1), cx, |_| {}), Some(contract::Done::Closed));
     assert!(cx.update_window(app.window.into(), |_, _, _| ()).is_err(), "the window is closed");
     assert_eq!(CLOSE_BOUNDS.with_borrow(|bounds| bounds.clone()), [Duration::from_secs(2)]);
-    cx.update(|cx| port.close_for_restart(cx));
-    cx.run_until_parked();
-    assert_eq!(CLOSE_BOUNDS.with_borrow(|bounds| bounds.len()), 1, "a second call does nothing");
 }
 
 // --- Updates is a part like the others: with it off nothing of it runs ---
@@ -488,7 +503,7 @@ fn a_restart_close_through_the_port_closes_the_window_and_ends_what_the_parts_ho
 // Breaks: the pill, the install-folder watch or the update scan run whatever the list says (the part cannot be
 // switched off), or the title loses its version when the part is off. The same install with Updates on shows the
 // pill, so a window that never found the install would not pass. A bug.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[gpui_kit::test]
 fn without_the_updates_component_there_is_no_pill_no_watch_and_the_title_keeps_its_version(cx: &mut TestAppContext) {
     use crate::components::updates::update_pill::{installed, publish, setup};

@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use contract::points::{FolderOpened, WindowClose};
 use contract::{
-    Component, Contributes, LaunchFacts, Lucide, Notice, NoticeKey, OpenFile, Point, Ports, PostNotice, Start, TerminalTarget, Terminals, Tone,
-    WindowParts,
+    Component, Contributes, LaunchFacts, Lucide, Notice, NoticeKey, OpenFile, Point, Ports, PostNotice, RestartInput,
+    Start, TerminalTarget, Terminals, Tone, WindowParts,
 };
 use editor_points::{Answer, Change, Changes, Listener, ShownFile, TextMenu, TextMenuEntry, Withdraw};
 use file_tree_points::{EntryState, FileMenu, FolderMenu, FolderMenuPart, MenuContent, MenuEntry, MenuKey};
@@ -19,7 +19,7 @@ use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui_kit::component::IconName;
 use gpui_kit::{App, AppContext as _, Task};
 use ide_link::{
-    ChatRequest, DIFF_DETAIL, DIFF_TITLE, HOME_VARIABLE, Link, PORT_VARIABLE, Place, Reserved, Selection, Shown,
+    ChatRequest, DIFF_DETAIL, DIFF_TITLE, HOME_VARIABLE, Held, Link, PORT_VARIABLE, Place, Reserved, Selection, Shown,
 };
 use terminal_points::{ShellVariables, Variables};
 
@@ -28,7 +28,7 @@ pub const COMPONENT: Component = Component {
     id: "claude-ide",
     name: "Claude Code /ide",
     icon: IconName::FolderOpen,
-    written_for: 9,
+    written_for: 13,
     can_run: None,
     keeps: None,
     requires: &[],
@@ -39,7 +39,7 @@ pub const COMPONENT: Component = Component {
         Contributes { point: TextMenu::ID, what: "Editor menu: Add to Chat" },
         Contributes { point: FileMenu::ID, what: "File tree file menu: Add to Chat" },
         Contributes { point: FolderMenu::ID, what: "File tree folder menu: Add to Chat" },
-        Contributes { point: ShellVariables::ID, what: "Terminal: claude connects to its window at its start" },
+        Contributes { point: ShellVariables::ID, what: "Terminal: claude connects to this window when it starts" },
         Contributes { point: WindowClose::ID, what: "Window close: ends the link with Claude Code" },
     ],
     start,
@@ -48,8 +48,10 @@ pub const COMPONENT: Component = Component {
 fn start(start: &mut Start) {
     let claude_dir = claude_dir(start.facts());
     start.contribute::<FolderOpened>(Rc::new(move |folder, parts, ports, cx| {
+        let handed = handed_port(folder, parts);
+        offer_port(parts);
         if let Some(claude_dir) = &claude_dir {
-            open(claude_dir.clone(), folder.to_path_buf(), parts, ports, cx);
+            open(claude_dir.clone(), folder.to_path_buf(), handed, parts, ports, cx);
         }
     }));
     start.contribute::<ShownFile>(listen);
@@ -73,6 +75,8 @@ struct LinkWindow {
     /// The port of the folder's link, from before the link runs; none when there is no link.
     port: Cell<Option<u16>>,
     shown: RefCell<Option<Shown>>,
+    /// Takes the port that the window before a restart handed over, until this window ends.
+    held: RefCell<Option<Held>>,
     /// Starts the link, then waits for what Claude Code asks of the window.
     running: RefCell<Option<Task<()>>>,
     /// The changes the chats have asked about, until they say that the question is over.
@@ -164,9 +168,40 @@ const TREE_ENTRY: FolderMenuPart = FolderMenuPart {
     used: |path, _, parts, _, cx| parts.get::<LinkWindow>().mention(path.to_path_buf(), None, cx),
 };
 
+/// The port of the window that this one replaces; `Some` once, in a launch that a restart started, for the folder of
+/// that window: the old one may still serve it, so the shells of another folder are not told it.
+fn handed_port(folder: &Path, parts: &WindowParts) -> Option<Reserved> {
+    let input = parts.get::<RestartInput>().take()?;
+    let (held, reserved) = Reserved::handed(input.into());
+    parts.get::<LinkWindow>().held.replace(Some(held));
+    let reserved =
+        reserved.inspect_err(|error| log::warn!("the port of the window before is not taken over: {error}")).ok();
+    reserved.filter(|reserved| reserved.is_for(folder))
+}
+
+/// What a restart gives the new program, so that the chats of the shells it keeps find no one else at their port.
+fn offer_port(parts: &WindowParts) {
+    let window = Rc::downgrade(&parts.get::<LinkWindow>());
+    parts.get::<RestartInput>().offer(move || {
+        let Some(window) = window.upgrade() else { return Ok(None) };
+        let input = match &*window.link.borrow() {
+            Some(link) => link.hand()?,
+            None => window.held.borrow_mut().as_mut().map(Held::hand).transpose()?.flatten(),
+        };
+        Ok(input.map(Into::into))
+    });
+}
+
 /// Replaces the link of the folder before by one of `folder`. Without Claude Code's folder there is no Claude Code to
 /// link with, and nothing is made.
-fn open(claude_dir: PathBuf, folder: PathBuf, parts: &WindowParts, ports: &Ports, cx: &mut App) {
+fn open(
+    claude_dir: PathBuf,
+    folder: PathBuf,
+    handed: Option<Reserved>,
+    parts: &WindowParts,
+    ports: &Ports,
+    cx: &mut App,
+) {
     let window = &parts.get::<LinkWindow>();
     let desk = Desk {
         folder: folder.clone(),
@@ -180,7 +215,7 @@ fn open(claude_dir: PathBuf, folder: PathBuf, parts: &WindowParts, ports: &Ports
     window.folder.replace(folder.clone());
     window.terminals.replace(ports.terminals.clone());
     // At once: the folder's first shell starts before the link does.
-    let reserved = Reserved::new();
+    let reserved = handed.map_or_else(Reserved::new, Ok);
     window.port.set(reserved.as_ref().ok().map(Reserved::port));
     let (report, mut requests) = unbounded();
     let not_shown = report.clone();

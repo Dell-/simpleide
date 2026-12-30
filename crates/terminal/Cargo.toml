@@ -18,5 +18,21 @@ rustix = { workspace = true, features = ["event", "fs", "net", "process", "termi
 # SIGTERM and SIGHUP of the host; already compiled for alacritty_terminal.
 signal-hook = "0.4"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The peer's user and process, a process's facts and its lists of processes, which neither std nor rustix has; already
+# in the tree.
+libc = "0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+# The system folder and the calls a terminal needs that std has not; already in the tree.
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
 [dev-dependencies]
 tempfile.workspace = true

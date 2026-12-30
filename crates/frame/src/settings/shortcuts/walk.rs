@@ -2,6 +2,7 @@
 
 use gpui_kit::*;
 
+use super::super::a_page_from;
 use super::super::controls::{consume_key, unmodified};
 use super::Page;
 
@@ -131,16 +132,7 @@ impl Page {
         item.bottom() + down > view.top() && item.top() + down < view.bottom()
     }
 
-    /// The farthest of `onward`, the rows going away from `row`, that shares a view's height with it; the next one
-    /// where none does.
     pub(super) fn a_page_from(&self, row: usize, onward: impl Iterator<Item = usize> + Clone) -> usize {
-        let height = self.scroll.bounds().size.height;
-        let Some(from) = self.scroll.bounds_for_item(self.row_child(row)) else { return row };
-        let fits = |other: &usize| {
-            self.scroll
-                .bounds_for_item(self.row_child(*other))
-                .is_some_and(|to| to.bottom() - from.top() <= height && from.bottom() - to.top() <= height)
-        };
-        onward.clone().take_while(fits).last().or_else(|| onward.clone().next()).unwrap_or(row)
+        a_page_from(&self.scroll, |row| self.row_child(row), row, onward)
     }
 }

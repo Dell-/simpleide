@@ -1,6 +1,6 @@
 //! The bound on a write to a host that does not read. The host here is the test itself: it greets the link and
-//! then reads only when the test does. Linux.
-#![cfg(target_os = "linux")]
+//! then reads only when the test does.
+#![cfg(unix)]
 
 mod temp_home;
 

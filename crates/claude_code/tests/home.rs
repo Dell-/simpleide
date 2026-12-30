@@ -2,6 +2,7 @@
 mod common;
 
 use std::ffi::OsString;
+#[cfg(target_os = "linux")]
 use std::fs;
 use std::path::PathBuf;
 

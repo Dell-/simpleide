@@ -1,7 +1,7 @@
 //! The host's nudge: after an attach to a full-screen program whose kept output was cut, the terminal
 //! is one row smaller for 300 ms, so that the program repaints. The program is a script that notes each size it is
-//! signalled, with the time. Linux (`/proc`).
-#![cfg(target_os = "linux")]
+//! signalled, with the time.
+#![cfg(unix)]
 
 mod host_common;
 mod temp_home;

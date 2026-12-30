@@ -36,6 +36,32 @@ pub fn cannot_save_list(file: &Path, error: &RecentError, home: Option<&Path>) -
     }
 }
 
+/// The user's own file of the components switched off.
+pub fn cannot_read_components(file: &Path, reason: &str, home: Option<&Path>) -> Notice {
+    let path = display_path(file, home);
+    let prefix = "Cannot read the component settings ";
+    Notice {
+        id: 0,
+        title: format!("{prefix}{path}: {reason}."),
+        detail: "Every component is on for now. The file is left as it is until you change a switch.".into(),
+        path: Some(prefix.len()..prefix.len() + path.len()),
+        detail_path: None,
+    }
+}
+
+/// The program's own folder is there but cannot be had, so no choice in it is read.
+pub fn cannot_use_app_home(folder: &Path, reason: &str, home: Option<&Path>) -> Notice {
+    let path = display_path(folder, home);
+    let prefix = "Cannot use the folder ";
+    Notice {
+        id: 0,
+        title: format!("{prefix}{path}: {reason}."),
+        detail: "Every component is on for now.".into(),
+        path: Some(prefix.len()..prefix.len() + path.len()),
+        detail_path: None,
+    }
+}
+
 pub fn cannot_read_keys(file: &Path, reason: &str, home: Option<&Path>) -> Notice {
     let path = display_path(file, home);
     let prefix = "Cannot read the keyboard shortcuts ";

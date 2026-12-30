@@ -31,6 +31,7 @@ pub(crate) fn marks_of(marks: &[NoticeMarks], id: u64) -> Option<&NoticeMarks> {
 pub(crate) fn icon_of(marks: Option<&NoticeMarks>) -> (IconName, u32) {
     match marks.map(|mark| mark.tone) {
         Some(Tone::Warning) => (IconName::TriangleAlert, theme::WARNING),
+        Some(Tone::Info) => (IconName::Info, theme::ACCENT),
         Some(Tone::Error) | None => (IconName::CircleX, theme::ERROR_ICON),
     }
 }
@@ -84,6 +85,7 @@ pub(crate) fn toasts(
         let dismiss = dismiss.clone();
         let marks = marks_of(marks, id);
         let (icon, tint) = icon_of(marks);
+        let border = if marks.is_some_and(|mark| mark.tone == Tone::Info) { theme::ACCENT } else { theme::BORDER };
         let actions = marks.filter(|mark| !mark.actions.is_empty()).map(|mark| action_row(id, &mark.actions, &dismiss));
         let [(title, title_path), (detail, detail_path)] = lines(n);
         h_flex()
@@ -97,7 +99,7 @@ pub(crate) fn toasts(
             .rounded(px(4.))
             .bg(rgb(theme::TOAST_BG))
             .border_1()
-            .border_color(rgb(theme::BORDER))
+            .border_color(rgb(border))
             .child(
                 div()
                     .id(("toast-icon", id as usize))

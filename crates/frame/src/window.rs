@@ -7,7 +7,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use contract::points::{FolderOpened, ItemKind, SideHeaderElement, SideView, TitleBarElement};
-use contract::{FolderGone, ItemEnded, Ports, RestartFacts, Saved, WindowParts, WindowRestart};
+use contract::{FolderGone, ItemEnded, Ports, WindowParts};
+use gpui_kit::base::async_util::Sender;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -29,8 +30,10 @@ mod queries;
 #[cfg(feature = "test-support")]
 pub use queries::{DrawnLine, DrawnNotice, DrawnProject, OpenProjectButton, ShownNotice, ShownPopup, ShownProject};
 mod acts;
+mod adoption;
 mod arrived;
 mod close_guard;
+mod come_back;
 mod files;
 mod items;
 mod keep;
@@ -38,15 +41,20 @@ mod key_files;
 pub(crate) use key_files::KEYS;
 mod open_files;
 mod open_folder;
+mod own_record;
+pub(crate) mod own_restart;
 mod placement;
 use items::frame_notice;
 mod popup;
 mod ports;
+mod restart;
 mod screens;
 mod side_line;
 mod start_screen;
 mod terminal_here;
 pub(crate) use files::hand_over;
+pub use restart::WindowSetup;
+pub(crate) use adoption::read_record;
 pub(crate) use popup::POPUP_WIDTH;
 pub(crate) use screens::outlined_button;
 #[cfg(feature = "test-support")]
@@ -65,15 +73,6 @@ const OPEN_PROJECT: &str = "Open Project…";
 pub struct SideSettled;
 
 impl EventEmitter<SideSettled> for AppWindow {}
-
-/// What the frame knows about its own start: the incoming end of the restart handshake and the title's version. A
-/// part's own configuration is not here.
-pub struct WindowSetup {
-    /// This window's own version, shown after the app's name in the title.
-    pub own_version: String,
-    /// The file `Restart` gave this process (`--restart-file`): removed after the first frame.
-    pub restart_file: Option<PathBuf>,
-}
 
 pub type StartInstance = Rc<dyn Fn(&Path) -> std::io::Result<()>>;
 
@@ -115,6 +114,8 @@ pub struct AppWindow {
     kept_text: String,
     layout_pending: Option<(PathBuf, String)>,
     layout_writing: bool,
+    /// Whoever waits for the kept layout to be on disk; dropped once nothing is left to write.
+    layout_waiters: Vec<Sender<()>>,
     /// The user was told that the layout cannot be saved: once per window.
     layout_notice_shown: bool,
     restoring: bool,
@@ -143,13 +144,18 @@ pub struct AppWindow {
     project_at: Rc<Cell<Bounds<Pixels>>>,
     /// What the parts put at the title bar's right end, in component-id order.
     title_elements: Vec<AnyView>,
+    own_restart: Entity<own_restart::OwnRestart>,
     /// The window's handle: the restart port's test query and the question of opening a project here read it.
     handle: AnyWindowHandle,
     /// The window's own close question.
     close: close_guard::Guard,
+    /// While the shells change hands.
+    holds: restart::Holds,
+    hand_overs: restart::HandOvers,
     asking: arrived::Asking,
     /// The file `Restart` gave this process: removed after the first frame.
     restart_file: Option<PathBuf>,
+    adoption: adoption::Adoption,
     /// This window's own version, shown after the app's name in the title.
     version: String,
     /// The program's own folder in the HOME; none when it is unavailable.
@@ -196,8 +202,12 @@ impl AppWindow {
         let this = cx.weak_entity();
         close_guard::watch(this.clone(), window, cx);
         acts::watch(this.clone(), window, cx);
-        let WindowSetup { own_version: version, restart_file } = setup;
+        let WindowSetup { own_version: version, restart_file, record, input, copy, step_limit } = setup;
         let parts = Rc::new(WindowParts::new());
+        // The sweep of gone windows' records spares it even in a launch that takes nothing of it.
+        let read = record.as_ref().map(|(path, _)| path.clone());
+        let record = record.filter(|_| restart_file.is_some());
+        let adoption = adoption::Adoption::new(record, input, &parts);
         let restart = Self::restart_port_of(this.clone(), window.window_handle());
         let notices = Self::notice_port_of(this.clone());
         let folder_gone = FolderGone::new({
@@ -224,6 +234,8 @@ impl AppWindow {
         };
         let title_elements =
             registry.of::<TitleBarElement>().iter().map(|make| make(&parts, &ports, restart.clone(), cx)).collect();
+        let own_restart = own_restart::OwnRestart::new(restart, ports.notices.clone(), copy, &version, step_limit);
+        let own_restart = cx.new(|_| own_restart);
         Self::watch_terminal_here(cx);
         let home = registry.facts().var("HOME").map(PathBuf::from);
         let keys = key_files::KeyFiles::new(projects.places.clone());
@@ -257,6 +269,7 @@ impl AppWindow {
         cx.subscribe_in(&list, window, |this, _, _: &Emptied, window, cx| window.focus(&this.open_focus.primary, cx))
             .detach();
         cx.observe(&list, |_, _, cx| cx.notify()).detach();
+        come_back::remove_gone_records(registry.facts(), read, cx);
         let mut this = Self {
             start_instance,
             folder: Folder::default(),
@@ -272,6 +285,7 @@ impl AppWindow {
             kept_text: String::new(),
             layout_pending: None,
             layout_writing: false,
+            layout_waiters: Vec::new(),
             layout_notice_shown: false,
             restoring: false,
             leave_kept_file: false,
@@ -292,9 +306,13 @@ impl AppWindow {
             open_focus: OpenFocus::new(cx),
             project_at: Rc::default(),
             title_elements,
+            own_restart,
+            adoption,
             restart_file,
             handle: window.window_handle(),
             close: close_guard::Guard::default(),
+            holds: restart::Holds::default(),
+            hand_overs: restart::HandOvers::default(),
             asking: Default::default(),
             version,
             app_home: launch.app_home(),
@@ -401,25 +419,6 @@ impl AppWindow {
 }
 
 impl AppWindow {
-    /// The one constructor of the window's restart port; the title-bar elements and the test query use it. Closing is
-    /// as always: the window's close ends what the parts hold.
-    fn restart_port_of(this: WeakEntity<Self>, handle: AnyWindowHandle) -> WindowRestart {
-        let (facts, folder, save) = (this.clone(), this.clone(), this);
-        WindowRestart::new(
-            move |cx| {
-                let asked = facts.update(cx, |this, cx| this.restart_facts(cx));
-                asked.unwrap_or_else(|_| Task::ready(RestartFacts::default()))
-            },
-            move |cx| folder.read_with(cx, |this, _| this.usable_folder()).ok().flatten(),
-            move |cx| save.update(cx, |this, cx| this.save_all(cx)).unwrap_or_else(|_| Task::ready(Saved::Done)),
-            move |cx| {
-                let _ = handle.update(cx, |_, window, _| window.remove_window());
-            },
-        )
-    }
-}
-
-impl AppWindow {
     pub fn dismiss_notice(&mut self, id: u64, cx: &mut Context<Self>) {
         self.notices.dismiss(id);
         cx.notify();
@@ -469,15 +468,23 @@ impl AppWindow {
         )
     }
 
-    /// The first frame is drawn: the restart file has been read, so it goes (it is the new window's "I am up").
+    /// The restart file has been read, so it goes: it is the new window's "I am up". Not in the first frame's draw but
+    /// on a turn of its own: on a busy machine the first frames keep this thread for seconds before they are shown, and
+    /// the time in which the old window's terminals can be taken counts from the removal. For the same
+    /// reason the window first prepares all that the take needs.
     fn remove_restart_file(&mut self, cx: &mut Context<Self>) {
         let Some(file) = self.restart_file.take() else { return };
-        cx.background_spawn(async move {
-            if let Err(error) = std::fs::remove_file(&file) {
-                log::warn!("cannot remove {}: {error}", file.display());
-            }
-        })
-        .detach();
+        let clock = cx.background_executor().clone();
+        let ready = self.adoption.ready(cx);
+        let turn = cx.spawn(async move |_, _| ready.await);
+        let removed = cx.background_spawn(async move {
+            turn.await;
+            std::fs::remove_file(&file)
+                .inspect_err(|error| log::warn!("cannot remove {}: {error}", file.display()))
+                .ok()
+                .map(|()| clock.now())
+        });
+        self.commit_after(removed, cx);
     }
 
     fn right_area(&self) -> impl IntoElement {
@@ -510,7 +517,7 @@ impl Render for AppWindow {
                     let _ = this.update(cx, |this, cx| {
                         for notice in notices {
                             match notice {
-                                LaunchNotice::CannotRun(notice) => _ = this.notices.push(notice),
+                                LaunchNotice::Said(notice) => _ = this.notices.push(notice),
                                 LaunchNotice::NoTerminals => this.tell_no_terminals(),
                             }
                         }

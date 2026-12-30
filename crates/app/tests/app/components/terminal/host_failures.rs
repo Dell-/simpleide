@@ -181,7 +181,7 @@ impl Broken {
         loop {
             // A zombie is left too.
             let helpers: Vec<u32> =
-                self.pids().into_iter().filter(|pid| Path::new(&format!("/proc/{pid}")).exists()).collect();
+                self.pids().into_iter().filter(|pid| process_state(*pid).is_some()).collect();
             let (hosts, sockets) = (self.user.hosts(), self.user.sockets());
             if helpers.is_empty() && hosts.is_empty() && sockets == 0 {
                 return;
@@ -423,9 +423,14 @@ fn a_start_that_never_returns_holds_no_tab_past_its_own_deadline(cx: &mut TestAp
 
     assert_eq!(gate.begun(), 1);
     gate.release(usize::MAX);
-    app.wait_until("the late host", cx, |_, _| broken.pids().len() == 1);
+    // The starts run one after another, so an answer to a later one says the late one has returned. It may have
+    // started a host or, past the real time its press gave it, none.
+    press(&app, "restart-terminal", cx);
+    app.wait_until("the start after the late one", cx, |app, cx| starting(app, cx) == 0);
+    assert_eq!(gate.begun(), 2, "a start given up while it waited its turn was begun");
+    no_tab_has_a_shell(&app, &["sh 1"], cx);
+    app.close_tab("sh 2", cx);
     broken.nothing_is_left(cx);
-    no_tab_has_a_shell(&app, &["sh 1", "sh 2"], cx);
 }
 
 // Breaks (bug): two notices for one start; a reason that changes from run to run. The test clock stands still, so the

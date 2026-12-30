@@ -66,7 +66,10 @@ pub(crate) struct UpdateSetup {
 impl UpdateSetup {
     /// Chooses Updates' setup for this `App` and gives the frame's.
     pub(crate) fn apply(self, cx: &mut TestAppContext) -> WindowSetup {
-        let window = WindowSetup { own_version: self.own_version.to_string(), restart_file: self.restart_file };
+        let own_version = self.own_version.to_string();
+        let copy = update::RunningCopy::new(self.own_exe.clone(), self.install.clone());
+        let (restart_file, step_limit) = (self.restart_file, self.step_limit);
+        let window = WindowSetup { own_version, restart_file, record: None, input: None, copy, step_limit };
         let updates = updates_component::UpdateSetup {
             install: self.install,
             latest: self.latest,
@@ -95,12 +98,31 @@ pub(crate) fn no_updates() -> UpdateSetup {
 
 /// The product's components without the Editor: the frame and Terminal tests read a strip and an empty state without
 /// an Editor kind. The Editor's own tests name their lists.
-const WITHOUT_EDITOR: &[contract::Component] =
-    &[file_tree_component::COMPONENT, terminal_component::COMPONENT, updates_component::COMPONENT];
+const WITHOUT_EDITOR: &[contract::Component] = &[
+    file_tree_component::COMPONENT,
+    terminal_component::COMPONENT,
+    terminal_host_component::COMPONENT,
+    updates_component::COMPONENT,
+];
 
 pub(crate) fn open_updating(
     cx: &mut TestAppContext,
     window_size: gpui_kit::Size<gpui_kit::Pixels>,
+    folder_arg: Option<&Path>,
+    shell: &str,
+    probe: Option<PathBuf>,
+    updates: UpdateSetup,
+) -> Fixture {
+    open_updating_of(cx, window_size, WITHOUT_EDITOR, &[], folder_arg, shell, probe, updates)
+}
+
+/// `open_updating` with a component list and launch variables of the test's own.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn open_updating_of(
+    cx: &mut TestAppContext,
+    window_size: gpui_kit::Size<gpui_kit::Pixels>,
+    components: &'static [contract::Component],
+    variables: &[(&str, &OsStr)],
     folder_arg: Option<&Path>,
     shell: &str,
     probe: Option<PathBuf>,
@@ -112,7 +134,7 @@ pub(crate) fn open_updating(
     let setup = updates.apply(cx);
     cx.update(|cx| {
         ::frame::test_support::init_with_probe(
-            cx, probe, WITHOUT_EDITOR, &Choices::all_on(), crate::frame::test_facts(&[]),
+            cx, probe, components, &Choices::all_on(), crate::frame::test_facts(variables),
         );
         terminal_component::test_support::use_shell(cx, shell);
         terminal_component::test_support::use_env(cx, &temp_home_env(home_root.path()));
@@ -279,9 +301,25 @@ pub(crate) fn open_launched(
     projects: ProjectsSetup,
     folder_arg: Option<&Path>,
 ) -> Fixture {
+    let setup = no_updates().apply(cx);
+    open_launched_as(cx, setup, window_size, components, choices, variables, shell, projects, folder_arg)
+}
+
+/// `open_launched` in a window that started as `setup` says.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn open_launched_as(
+    cx: &mut TestAppContext,
+    setup: WindowSetup,
+    window_size: gpui_kit::Size<gpui_kit::Pixels>,
+    components: &'static [contract::Component],
+    choices: &Choices,
+    variables: &[(&str, &OsStr)],
+    shell: &str,
+    projects: ProjectsSetup,
+    folder_arg: Option<&Path>,
+) -> Fixture {
     cx.executor().allow_parking();
     let home_root = tempfile::tempdir().unwrap();
-    let setup = no_updates().apply(cx);
     cx.update(|cx| {
         init_launched(cx, components, choices, variables);
         terminal_component::test_support::use_shell(cx, shell);
@@ -369,6 +407,11 @@ impl Fixture {
     /// The two lines of the active tab when it has no shell.
     pub(crate) fn not_started(&self, cx: &mut TestAppContext) -> Option<[String; 2]> {
         cx.update(|cx| self.app.read(cx).active_view(cx)?.downcast::<TerminalTab>().ok()?.read(cx).lines_shown())
+    }
+
+    /// The lines of the active tab while it waits for another window's shell.
+    pub(crate) fn bringing_back(&self, cx: &mut TestAppContext) -> Option<[String; 2]> {
+        cx.update(|cx| self.app.read(cx).active_view(cx)?.downcast::<TerminalTab>().ok()?.read(cx).bringing_back())
     }
 
     /// The program of the terminals asked for from now on; their HOME stays the window's temporary one.
@@ -616,16 +659,8 @@ pub(crate) fn dir() -> (tempfile::TempDir, PathBuf) {
     (dir, canonical)
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) fn process_gone(pid: u32) -> bool {
-    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Err(_) => true,
-        Ok(stat) => stat.rsplit(')').next().unwrap().trim_start().starts_with('Z'),
-    }
-}
-
 /// The program of the script `go` started in the active tab writes its pid to `pid<tag>`.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(crate) fn start_program(app: &Fixture, folder: &Path, tag: &str, cx: &mut TestAppContext) -> u32 {
     app.run(&format!("sh go {tag}"), cx);
     let pid_file = folder.join(format!("pid{tag}"));
@@ -635,7 +670,7 @@ pub(crate) fn start_program(app: &Fixture, folder: &Path, tag: &str, cx: &mut Te
     std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(crate) fn wait_until_gone(pid: u32, within: Duration) {
     let started = Instant::now();
     while !process_gone(pid) {

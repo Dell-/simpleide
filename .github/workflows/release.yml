@@ -120,6 +120,11 @@ jobs:
       - name: Test the shell of an app that Finder started
         if: runner.os == 'macOS'
         run: cargo test --release --locked -p terminal --test login_shell_macos
+      - name: Test the terminals' helper
+        if: runner.os == 'macOS'
+        run: |
+          cargo test --release --locked -p terminal --test host_unix --test host_link_unix --test running_unix \
+            --test host_limits_unix
       - name: Pack
         run: |
           mkdir dist
@@ -134,6 +139,13 @@ jobs:
             source tools/install/read-helpers.sh
             read_helpers
             files+=("${helpers[@]}")
+          elif [[ "$RUNNER_OS" == macOS ]]; then
+            bash --version
+            source tools/install/read-helpers.sh
+            read_helpers
+            files+=("${helpers[@]}")
+            tools/install/release-manifest.sh target/release/simple-ide "$VERSION" texts/notes "${helpers[@]}" \
+              >"dist/simple-ide-$PLATFORM.2.manifest"
           else
             tools/install/release-manifest.sh "target/release/${files[0]}" "$VERSION" texts/notes >"dist/simple-ide-$PLATFORM.2.manifest"
           fi
@@ -148,6 +160,9 @@ jobs:
           for file in *.tar.gz *.zip; do
             [[ ! -f "$file" ]] || "${sum[@]}" "$file" >"$file.sha256"
           done
+      - name: Check that the packed archive holds what its manifest names
+        if: runner.os == 'macOS'
+        run: tools/install/check-archive.sh "dist/$ARCHIVE" "dist/simple-ide-$PLATFORM.2.manifest"
       - name: Open the packed app as Finder does
         if: runner.os == 'macOS'
         run: tools/install/check-macos-app.sh "dist/${ARCHIVE%.tar.gz}.app.zip" target/release/simple-ide

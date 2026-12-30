@@ -1,8 +1,8 @@
 //! The Restart popover asks the window's restart port off the UI thread: the popover is not
 //! shown until the answer; a second click starts no second ask; the popover asks again once a second, never two in
 //! flight; a row of the answer is drawn in the popover. The item is the test kind's and hangs its probe (the ask lasts
-//! the 500 ms limit), so "pending" is observable. Linux only (real install folder).
-#![cfg(target_os = "linux")]
+//! the 500 ms limit), so "pending" is observable. Unix only (real install folder).
+#![cfg(unix)]
 
 use contract::Component;
 use contract::points::Running;

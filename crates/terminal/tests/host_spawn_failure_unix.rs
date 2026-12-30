@@ -1,4 +1,4 @@
-//! A `Spawn` that fails is answered at once by `NotStarted` with its reason. Linux.
+//! A `Spawn` that fails is answered at once by `NotStarted` with its reason.
 #![cfg(unix)]
 
 mod host_common;

@@ -11,13 +11,13 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use workbench::shortcuts::{Key, Level};
 
-use super::super::controls::unless;
+use super::super::controls::{drop_held_press, unless};
 use super::super::recorder::{self, Press};
-use super::super::{caps, is_compact, is_narrow};
+use super::super::{caps, changed_bar, is_compact, is_narrow};
 use super::Page;
 use super::model::{self, Cell, Entry};
 use super::side;
-use super::view::{changed_bar, columns, muted, named};
+use super::view::{columns, muted, named};
 use super::words::{self, Sentence};
 use crate::shortcuts::Shortcuts;
 use crate::window::outlined_button;
@@ -341,11 +341,7 @@ impl Page {
             .children(entry.below.is_some().then(changed_bar))
             .child(body)
             // A key still held from the press that was recorded would act on the button that has the focus now.
-            .capture_key_down(|event, _, cx| {
-                if event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    cx.stop_propagation();
-                }
-            })
+            .capture_key_down(drop_held_press)
             .child(self.kept_in_view(open, cx))
             .focus_trap(SharedString::from(format!("settings-row-{}", open.row)), &open.focus)
             .test_support()

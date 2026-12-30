@@ -1,6 +1,7 @@
 //! Terminal sessions: a shell in a pseudo terminal, its screen as our own frame type, key and paste encoding.
 //! No `alacritty_terminal` type appears in the public interface (AR-3).
 
+mod cut_line;
 mod deadline;
 mod escape;
 mod event;
@@ -32,8 +33,12 @@ pub use input::{
 pub use link::{HostLink, LinkError, OPEN_LIMIT, StartFault};
 pub use names::TerminalNames;
 pub use opener::{Gone, Opener, Ticket};
-pub use os::{MACOS, default_shell, shell_path};
+pub use os::{MACOS, ShellCommand, default_shell, shell_command, starts_shells, windows_shell};
+#[cfg(feature = "test-support")]
+pub use os::{set_test_job_fails, set_test_library_rule_fails};
 pub use screen::{BackgroundRun, Cursor, CursorShape, Frame, Palette, Rgb, Scroll, Span, Style, TextRun};
 pub use session::{ForegroundProbe, Session, SessionConfig, StartError, TextReader};
+#[cfg(feature = "test-support")]
+pub use session::set_test_shell_arguments;
 pub use title::session_name;
-pub use values::{Foreground, Running, ShellPath, Size};
+pub use values::{Foreground, Running, Size};

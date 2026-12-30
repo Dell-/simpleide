@@ -170,12 +170,6 @@ fn a_host_of_another_version_is_told_without_a_button(cx: &mut TestAppContext) {
     broken.nothing_is_left(cx);
 }
 
-fn children(parent: u32) -> usize {
-    let tasks = std::fs::read_dir(format!("/proc/{parent}/task")).unwrap();
-    let listed = tasks.map(|task| std::fs::read_to_string(task.unwrap().path().join("children")).unwrap_or_default());
-    listed.map(|children| children.split_whitespace().count()).sum()
-}
-
 /// Lets the window's timer and the host run until `done`.
 fn run_until(what: &str, cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
     let started = Instant::now();
@@ -211,12 +205,12 @@ fn a_host_whose_socket_is_gone_is_told_until_its_last_terminal_closes(cx: &mut T
     // Copied out: a failed assert that locked the list again would poison it for every other test.
     let warned = warnings().lock().unwrap().clone();
     assert_eq!(warned.iter().filter(|warned| *warned == line).count(), 1, "{warned:?}");
-    run_until("the refused shell stays", cx, |_| children(host) == 1);
+    run_until("the refused shell stays", cx, |_| child_count(host) == 1);
     app.try_again(title, cx);
     app.wait_for_shells(cx);
     assert_eq!(app.toasts(cx), [expected]);
     no_tab_has_a_shell(&app, &["sh 2"], cx);
-    run_until("the refused shell stays", cx, |_| children(host) == 1);
+    run_until("the refused shell stays", cx, |_| child_count(host) == 1);
     app.select_tab("sh 1", cx);
     app.run("echo after", cx);
     app.wait_for_line("after", cx);
@@ -224,7 +218,7 @@ fn a_host_whose_socket_is_gone_is_told_until_its_last_terminal_closes(cx: &mut T
     app.close_tab("sh 1", cx);
     run_until("the closed shell stays", cx, |cx| !releasing(&app, cx));
     // The close's question what runs there may hold the link a moment longer, and Try Again would ask the old host.
-    run_until("the old host stays", cx, |_| !Path::new(&format!("/proc/{host}")).exists());
+    run_until("the old host stays", cx, |_| process_state(host).is_none());
     app.try_again(title, cx);
     app.wait_until("the shell", cx, |app, cx| cx.update(|cx| app.shell(cx).is_some()));
     assert!(app.toasts(cx).is_empty());

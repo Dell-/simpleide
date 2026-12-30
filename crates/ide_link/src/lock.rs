@@ -10,8 +10,11 @@ use local_link::os;
 /// The name `/ide` lists.
 const NAME: &str = "Simple IDE";
 
-/// The lock file on disk; it goes with the value.
-pub(crate) struct Lock(PathBuf);
+/// The lock file on disk; it goes with the value, unless another link of the port has written it since.
+pub(crate) struct Lock {
+    path: PathBuf,
+    content: String,
+}
 
 impl Lock {
     pub(crate) fn write(dir: &Path, port: u16, folder: &Path, token: &str) -> io::Result<Self> {
@@ -32,18 +35,27 @@ impl Lock {
             "transport": "ws",
             "runningInWindows": os::WINDOWS,
             "authToken": token,
-        });
+        })
+        .to_string();
         let mut file = os::private_file(&path)?;
-        let lock = Self(path);
-        file.write_all(content.to_string().as_bytes())?;
-        Ok(lock)
+        if let Err(error) = file.write_all(content.as_bytes()) {
+            // Cut, it would not count as this link's own at a drop.
+            if let Err(error) = std::fs::remove_file(&path) {
+                log::warn!("the lock file {} stays: {error}", path.display());
+            }
+            return Err(error);
+        }
+        Ok(Self { path, content })
     }
 }
 
 impl Drop for Lock {
     fn drop(&mut self) {
-        if let Err(error) = std::fs::remove_file(&self.0) {
-            log::warn!("the lock file {} stays: {error}", self.0.display());
+        if std::fs::read_to_string(&self.path).is_ok_and(|content| content != self.content) {
+            return;
+        }
+        if let Err(error) = std::fs::remove_file(&self.path) {
+            log::warn!("the lock file {} stays: {error}", self.path.display());
         }
     }
 }

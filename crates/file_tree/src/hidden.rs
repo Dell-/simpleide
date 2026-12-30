@@ -291,16 +291,12 @@ impl HideRules {
         Self::new(self.global.clone(), HideList::default())
     }
 
-    /// The global list once what is named as this entry is hidden, or shown, in every project; none when the name cannot
-    /// be kept. The project's list is left out of the question.
+    /// The global list once the entry at this path is hidden, or shown, in every project; none when the path cannot be
+    /// kept. The project's list is left out of the question. A name or a pattern stays on the list, for it acts elsewhere.
     pub fn everywhere(&self, path: &Path, by_system: bool, shown: bool) -> Option<HideList> {
-        let rule = Rule::of_name(path.file_name()?.to_str()?)?;
+        let rule = Rule::of_path(path)?;
         let mut global = self.global.clone();
         global.drop_rule(&rule);
-        // A row about this one path would go before the name.
-        if let Some(path) = Rule::of_path(path) {
-            global.drop_rule(&path);
-        }
         if Self::new(global.clone(), HideList::default()).hides(path, by_system) == shown {
             global.add(rule, shown);
         }

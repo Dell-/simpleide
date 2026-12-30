@@ -1,9 +1,14 @@
 //! What a shell needs when the app was started from Finder and not from another shell.
 
 use std::ffi::OsString;
+use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{OnceLock, mpsc};
+use std::time::Duration;
+
+/// The host starts its first shell under its locks, so the question about the locale may not hold them longer.
+const LOCALE_LIMIT: Duration = Duration::from_secs(2);
 
 /// The shells that take `-l`; another one could end at once over it.
 const LOGIN_SHELLS: [&str; 9] = ["bash", "csh", "dash", "fish", "ksh", "nu", "sh", "tcsh", "zsh"];
@@ -28,10 +33,29 @@ pub(crate) fn missing_lang(var: impl Fn(&str) -> Option<OsString>) -> Option<&'s
     }
     Some(LANG.get_or_init(|| {
         let mut ask = Command::new("/usr/bin/defaults");
-        ask.args(["read", "-g", "AppleLocale"]).stdin(Stdio::null()).stderr(Stdio::null());
-        let region = ask.output().map(|output| String::from_utf8_lossy(&output.stdout).into_owned()).unwrap_or_default();
+        ask.args(["read", "-g", "AppleLocale"]);
+        let region = said_within(ask, LOCALE_LIMIT).unwrap_or_default();
         lang_of(&region, |name| Path::new("/usr/share/locale").join(name).is_dir())
     }))
+}
+
+/// What `ask` prints, or nothing once `bound` has passed.
+fn said_within(mut ask: Command, bound: Duration) -> Option<String> {
+    let mut child = ask.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut output = child.stdout.take()?;
+    let (told, answer) = mpsc::channel();
+    // Read beside the wait: whatever else holds the pipe open cannot hold the caller. With no thread to be had the
+    // sender is dropped, which ends the wait at once.
+    let _ = std::thread::Builder::new().spawn(move || {
+        let mut said = String::new();
+        if output.read_to_string(&mut said).is_ok() {
+            let _ = told.send(said);
+        }
+    });
+    let said = answer.recv_timeout(bound).ok();
+    let _ = child.kill();
+    let _ = child.wait();
+    said
 }
 
 /// The locale of `region`, macOS's name of the user's settings (`uk_UA`, `en_UA@currency=USD`), when the system has it.
@@ -54,6 +78,21 @@ mod tests {
         for unknown in ["en_UA\n", "zh-Hans_CN", "../x", ""] {
             assert_eq!(lang_of(unknown, exists), "en_US.UTF-8", "{unknown}");
         }
+    }
+
+    /// Bug: a program that never answers holds the shell's start, and with it the host, for good.
+    #[cfg(unix)]
+    #[test]
+    fn a_question_that_is_not_answered_is_given_up() {
+        let mut silent = Command::new("sleep");
+        silent.arg("20");
+        let asked = std::time::Instant::now();
+        assert_eq!(said_within(silent, Duration::from_millis(100)), None);
+        assert!(asked.elapsed() < Duration::from_secs(10), "waited {:?}", asked.elapsed());
+
+        let mut answering = Command::new("echo");
+        answering.arg("uk_UA");
+        assert_eq!(said_within(answering, Duration::from_secs(10)).as_deref(), Some("uk_UA\n"));
     }
 
     /// Bug: a shell that does not know `-l` ends at once, and every terminal closes.

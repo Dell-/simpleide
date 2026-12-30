@@ -1,17 +1,26 @@
 //! When the kept layout is not written and what happens to a damaged one.
 
-use contract::Component;
+use contract::{Component, Contributes, Point as _};
 use contract::points::ItemKind;
 
 use super::layout_keep::ALL;
 use super::layout_keep_labels::{RT, kept_text, open_in, seed, seed_bytes};
 use super::*;
 
-const GKIND: Component = part("gone", |start| start.contribute::<ItemKind>(kind("gkind")));
+const GKIND: Component = Component {
+    contributes: &[Contributes { point: ItemKind::ID, what: "Work area: gone items" }],
+    ..part("gone", |start| start.contribute::<ItemKind>(kind("gkind")))
+};
 const CANNOT_RUN: Component = Component {
     can_run: Some(|_| Err(contract::CannotRun { reason: "its helper is missing".into(), fix: "Install it.".into(), not_on_this_system: false })),
     ..GKIND
 };
+const NO_KIND: Component = Component {
+    can_run: CANNOT_RUN.can_run,
+    ..part("no-kind", |_| {})
+};
+const WITHOUT_A_KIND: &[Component] = &[RKIND, NO_KIND];
+const NEEDS_NO_KIND: &[Component] = &[RKIND, NO_KIND, Component { requires: &["no-kind"], ..GKIND }];
 const WITH_GKIND: &[Component] = &[RKIND, GKIND];
 const WITHOUT_GKIND: &[Component] = &[RKIND, CANNOT_RUN];
 const TREE_AND_RKIND: &[Component] = &[file_tree_component::COMPONENT, RKIND];
@@ -42,6 +51,33 @@ fn a_launch_without_a_part_brings_back_the_rest_and_keeps_the_file(cx: &mut Test
     let panels = with.tabs_by_panel(cx);
     assert_eq!(panels.len(), 3, "{panels:?}");
     assert_eq!(panels[1..], [["one"], ["two"]]);
+}
+
+// Breaks (bug): a part that gives no kind and cannot run stops the layout from being saved at every launch.
+#[gpui_kit::test]
+fn a_failed_part_without_a_kind_does_not_stop_the_keeping(cx: &mut TestAppContext) {
+    let (state, (_guard, folder)) = (state(), dir());
+    seed(&folder, "side 240\nsplit row 2\nshare 5000\npanel gkind 0 0 0 1\ntab -\nshare 5000\npanel rkind 0 0 1 1\ntab -\n\
+                   label 1 one\n");
+
+    let app = open_in(cx, WITHOUT_A_KIND, state.path(), &folder);
+    app.add("rkind", cx);
+    app.settle_layout(cx);
+    let text = kept_text(&folder);
+    assert!(!text.contains("gkind") && text.contains("panel rkind 0 1 1 2\n"), "{text:?}");
+}
+
+// Breaks (bug): the panels of a kind whose part is off with a failed part it needs are dropped from the file.
+#[gpui_kit::test]
+fn a_kind_off_with_a_failed_part_it_needs_keeps_the_file(cx: &mut TestAppContext) {
+    let (state, (_guard, folder)) = (state(), dir());
+    let text = "side 240\npanel gkind 0 0 1 1\ntab -\n";
+    seed(&folder, text);
+
+    let without = open_in(cx, NEEDS_NO_KIND, state.path(), &folder);
+    without.add("rkind", cx);
+    without.settle_layout(cx);
+    assert_eq!(kept_text(&folder), text);
 }
 
 // Breaks (bug): a layout of the missing part's panels alone is written empty.

@@ -11,5 +11,9 @@ getrandom.workspace = true
 hmac.workspace = true
 sha2.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# `getuid` and `proc_pidinfo`, which neither std nor another crate of ours has; already in the tree.
+libc = "0.2.191"
+
 [dev-dependencies]
 tempfile.workspace = true

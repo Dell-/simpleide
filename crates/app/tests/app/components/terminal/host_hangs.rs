@@ -19,11 +19,18 @@ const WRITE_LIMIT: Duration = Duration::from_millis(500);
 const CLOSE_WAIT: Duration = Duration::from_millis(1500);
 const QUESTION_LIMIT: Duration = Duration::from_secs(1);
 const MARGIN: Duration = Duration::from_millis(700);
+/// A close still out after this waits for the host: well above the 2.6 s a loaded machine took over a sound one.
+const WAITS_FOR_THE_HOST: Duration = Duration::from_secs(10);
 
 /// The test's own host under SIGSTOP; it goes on when this is dropped, also by a failed test.
-struct Stopped(u32);
+pub(super) struct Stopped(u32);
 
 impl Stopped {
+    pub(super) fn pid(host: u32) -> Self {
+        signal("-STOP", host);
+        Self(host)
+    }
+
     fn host(broken: &Broken) -> Self {
         // What the app has sent so far is read.
         std::thread::sleep(Duration::from_millis(200));
@@ -31,6 +38,24 @@ impl Stopped {
         let [host] = hosts[..] else { panic!("one host: {hosts:?}") };
         signal("-STOP", host);
         Self(host)
+    }
+
+    /// Runs `act` and says if it returned with the host still stopped. An act that waits for the host gets it back
+    /// after `WAITS_FOR_THE_HOST`, so that the test fails and does not hang.
+    fn outlasts(&self, act: impl FnOnce()) -> bool {
+        let (returned, waiting) = std::sync::mpsc::channel::<()>();
+        let host = self.0;
+        let waker = std::thread::spawn(move || {
+            let stuck = waiting.recv_timeout(WAITS_FOR_THE_HOST).is_err();
+            if stuck {
+                signal("-CONT", host);
+            }
+            !stuck
+        });
+        act();
+        // The waker is gone when it has already woken the host.
+        let _ = returned.send(());
+        waker.join().unwrap()
     }
 }
 
@@ -130,9 +155,10 @@ fn a_tab_close_whose_write_waits_returns_and_the_next_terminal_has_a_new_host(cx
     let stopped = Stopped::host(&broken);
     // The close's question what runs there takes the last place but one: the `End` finds none.
     fill_with_resizes(&app, frames_that_fit() - 1, cx);
-    let took = close_unanswered(&app, "sh 2", cx);
+    let mut took = Duration::ZERO;
+    let returned_alone = stopped.outlasts(|| took = close_unanswered(&app, "sh 2", cx));
+    assert!(returned_alone, "the close waited for the host: {took:?}");
     assert!(took >= WRITE_LIMIT - Duration::from_millis(100), "the write did not wait: {took:?}");
-    assert!(took < WRITE_LIMIT + MARGIN, "the close took {took:?}");
     a_new_terminal_has_a_new_host(&broken, &app, "new-terminal", cx);
     the_stopped_host_goes_on_and_ends(stopped, &shells);
     app.system_close(cx);

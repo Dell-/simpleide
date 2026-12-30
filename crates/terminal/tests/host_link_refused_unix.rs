@@ -1,5 +1,5 @@
-//! A helper whose host speaks another protocol is not left running. Linux (`/proc`).
-#![cfg(target_os = "linux")]
+//! A helper whose host speaks another protocol is not left running.
+#![cfg(unix)]
 
 mod host_common;
 mod temp_home;
@@ -56,9 +56,12 @@ fn a_helper_whose_host_refuses_the_protocol_is_ended() {
     std::fs::write(&helper, script).unwrap();
     std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
-    let verdict =
-        HostLink::start(&helper, runtime.path(), &temp_home_env(runtime.path()), &|| Instant::now() < deadline)
-            .map(|_| ());
+    let verdict = HostLink::start(
+        runtime.path(),
+        || terminal::host::spawn(&helper, runtime.path(), &temp_home_env(runtime.path())),
+        &|| Instant::now() < deadline,
+    )
+    .map(|_| ());
     assert_eq!(verdict, Err(LinkError::Refused { host_protocol: PROTOCOL + 1 }));
     let pid = std::fs::read_to_string(&pid_file).unwrap().trim().parse::<u32>().unwrap();
     assert!(wait_dead(pid, Duration::from_secs(5)), "the helper {pid} is still running after a refused start");

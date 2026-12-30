@@ -3,9 +3,10 @@
 
 use contract::{AddMode, ItemKey, NoRoom, TabMark, WorkItem};
 use gpui_kit::*;
+use layout::geometry::{self, Placement, Size};
 use layout::{ItemId, KindId, Panel, PanelId, Target};
 
-use super::WorkArea;
+use super::{LINE, WorkArea};
 use crate::shortcuts::Shortcuts;
 
 fn item_of(key: ItemKey) -> ItemId {
@@ -62,17 +63,41 @@ impl Taking {
 }
 
 impl WorkArea {
-    /// Puts `item` where `layout::Layout::target` says; nothing changes when a new or a hidden panel has no room.
+    pub(super) fn field_size(&self) -> Size {
+        Size { w: f32::from(self.field.size.width), h: f32::from(self.field.size.height) }
+    }
+
+    pub(super) fn placement(&self) -> Placement {
+        geometry::place(&self.layout, self.field_size(), LINE, &|kind| self.kinds.min_size(kind))
+    }
+
+    pub(super) fn fits_show(&self, panel: PanelId) -> bool {
+        geometry::fits_show(&self.layout, panel, self.field_size(), LINE, &|kind| self.kinds.min_size(kind))
+    }
+
+    pub(super) fn fits_show_all(&self, kind: KindId) -> bool {
+        geometry::fits_show_all(&self.layout, kind, self.field_size(), LINE, &|kind| self.kinds.min_size(kind))
+    }
+
+    pub(super) fn fits_open(&self, kind: KindId) -> bool {
+        let home = self.kinds.get(kind).home;
+        geometry::fits_open_at(&self.layout, kind, home, self.field_size(), LINE, &|kind| self.kinds.min_size(kind))
+            .is_ok()
+    }
+
+    /// Puts `item` where `layout::Layout::target` says; nothing changes when a new or a hidden panel has no room,
+    /// unless `any_room` says to place it all the same.
     pub fn place(
         &mut self,
         kind: KindId,
         item: Box<dyn WorkItem>,
         mode: AddMode,
+        any_room: bool,
         cx: &mut Context<Self>,
     ) -> Result<ItemKey, NoRoom> {
         let home = self.kinds.get(kind).home;
         let target = self.layout.target(kind, home);
-        let room = self.restoring || match target {
+        let room = any_room || self.restoring || match target {
             Target::Panel(_) => true,
             Target::Hidden(panel) => self.fits_show(panel),
             Target::New { .. } => self.fits_open(kind),

@@ -1,10 +1,12 @@
 //! The Settings window: the kit's dialog with our own inside, the left list and the open page.
 
 mod caps;
+mod components;
 mod controls;
 mod head;
 mod host;
 mod left;
+mod question;
 mod recorder;
 mod shortcuts;
 
@@ -13,10 +15,11 @@ use std::collections::HashMap;
 use contract::settings::{BottomLine, SettingsLevel};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::actions::Cancel;
+use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, IconName, Selectable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Icon, IconName, Selectable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -61,11 +64,53 @@ fn page_pad(window: &Window) -> Pixels {
     px(if is_narrow(window) { 14. } else { 20. })
 }
 
+/// `rows`, which `scroll` moves, with the slider beside them.
+fn scrolled(scroll: &ScrollHandle, rows: impl IntoElement) -> Div {
+    let slider =
+        Scrollbar::vertical(scroll).mode(ScrollbarMode::Always).viewport_from_layout().styles(theme::slider_styles);
+    div()
+        .relative()
+        .size_full()
+        .child(rows)
+        .child(div().absolute().top_0().bottom_0().right_0().w(px(theme::SLIDER_WIDTH)).child(slider))
+}
+
 /// Selected too, else the kit's hover fill takes the place of ours.
 fn chosen(button: Button, is_chosen: bool) -> Button {
     button
         .selected(is_chosen)
         .when(is_chosen, |button| button.bg(rgb(theme::LIST_ACTIVE)).border_color(rgb(theme::ACCENT)))
+}
+
+/// Page Up and Page Down over the rows that `scroll` moves, where `child` is a row's place among its children: the
+/// farthest of `onward`, the rows going away from `row`, that shares a view's height with it; the next one where none
+/// does.
+fn a_page_from(
+    scroll: &ScrollHandle,
+    child: impl Fn(usize) -> usize,
+    row: usize,
+    onward: impl Iterator<Item = usize> + Clone,
+) -> usize {
+    let height = scroll.bounds().size.height;
+    let Some(from) = scroll.bounds_for_item(child(row)) else { return row };
+    let fits = |other: &usize| {
+        scroll
+            .bounds_for_item(child(*other))
+            .is_some_and(|to| to.bottom() - from.top() <= height && from.bottom() - to.top() <= height)
+    };
+    onward.clone().take_while(fits).last().or_else(|| onward.clone().next()).unwrap_or(row)
+}
+
+fn changed_bar() -> impl IntoElement {
+    div()
+        .id("settings-changed")
+        .absolute()
+        .left(px(-10.))
+        .top(px(4.))
+        .bottom(px(4.))
+        .w(px(3.))
+        .bg(rgb(theme::ACCENT))
+        .test_support()
 }
 
 fn is_low(window: &Window) -> bool {
@@ -74,6 +119,10 @@ fn is_low(window: &Window) -> bool {
 
 pub(crate) fn is_open(window: &Window, cx: &App) -> bool {
     opened(window, cx).is_some()
+}
+
+pub(crate) fn shows_components(window: &Window, cx: &App) -> bool {
+    opened(window, cx).is_some_and(|settings| settings.read(cx).chosen_page().id == components::ID)
 }
 
 pub(crate) fn open(over: Over, window: &mut Window, cx: &mut App) {
@@ -170,11 +219,39 @@ fn said(settings: &Settings, window: &Window, cx: &App) -> BottomLine {
     }
 }
 
+/// The label of the restart button in the bottom line of the page Components, and whether it takes a press.
+fn restart_offer(settings: &Settings, cx: &App) -> Option<(&'static str, bool)> {
+    if settings.chosen_page().id != components::ID {
+        return None;
+    }
+    let restarting = settings.components.offer(cx)?;
+    Some(if restarting { ("Restarting…", false) } else { ("Restart Now", true) })
+}
+
+fn restart_button(settings: &Entity<Settings>, offer: (&'static str, bool), window: &Window, cx: &App) -> Div {
+    let this = settings.read(cx);
+    let (label, takes_a_press) = offer;
+    let page = this.components.clone();
+    let button = Button::new("settings-restart")
+        .primary()
+        .label(label)
+        .disabled(!takes_a_press)
+        .h(px(28.))
+        .on_click(move |_, window, cx| page.restart(window, cx));
+    outlined_button("settings-restart", &this.restart_focus, button, theme::OUTLINE_INSIDE, window, cx)
+}
+
 fn bottom_line(settings: &Entity<Settings>, window: &Window, cx: &App) -> impl IntoElement {
+    let offer = restart_offer(settings.read(cx), cx);
+    let height = match offer {
+        Some(_) => 40.,
+        None if is_narrow(window) => 30.,
+        None => 34.,
+    };
     let line = h_flex()
         .id("settings-footer")
         .test_support()
-        .h(px(if is_narrow(window) { 30. } else { 34. }))
+        .h(px(height))
         .flex_none()
         .px(px(14.))
         .gap(px(12.))
@@ -183,13 +260,15 @@ fn bottom_line(settings: &Entity<Settings>, window: &Window, cx: &App) -> impl I
         .text_color(rgb(theme::FG_MUTED))
         .border_t_1()
         .border_color(rgb(theme::BORDER));
-    match said(settings.read(cx), window, cx) {
+    let button = offer.map(|offer| restart_button(settings, offer, window, cx).flex_none().ml_auto());
+    let line = match said(settings.read(cx), window, cx) {
         BottomLine::Said { text, failed, undo } => {
             let undo = undo.then(|| undo_button(settings, window, cx));
             line.child(h_flex().min_w_0().gap(px(8.)).child(said_line(text, failed)).children(undo))
         }
         BottomLine::Hint(texts) => line.children(texts),
-    }
+    };
+    line.children(button)
 }
 
 /// A path in a failed write can be longer than the line: the whole is in the tooltip.
@@ -276,6 +355,16 @@ pub(crate) mod test_support {
         opened(window, cx).map(|settings| settings.read(cx).shortcuts.clone())
     }
 
+    /// `None`: Settings is closed.
+    pub fn component_lines(window: &Window, cx: &App) -> Option<Vec<String>> {
+        opened(window, cx).map(|settings| settings.read(cx).components.lines(window, cx))
+    }
+
+    /// Per shown row of the page Components: its name, its switch, and "changed" where it has the bar.
+    pub fn component_switches(window: &Window, cx: &App) -> Vec<String> {
+        opened(window, cx).map(|settings| settings.read(cx).components.switches(cx)).unwrap_or_default()
+    }
+
     /// What a click on the gear does.
     pub fn open_settings(window: &mut Window, cx: &mut App) {
         let root = gpui_kit::base::Root::read(window, cx).view().clone();
@@ -321,11 +410,19 @@ pub(crate) mod test_support {
         opened_page(window, cx)?.read(cx).question_lines(window, cx)
     }
 
+    /// `None`: no switch is asking. Else the question's title, its text and its buttons, in the drawn order.
+    pub fn switch_question(window: &Window, cx: &App) -> Option<Vec<String>> {
+        opened(window, cx)?.read(cx).components.question_lines(cx)
+    }
+
     /// The name of what has the focus in Settings or in its question.
     pub fn settings_focus(window: &Window, cx: &App) -> Option<String> {
         let settings = opened(window, cx)?;
         let settings = settings.read(cx);
         if let Some(name) = settings.shortcuts.read(cx).focus_name(window, cx) {
+            return Some(name);
+        }
+        if let Some(name) = settings.components.focus_name(window, cx) {
             return Some(name);
         }
         let search = gpui_kit::Focusable::focus_handle(&settings.search, cx);
@@ -336,6 +433,7 @@ pub(crate) mod test_support {
             (&settings.project_side, "Project"),
             (&settings.ask_focus, "Ask Again"),
             (&settings.undo_focus, "Undo"),
+            (&settings.restart_focus, "Restart Now"),
         ];
         stops.into_iter().find_map(|(stop, name)| stop.is_focused(window).then(|| name.to_owned()))
     }
@@ -343,6 +441,12 @@ pub(crate) mod test_support {
     /// The window tells a failed write, as of its keys files.
     pub fn fail(window: gpui_kit::AnyWindowHandle, text: &str, cx: &mut App) -> bool {
         super::say_failed(window, text.to_owned(), cx)
+    }
+
+    /// The label of the bottom line's restart button; `None`: there is no offer.
+    pub fn restart_button(window: &Window, cx: &App) -> Option<String> {
+        let settings = opened(window, cx)?;
+        super::restart_offer(settings.read(cx), cx).map(|(label, _)| label.to_owned())
     }
 
     /// The texts of the bottom line, as they are drawn. Empty: Settings is closed.

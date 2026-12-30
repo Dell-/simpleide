@@ -1,7 +1,6 @@
 //! The page drawn: the column heads, which stay, and under them the groups and their rows, which scroll.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::Icon;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::tooltip::Tooltip;
@@ -10,7 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use workbench::shortcuts::Key;
 
-use super::super::{caps, chosen, is_compact, is_narrow, page_pad};
+use super::super::{caps, changed_bar, chosen, is_compact, is_narrow, page_pad, scrolled};
 use super::Page;
 use super::model::{self, Cell, Entry, Group};
 use super::super::controls::unless;
@@ -138,18 +137,6 @@ fn opens(row: &'static str, at: usize, cx: &Context<Page>) -> impl Fn(&ClickEven
         cx.stop_propagation();
         page.update(cx, |page, cx| page.open_row(row, at, window, cx)).ok();
     }
-}
-
-pub(super) fn changed_bar() -> impl IntoElement {
-    div()
-        .id("settings-changed")
-        .absolute()
-        .left(px(-10.))
-        .top(px(4.))
-        .bottom(px(4.))
-        .w(px(3.))
-        .bg(rgb(theme::ACCENT))
-        .test_support()
 }
 
 fn reset_arrow(on: &Page, row: &'static str, below: &[Key], cx: &Context<Page>) -> impl IntoElement + use<> {
@@ -290,14 +277,6 @@ impl Render for Page {
             .pb(px(16.))
             .children(children)
             .test_support();
-        let slider = Scrollbar::vertical(&self.scroll)
-            .mode(ScrollbarMode::Always)
-            .viewport_from_layout()
-            .styles(theme::slider_styles);
-        div()
-            .relative()
-            .size_full()
-            .child(rows)
-            .child(div().absolute().top_0().bottom_0().right_0().w(px(theme::SLIDER_WIDTH)).child(slider))
+        scrolled(&self.scroll, rows)
     }
 }

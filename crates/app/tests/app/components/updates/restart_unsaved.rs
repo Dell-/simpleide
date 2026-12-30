@@ -1,6 +1,8 @@
 //! The Restart popover with unsaved files. The item is the test kind's; its save ends when the test
-//! says. Linux only (real install folder).
-#![cfg(target_os = "linux")]
+//! says. Unix only (real install folder).
+#![cfg(unix)]
+
+use std::ffi::OsStr;
 
 use contract::{Component, Saved};
 use update::Install;
@@ -16,14 +18,38 @@ const LIST: &[Component] = &[TKIND, updates_component::COMPONENT];
 fn asked(cx: &mut TestAppContext, plan: ItemPlan) -> (tempfile::TempDir, Install, tempfile::TempDir, Fixture) {
     let (install_dir, install) = installed();
     install_version(&install, "0.3.1");
+    asked_in(cx, install_dir, install, LIST, vec![plan])
+}
+
+/// A window of these components with an item for each plan and what `install` holds; the popover is open.
+pub(super) fn asked_in(
+    cx: &mut TestAppContext,
+    install_dir: tempfile::TempDir,
+    install: Install,
+    list: &[Component],
+    plans: Vec<ItemPlan>,
+) -> (tempfile::TempDir, Install, tempfile::TempDir, Fixture) {
+    asked_with(cx, install_dir, install, list, plans, &[])
+}
+
+/// `asked_in` with these variables in the launch's environment.
+pub(super) fn asked_with(
+    cx: &mut TestAppContext,
+    install_dir: tempfile::TempDir,
+    install: Install,
+    list: &[Component],
+    plans: Vec<ItemPlan>,
+    variables: &[(&str, &OsStr)],
+) -> (tempfile::TempDir, Install, tempfile::TempDir, Fixture) {
     write_script(&install.binary(), &answers_up(""));
     let (guard, folder) = dir();
     cx.executor().allow_parking();
     let window_setup = setup(&install, install.binary()).apply(cx);
     cx.update(|cx| {
-        ::frame::test_support::init_with_probe(cx, None, LIST, &Choices::all_on(), crate::frame::test_facts(&[]))
+        ::frame::test_support::init_with_probe(cx, None, list, &Choices::all_on(), crate::frame::test_facts(variables))
     });
-    plan_items(vec![plan]);
+    let items = plans.len();
+    plan_items(plans);
     let arg = Some(folder.as_os_str().to_owned());
     let start: StartInstance = Rc::new(|_| Ok(()));
     let mut content = None;
@@ -38,14 +64,14 @@ fn asked(cx: &mut TestAppContext, plan: ItemPlan) -> (tempfile::TempDir, Install
     let app = Fixture { _home: tempfile::tempdir().unwrap(), window, app: content.unwrap(), launched: Default::default() };
     app.wait_for_shells(cx);
     app.frame(cx);
-    app.add_items(1, cx);
+    app.add_items(items, cx);
     app.wait_for_pill("Restart to Update", cx);
     app.open_popover_when_answered(cx);
     app.frame(cx);
     (install_dir, install, guard, app)
 }
 
-fn wait_restarted(app: &Fixture, install: &Install, cx: &mut TestAppContext) {
+pub(super) fn wait_restarted(app: &Fixture, install: &Install, cx: &mut TestAppContext) {
     let started = Instant::now();
     while app.alive(cx) {
         assert!(started.elapsed() < Duration::from_secs(10), "the window did not restart");

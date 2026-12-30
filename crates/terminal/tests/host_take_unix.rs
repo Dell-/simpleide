@@ -1,7 +1,7 @@
 //! The order of events between the old window, the host and the new window around `Take`. Every
 //! order is built by holding a side at a known point: a connection nobody reads, a shell that waits for a file, the host's
-//! ending hook. Linux (`/proc`).
-#![cfg(target_os = "linux")]
+//! ending hook.
+#![cfg(unix)]
 
 mod host_common;
 mod temp_home;
@@ -19,11 +19,16 @@ use terminal::host::EndingHook;
 use terminal::protocol::{Message, NotStartedReason, Role};
 use terminal::{Running, host::HostConfig};
 
-/// A folder below `folder` whose path is about 3800 bytes, so that the `Sessions` of a few dozen shells in it does
-/// not fit a socket's buffers.
+/// macOS takes no path of 1024 bytes or more.
+const DEPTH: usize = if cfg!(target_os = "macos") { 700 } else { 3600 };
+/// Bytes unread that show the host in the write of a list far larger than the buffers; a socket of macOS holds 8 KB.
+const WRITING: u64 = if cfg!(target_os = "macos") { 4_000 } else { 100_000 };
+
+/// A folder below `folder` whose path is so long that the `Sessions` of a few dozen shells in it does not fit a
+/// socket's buffers.
 fn deep(folder: &Folder) -> std::path::PathBuf {
     let mut path = folder.path().to_path_buf();
-    while path.as_os_str().len() < 3600 {
+    while path.as_os_str().len() < DEPTH {
         path.push("d".repeat(200));
     }
     std::fs::create_dir_all(&path).unwrap();
@@ -58,7 +63,7 @@ fn after_a_take_the_former_owner_reads_taken_and_nothing_it_sent_reaches_a_shell
     let old = owner.connection;
 
     owner.send(&Message::AskSessions);
-    wait_until("the host to be writing the list", || unread(&mut owner) > 100_000);
+    wait_until("the host to be writing the list", || unread(&mut owner) > WRITING);
     for message in [
         Message::End { session: 1 },
         Message::EndAll,

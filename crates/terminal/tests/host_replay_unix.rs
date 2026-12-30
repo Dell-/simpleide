@@ -1,15 +1,16 @@
 //! A window takes a running terminal over (`adopt`, `Session::attach`). Its screen is back, and the
 //! program gets no byte and the window no event for what was printed before. Each program is a script of the test's
-//! own, with the test's folder as its HOME. Linux (`/proc`).
-#![cfg(target_os = "linux")]
+//! own, with the test's folder as its HOME.
+#![cfg(unix)]
 
 mod host_common;
 mod temp_home;
 
+use std::io::Read;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
-use host_common::owner::{Folder, many, raw_data, read_attached, wait_blocked, wait_reaped, wait_until};
+use host_common::owner::{Folder, ids, many, raw_data, read_attached, read_to, wait_blocked, wait_reaped, wait_until};
 use host_common::replay::*;
 use host_common::{Control, Host, LIMIT, find, size};
 use terminal::SessionEvent;
@@ -164,18 +165,20 @@ fn an_open_synchronized_update_reaches_the_screen_without_an_answer() {
 }
 
 // Bug: the replay runs through the session's loop, or its listener reports while it parses: a restart wakes the view
-// for old output. The script also prints a title, a bell and a clipboard code: none of them may act again.
+// for old output, or an old bell or clipboard code acts again. The last title is kept: a program that waits for its
+// user does not write it again, so the tab would lose the name.
 #[test]
 fn the_kept_output_makes_no_event() {
     let script = |folder: &Folder| {
-        let before = "printf '\\033]0;old title\\007\\007\\033]52;c;aGVsbG8=\\007kept-text\\r\\n'";
-        recorder(folder, before, "printf 'live-text'")
+        let titles = "\\033]0;first\\007\\033]0;second\\007\\033]0;\\007\\033]0;last\\007";
+        let before = format!("printf '{titles}\\007\\033]52;c;aGVsbG8=\\007kept-text\\r\\n'");
+        recorder(folder, &before, "printf 'live-text'")
     };
     let (host, folder, _former) = kept(script, b"kept-text\r\n");
     let (link, _) = adopt(&host);
     let (session, events) = attach(&link, 1);
     assert!(shows(&session, "kept-text"), "{:?}", rows(&session));
-    assert_eq!(session.title(), "old title", "the name is not lost with its event");
+    assert_eq!(session.title(), "last", "the name is not lost with its event");
     assert_eq!(events.recv_timeout(QUIET), Err(RecvTimeoutError::Timeout), "an event for the replay");
     folder.touch("go");
     assert_eq!(events.recv_timeout(LIMIT), Ok(SessionEvent::Output));
@@ -241,20 +244,66 @@ fn a_shell_on_the_main_screen_gets_no_signal_even_with_a_cut_log() {
     assert!(!lines.iter().any(|line| line.trim() == "W"), "the shell was signalled: {:?}", &lines[lines.len() - 30..]);
 }
 
-// Bug: a shell that ended between `Take` and its attach is freed, or its end is dropped with the replay: the tab
-// hangs on a shell that is gone.
+// Bug: a shell that ends after the `Take` and before its attach is held and replayed: the new window takes the attach
+// for a success, hears of the end a moment later and closes the tab, so the terminal is gone without a word.
 #[test]
-fn a_shell_that_ended_before_its_attach_shows_its_last_output_and_reports_the_end() {
-    let script = |folder: &Folder| recorder(folder, "printf 'last-words'", "exit 0");
+fn a_taken_shell_that_ends_before_its_attach_is_reported_at_once_and_not_attached() {
+    let script = |folder: &Folder| recorder(folder, "printf 'last-words'", "exit 7");
     let (host, folder, _former) = kept(script, b"last-words");
-    let (link, list) = adopt(&host);
+    let mut taker = Control::open(&host, Role::Attach);
+    assert_eq!(ids(&taker.take(&host)), [1]);
     folder.touch("go");
-    wait_reaped(list[0].shell_pid);
-    let (session, events) = attach(&link, 1);
-    assert!(shows(&session, "last-words"), "{:?}", rows(&session));
-    wait_until("Exited", || events.recv_timeout(Duration::from_millis(50)) == Ok(SessionEvent::Exited));
-    assert!(session.is_gone());
-    assert_ne!(events.recv_timeout(QUIET), Ok(SessionEvent::Exited), "the end is reported once");
+    assert_eq!(taker.exited(), (1, 7));
+    assert!(taker.sessions().is_empty(), "the ended shell is still listed");
+    assert!(read_to(&mut raw_data(&host, 1, taker.connection), None).is_empty(), "the ended shell was attached");
+}
+
+// Bug: the rule of a taken shell ends when its data connection arrives, not when the attach has succeeded: after a
+// first try that the window gave up, an end is held, and the next try replays it and closes the tab without a word.
+#[test]
+fn a_taken_shell_whose_first_attach_failed_is_reported_at_its_end_once() {
+    for ends_during_the_attach in [false, true] {
+        let script = |folder: &Folder| recorder(folder, &format!("{FLOOD}\nprintf 'last-words'"), "exit 7");
+        let (host, folder, mut former) = kept(script, b"last-words");
+        let pid = former.sessions()[0].shell_pid;
+        let mut taker = Control::open(&host, Role::Attach);
+        assert_eq!(ids(&taker.take(&host)), [1]);
+        // One byte of a replay that no socket holds unread: the host is in the middle of the attach.
+        let mut data = raw_data(&host, 1, taker.connection);
+        data.set_read_timeout(Some(LIMIT)).unwrap();
+        data.read_exact(&mut [0]).expect("the start of the replay");
+        if ends_during_the_attach {
+            folder.touch("go");
+            wait_reaped(pid);
+            drop(data);
+        } else {
+            drop(data);
+            folder.touch("go");
+        }
+        assert_eq!(taker.exited(), (1, 7), "ends during the attach: {ends_during_the_attach}");
+        taker.silent_for(QUIET);
+        assert!(taker.sessions().is_empty(), "the ended shell is still listed");
+    }
+}
+
+// Bug: a shell that the host still held for an attach is listed by a `Take` and replayed, with the same loss of the tab;
+// or the rule of a taken shell also reaches one the new owner starts, whose first output is then lost.
+#[test]
+fn a_take_lists_no_shell_that_had_ended_and_changes_nothing_for_a_later_one() {
+    let host = Host::start();
+    let folder = Folder::new();
+    let mut former = Control::open(&host, Role::Open);
+    let quick = folder.script("quick", "exit 7");
+    wait_reaped(former.start_script(&host, 1, &folder, &quick));
+    former.silent_for(QUIET);
+    let mut taker = Control::open(&host, Role::Attach);
+    assert!(taker.take(&host).is_empty(), "an ended shell was listed");
+
+    wait_reaped(taker.start_script(&host, 2, &folder, &quick));
+    taker.silent_for(QUIET);
+    let mut data = raw_data(&host, 2, taker.connection);
+    read_attached(&mut data, 2);
+    assert_eq!(taker.exited(), (2, 7));
 }
 
 // Bug: the relay lock is let go between the kept output and the new connection: what the shell printed meanwhile is
@@ -264,14 +313,15 @@ fn an_attach_while_the_shell_prints_loses_and_repeats_no_line() {
     let host = Host::start();
     let folder = Folder::new();
     let mut former = Control::open(&host, Role::Open);
-    let counting = folder.script("counting", "exec seq 1 1000000000");
+    // The format: macOS's `seq` writes a million as `1e+06`.
+    let counting = folder.script("counting", "exec seq -f %.0f 1 1000000000");
     former.start_script(&host, 1, &folder, &counting);
     wait_until("a full ring", || former.sessions()[0].log_cut);
     let (mut data, mut bytes) = replay_of(&host, &former, 1);
     let live_from = bytes.len();
     while bytes.len() < live_from + (1 << 20) {
         let mut chunk = [0; 65536];
-        let count = std::io::Read::read(&mut data, &mut chunk).expect("live output");
+        let count = data.read(&mut chunk).expect("live output");
         assert_ne!(count, 0, "the host closed the data connection");
         bytes.extend_from_slice(&chunk[..count]);
     }
@@ -295,7 +345,7 @@ fn attached_size(host: &Host, session: u32, owner: u64) -> (u16, u16) {
     let mut buf = Vec::new();
     loop {
         let mut byte = [0; 1];
-        std::io::Read::read_exact(&mut stream, &mut byte).expect("the Attached frame");
+        stream.read_exact(&mut byte).expect("the Attached frame");
         buf.push(byte[0]);
         if let Ok((Message::Attached { size, .. }, _)) = decode(&buf) {
             return (size.cols, size.lines);

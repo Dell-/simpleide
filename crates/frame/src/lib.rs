@@ -3,6 +3,7 @@
 #![allow(clippy::result_large_err, reason = "a `Notice` is the error of a rare failure path")]
 
 mod assets;
+pub mod choices;
 mod kind_strip;
 mod kinds;
 mod notices_view;
@@ -10,13 +11,13 @@ mod os;
 mod project_list;
 mod recent;
 pub mod registry;
+mod saved_choices;
 mod route;
 mod settings;
 mod shortcuts;
 mod window;
 mod work_area;
 
-use component_set::Choices;
 use contract::points::Shortcuts;
 use contract::Component;
 use gpui_kit::component::TitleBar;
@@ -38,8 +39,8 @@ pub mod test_support {
     };
     pub use crate::route::route;
     pub use crate::settings::test_support::{
-        bottom_line, fail, key_caps, key_words, open_row_disabled, open_row_focus, open_row_lines, open_settings,
-        reset_question, settings_controls, settings_focus, settings_lines, settings_side,
+        bottom_line, component_lines, component_switches, fail, key_caps, key_words, open_row_disabled, open_row_focus, open_row_lines, open_settings, restart_button,
+        reset_question, settings_controls, settings_focus, settings_lines, settings_side, switch_question,
     };
     pub use crate::shortcuts::test_support::{
         ShortcutsSeen, change_shortcuts, set_keyboard_layout, set_shortcut_levels, shortcut_faults, shortcut_keys,
@@ -49,6 +50,10 @@ pub mod test_support {
         ClosingCheckLimit, DrawnAction, DrawnRect, DrawnSlot, DrawnStrip, DrawnTab, DrawnText, ListRow, PanelSummary,
     };
     pub use theme::keyboard_input;
+
+    pub fn hang_saved_choices(cx: &mut gpui_kit::App) {
+        crate::saved_choices::SavedChoices::shared(cx).update(cx, |saved, cx| saved.hang(cx));
+    }
 
     /// The theme and key bindings; `probe` is the file the timing stamps go to.
     pub fn init_with_probe(
@@ -128,10 +133,10 @@ fn projects_setup(restarted: bool, read_list: bool) -> recent::ProjectsSetup {
     recent::ProjectsSetup { places, origin, list_read_in_run, ..recent::ProjectsSetup::none() }
 }
 
-/// Opens the window with the `components` that `choices` leave on; `folder_arg` is the command-line path.
+/// Opens the window with the `components` that the user's components file leaves on; `folder_arg` is the command-line
+/// path.
 pub fn run(
     components: &'static [Component],
-    choices: Choices,
     folder_arg: Option<std::ffi::OsString>, restart_file: Option<std::path::PathBuf>,
 ) {
     let launch_start = std::time::Instant::now();
@@ -148,14 +153,28 @@ pub fn run(
     let request = restart_file.as_deref().and_then(|file| {
         update::RestartRequest::read(file).inspect_err(|error| log::warn!("{}: {error}", file.display())).ok()
     });
+    // Before anything is started: a program that got it would hold what it carries for as long as it lives.
+    let input = request.as_ref().filter(|request| request.record.is_some()).and_then(|_| {
+        let taken = local_link::os::take_standard_input();
+        taken.inspect_err(|error| log::warn!("the standard input stays as it came: {error}")).ok().flatten()
+    });
+    let record = request
+        .as_ref()
+        .and_then(|request| request.record.as_deref())
+        .zip(folder_arg.as_deref())
+        .and_then(|(name, folder)| {
+            let records = workbench::private_file::kind_folder(&|variable| std::env::var_os(variable), "windows");
+            window::read_record(records, name, folder)
+        });
     let projects = projects_setup(restart_file.is_some(), folder_arg.is_none());
-    let own_exe = std::env::current_exe().ok().map(|own_exe| update::lasting_path(&own_exe));
+    let copy = update::RunningCopy::of_process().clone();
+    let own_exe = Some(copy.program().to_path_buf()).filter(|program| !program.as_os_str().is_empty());
     let prepare_start = std::time::Instant::now();
-    let launch = Launch::prepare(components, &choices, Arc::new(ExecutableLaunchFacts::capture(own_exe.as_deref())))
+    let launch = Launch::from_file(components, Arc::new(ExecutableLaunchFacts::capture(own_exe.as_deref())))
         .expect("the composition list passes its check");
     let prepare_time = prepare_start.elapsed();
     let own_exe = own_exe.unwrap_or_default();
-    let setup = WindowSetup { own_version: env!("CARGO_PKG_VERSION").to_string(), restart_file };
+    let setup = WindowSetup { own_version: env!("CARGO_PKG_VERSION").to_string(), restart_file, record, input, copy, step_limit: update::STEP_LIMIT };
     gpui_kit::application().with_assets(assets::AppAssets).run(move |cx| {
         let probe = std::env::var_os("SIMPLE_IDE_PROBE").map(Into::into);
         let gpui_start = contract::probe::install(probe, cx);

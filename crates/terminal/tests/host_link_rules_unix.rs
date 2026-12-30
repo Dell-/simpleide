@@ -1,14 +1,12 @@
 //! The link's checks of the host it reaches, its bounds, what it leaves behind after a failure and
 //! what it asks about a hosted shell. A host that can be killed, a listener of another process and the reader of a
-//! terminal's pixel size are this test binary run again (`a_child_process_of_these_tests`). Linux (`/proc`).
-#![cfg(target_os = "linux")]
+//! terminal's pixel size are this test binary run again (`a_child_process_of_these_tests`).
+#![cfg(unix)]
 
 mod host_common;
 mod temp_home;
 
-use std::ffi::OsStr;
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -17,7 +15,7 @@ use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 use host_common::owner::{Folder, socket_name, wait_until};
-use host_common::{Control, Host, LIMIT, pid_after, wait_dead};
+use host_common::{Control, Host, LIMIT, pid_after, read_limit, wait_dead};
 use temp_home::temp_home_env;
 use terminal::host::{self, HostConfig};
 use terminal::protocol::{
@@ -110,7 +108,10 @@ fn start_within(helper: PathBuf, runtime: PathBuf, bound: Duration) -> Result<()
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let (env, deadline) = (temp_home_env(&runtime), Instant::now() + bound);
-        let _ = tx.send(HostLink::start(&helper, &runtime, &env, &|| Instant::now() < deadline).map(|_| ()));
+        let _ = tx.send(
+            HostLink::start(&runtime, || terminal::host::spawn(&helper, &runtime, &env), &|| Instant::now() < deadline)
+                .map(|_| ()),
+        );
     });
     rx.recv_timeout(LIMIT).expect("start returns")
 }
@@ -124,7 +125,7 @@ fn received(listener: &UnixListener) -> Option<Vec<u8>> {
         Err(error) => panic!("{error}"),
     };
     stream.set_nonblocking(false).unwrap();
-    stream.set_read_timeout(Some(LIMIT)).unwrap();
+    read_limit(&stream, LIMIT);
     let mut bytes = Vec::new();
     stream.read_to_end(&mut bytes).unwrap();
     Some(bytes)
@@ -208,7 +209,10 @@ fn a_runtime_folder_that_became_unusable_is_named_before_any_process_starts() {
     let unwritable = dir.path().join("unwritable");
     std::fs::create_dir(&unwritable).unwrap();
     std::fs::set_permissions(&unwritable, std::fs::Permissions::from_mode(0o500)).unwrap();
-    for folder in [removed, linked, unwritable] {
+    let shared = dir.path().join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for folder in [removed, linked, unwritable, shared] {
         match start_within(helper.clone(), folder.clone(), OPEN_LIMIT) {
             Err(LinkError::Runtime { reason }) => assert!(reason.contains(folder.to_str().unwrap()), "{reason}"),
             other => panic!("{}: {other:?}", folder.display()),
@@ -228,8 +232,10 @@ fn a_start_ends_within_its_deadline_and_leaves_no_process_and_no_socket() {
     let written = pid_file.clone();
     let bound = std::thread::spawn(move || {
         let socket = folder.join(format!("terminal-host-{}-0", recorded_pid(&written)));
-        // Bound, never listened on.
-        drop(UnixListener::bind(&socket).unwrap());
+        // `bind` also listens: under its real name the socket appears only when nobody listens any more.
+        let before = folder.join("bound");
+        drop(UnixListener::bind(&before).unwrap());
+        std::fs::rename(&before, &socket).unwrap();
         socket
     });
     let started = Instant::now();
@@ -352,7 +358,12 @@ fn a_killed_host_is_lost_to_each_session_and_only_its_own_socket_is_removed() {
     let _neighbour = Neighbour(config_of_neighbour.stop.clone());
     std::thread::spawn(move || host::run(config_of_neighbour));
     let (env, deadline) = (temp_home_env(dir.path()), Instant::now() + LIMIT);
-    let link = Arc::new(HostLink::start(&helper, runtime.path(), &env, &|| Instant::now() < deadline).expect("a host"));
+    let link = Arc::new(
+        HostLink::start(runtime.path(), || terminal::host::spawn(&helper, runtime.path(), &env), &|| {
+            Instant::now() < deadline
+        })
+        .expect("a host"),
+    );
     let pid = recorded_pid(&pid_file);
     let sessions = [sh(dir.path(), &link), sh(dir.path(), &link)];
     assert!(!link.is_lost() && !sessions[0].host_lost());
@@ -488,13 +499,18 @@ fn each_reason_a_shell_did_not_start_reaches_the_caller() {
     let refused = session(config("/bin/sh", folder.path(), &full.link())).map(|_| ());
     assert!(matches!(refused, Err(StartError::Limit)), "{refused:?}");
 
-    let odd = folder.path().join(OsStr::from_bytes(b"odd-\xff"));
-    std::fs::create_dir(&odd).unwrap();
-    let mut in_odd = config("/bin/sh", folder.path(), &link);
-    in_odd.folder = odd.clone();
-    let shell = session(in_odd).expect("a shell in a folder whose name is not UTF-8");
-    run(&shell, "touch here");
-    wait_until("the file in that folder", || odd.join("here").exists());
+    // APFS takes no name that is not UTF-8.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let odd = folder.path().join(std::ffi::OsStr::from_bytes(b"odd-\xff"));
+        std::fs::create_dir(&odd).unwrap();
+        let mut in_odd = config("/bin/sh", folder.path(), &link);
+        in_odd.folder = odd.clone();
+        let shell = session(in_odd).expect("a shell in a folder whose name is not UTF-8");
+        run(&shell, "touch here");
+        wait_until("the file in that folder", || odd.join("here").exists());
+    }
 }
 
 // Bug caught: every terminal listed as busy, or a program ended without a question.

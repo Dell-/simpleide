@@ -57,14 +57,14 @@ impl Fixture {
         self.frame(cx);
     }
 
-    /// A key typed into the field must reach it within 100 ms.
-    pub(crate) fn answers_a_key_within_100ms(&self, cx: &mut TestAppContext) {
+    /// A key typed into the field must reach it while every check of `probe` is still held: had one run on the window's
+    /// thread, it would have ended (by its own 30 s) before the key.
+    pub(crate) fn answers_a_key_while_held(&self, probe: &Probe, cx: &mut TestAppContext) {
         self.click("project-search", cx);
-        let started = Instant::now();
         self.type_text("z", cx);
         self.one_frame(cx);
         assert_eq!(self.search_text(cx), "z", "the key reached the field");
-        assert!(started.elapsed() < Duration::from_millis(100), "the key took {:?}", started.elapsed());
+        assert_eq!(probe.finished(), 0, "the window waited for a check");
         self.click("project-clear", cx);
     }
 }

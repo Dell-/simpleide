@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 #[cfg(not(feature = "test-support"))]
 use std::sync::Once;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use contract::points::TitleBarElement;
@@ -16,7 +16,7 @@ use contract::{Component, Contributes, Notice, Point, Ports, Start, Tone, Window
 use gpui_kit::component::IconName;
 use gpui_kit::{AnyView, App, AppContext as _, Entity};
 use update::text::Message;
-use update::{Install, Release, Version};
+use update::{Install, Release, RunningCopy, Version};
 
 use view::UpdateView;
 
@@ -41,17 +41,10 @@ impl UpdateSetup {
     /// The process's own: the install it is updated in, this build's version and the running program, taken once because
     /// after an update the system names the running file differently.
     fn of_process() -> Self {
-        static OWN: OnceLock<(PathBuf, Option<Install>)> = OnceLock::new();
-        // Without an install script to tell them apart, a debug build is a developer's: it neither installs nor asks.
-        let developers = !update::has_installer() && cfg!(debug_assertions);
-        let (own_exe, install) = OWN.get_or_init(|| {
-            let own_exe = std::env::current_exe().unwrap_or_default();
-            let install = if developers { None } else { Install::for_program(&own_exe) };
-            (own_exe, install)
-        });
+        let RunningCopy { own_exe, install, .. } = RunningCopy::of_process();
         Self {
             install: install.clone(),
-            latest: (!update::has_installer() && !developers && install.is_none())
+            latest: (!update::has_installer() && !update::is_developers_build() && install.is_none())
                 .then(|| Arc::new(|| update::latest_release(update::download_from_github)) as LatestRelease),
             homebrew: !update::has_installer() && update::is_homebrew(own_exe),
             own_version: Version::parse(env!("CARGO_PKG_VERSION")).expect("the workspace version is major.minor.patch"),
@@ -69,7 +62,8 @@ fn check_releases(setup: &UpdateSetup) {
     let own_version = setup.own_version;
     STARTED.call_once(|| {
         let check = move || {
-            install.adopt(own_version, std::time::Instant::now() + update::STEP_LIMIT);
+            let deadline = std::time::Instant::now() + update::STEP_LIMIT;
+            install.adopt(own_version, &update::build_helpers(), deadline);
             loop {
                 update::fetch_release(&install, own_version, update::download_from_github);
                 std::thread::sleep(Duration::from_secs(60 * 60));
@@ -199,7 +193,7 @@ pub const COMPONENT: Component = Component {
     id: "updates",
     name: "Updates",
     icon: IconName::FolderOpen,
-    written_for: 9,
+    written_for: 13,
     can_run: None,
     keeps: None,
     requires: &[],

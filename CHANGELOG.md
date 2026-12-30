@@ -4,6 +4,43 @@ What a user sees change, newest first.
 
 ## Unreleased
 
+## 0.6.9
+- The page "Components" of Settings has a button "Restart Now": it starts the window again, so the parts you switched act at once. You no longer close and open simple-ide yourself.
+- When the restart would end a running program or lose unsaved changes, it asks first and names them. With unsaved files you choose "Save and Restart", "Restart Without Saving" or "Cancel".
+- The line at the bottom of that page now says how many changes wait for a restart, names a newer installed version that the restart also starts, and says why a restart failed.
+
+## 0.6.8
+- Windows has terminals. They run PowerShell 7 when it is installed (not the one from the Microsoft Store), else Windows PowerShell. Simple IDE needs Windows 10 1809 or later.
+- On Windows a restart or an update ends the terminals, as closing the window does. If a program is running, a question names it first.
+- On Windows a program or a second Simple IDE window that you start from a terminal ends with that terminal; the second window does not ask about unsaved files then.
+- On Windows typing `exit` in a terminal also ends the programs you started from it, without asking.
+- On Windows, when you paste several lines, PowerShell runs them one by one at once.
+- The Windows terminal was checked by test programs and in the real window on one Windows PC with an NVIDIA card. Copying with the mouse, switching the keyboard language and network folders were not tried there.
+
+## 0.6.7
+- The page "Components" of Settings has switches: a part is switched off or on at once in your settings and the change acts at the next start. Nothing that runs is stopped. A part that others need asks first, and names the parts that go off with it. There is no restart button for this yet: close the window and start simple-ide again.
+- While Terminal is off, a project whose layout changes forgets its terminal tabs: they do not come back when Terminal is switched on again.
+- When Terminal or "Background terminals" is switched off, Restart to Update now ends the terminals and its question says which part goes off, also when the new version could have kept them.
+
+## 0.6.6
+- Restart to Update stops and says "the running programs cannot be handed over" when it had promised to keep your terminals and cannot. Before, it went on and ended their programs.
+
+## 0.6.5
+- A copy of simple-ide without its second program, `simple-ide-terminal-host`, or one that cannot use the folder that program needs, now keeps its terminals. They end with the window, also at a restart or an update, and a notice named "Background terminals" says why.
+
+## 0.6.4
+- Settings has a page "Components": the parts of the program and what each adds. The page only shows this; nothing can be switched off there yet.
+
+## 0.6.3
+- "Pick in Tree" on the Global side now hides the very file or folder you click, by its path in the project, in every project, and no longer everything of that name in any folder. The list and the line with "Undo" show the whole path, and a rule that is a name alone says "in any folder". Rows you picked before stay as they are.
+
+## 0.6.2
+- Restart to Update now keeps your terminals on Linux and macOS: the programs run on and the screens come back. The update to this version still closes them; the ones after it keep them. Nobody has tried it on a Mac yet. (Windows has no terminals yet.)
+- macOS: the terminals of a window run in a second program, `simple-ide-terminal-host`, as on Linux. Keep it in one folder with `simple-ide`: without it there are no terminals.
+
+## 0.6.1
+- The same as 0.6.0, which did not come out for everyone: a check of its build on macOS was wrong and is corrected. Nothing changes in the app.
+
 ## 0.6.0
 - New since 0.5.87, the last public version: a page "Agents" in Settings shows where each coding agent was found and takes a path of your own; "Pick in Tree" hides files and folders by a click in the tree; and the file tree hides the folders where editors keep their settings.
 

@@ -1,6 +1,6 @@
 //! The limits of the host and its own life: no owner, a left-over socket, the first frame, the
-//! counts, a question it cannot answer and the longest socket path. Linux (`/proc`).
-#![cfg(target_os = "linux")]
+//! counts, a question it cannot answer and the longest socket path.
+#![cfg(unix)]
 
 mod host_common;
 mod temp_home;
@@ -9,11 +9,12 @@ use std::io::{Read, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 use host_common::owner::{Folder, ids, raw_data, read_attached, wait_until};
-use host_common::{Control, Host, LIMIT, spawn_message};
+use host_common::{Control, Host, LIMIT, read_limit, spawn_message};
 use temp_home::temp_home_env;
 use terminal::Running;
 use terminal::host::{self, HostConfig, HostError, socket_fits};
@@ -24,7 +25,7 @@ const FIRST_FRAME: Duration = Duration::from_secs(2);
 
 /// Whether the host ends the connection within `within`; what it sends is dropped.
 fn closed_within(stream: &mut UnixStream, within: Duration) -> bool {
-    stream.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+    read_limit(stream, Duration::from_millis(20));
     let started = Instant::now();
     let mut chunk = [0; 256];
     while started.elapsed() < within {
@@ -51,6 +52,47 @@ fn a_host_that_gets_no_owner_in_time_returns_and_removes_its_socket() {
     let host = Host::start_with(|config| config.first_owner_wait = Duration::from_secs(1));
     let _owner = Control::open(&host, Role::Open);
     assert!(host.still_running_after(Duration::from_secs(3)), "a host with an owner ended");
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum End {
+    Stop,
+    OwnersLoss,
+    NoOwner,
+}
+
+// Bug caught: a host that never exits, or a stop that hangs in the wait for a client that has already left.
+#[test]
+fn a_host_that_clients_reach_and_leave_at_once_returns_and_removes_its_socket() {
+    for end in [End::Stop, End::OwnersLoss, End::NoOwner] {
+        let host = Host::start_with(|config| {
+            if end == End::NoOwner {
+                config.first_owner_wait = Duration::from_secs(1);
+            }
+        });
+        let socket = host.socket();
+        let owner = (end != End::NoOwner).then(|| Control::open(&host, Role::Open));
+        let over = AtomicBool::new(false);
+        let (stayed, returned) = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !over.load(Ordering::SeqCst) {
+                    drop(UnixStream::connect(&socket));
+                }
+            });
+            let stayed = host.still_running_after(Duration::from_millis(500));
+            match end {
+                End::Stop => host.stop.request(),
+                End::OwnersLoss => drop(owner),
+                End::NoOwner => {}
+            }
+            let returned = host.finished_within(Duration::from_secs(5));
+            over.store(true, Ordering::SeqCst);
+            (stayed, returned)
+        });
+        assert!(stayed, "{end:?}: the clients that left ended the host");
+        assert!(returned, "{end:?}: the host did not return");
+        assert!(!socket.exists(), "{end:?}: the socket is left");
+    }
 }
 
 /// More names than the hosts this test binary starts, so that the next host's name is among them.
@@ -195,7 +237,13 @@ const DEFAULT_OPEN_FILES: usize = 1024;
 fn raise_open_files() {
     use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
     let limit = getrlimit(Resource::Nofile);
-    setrlimit(Resource::Nofile, Rlimit { current: limit.maximum, maximum: limit.maximum }).unwrap();
+    // macOS refuses a soft limit above its `OPEN_MAX`, an unlimited one too.
+    const OPEN_MAX: u64 = 10240;
+    let current = match limit.maximum {
+        maximum if !cfg!(target_os = "macos") => maximum,
+        maximum => Some(maximum.map_or(OPEN_MAX, |maximum| maximum.min(OPEN_MAX))),
+    };
+    setrlimit(Resource::Nofile, Rlimit { current, maximum: limit.maximum }).unwrap();
 }
 
 // Bugs caught: a host without bounds; a full host that a new window cannot take, and one that runs out
@@ -221,7 +269,7 @@ fn a_full_host_refuses_one_more_and_can_still_be_taken() {
         (1 + SESSIONS as usize..CONNECTIONS).map(|_| Control::open(&host, Role::Attach)).collect();
     assert!(Control::raw(host.connect()).closed_by_host(), "the 257th connection is served");
     // One open file of each connection is this test's own end.
-    let held = std::fs::read_dir("/proc/self/fd").unwrap().count() - CONNECTIONS;
+    let held = std::fs::read_dir("/dev/fd").unwrap().count() - CONNECTIONS;
     assert!(held < DEFAULT_OPEN_FILES, "a full host holds {held} open files");
 
     visitors.pop();
@@ -258,9 +306,9 @@ fn an_unknown_session_and_a_repeated_spawn_are_answered() {
     assert_eq!(reason, NotStartedReason::Other);
 }
 
-/// The longest path of a socket on Linux, and the longest name a host gives its socket: the largest process id and a
+/// The longest path of a socket (`sun_path` less its closing zero), and the longest name a host gives its socket: the largest process id and a
 /// count of up to three digits.
-const PATH_LIMIT: usize = 107;
+const PATH_LIMIT: usize = if cfg!(target_os = "macos") { 103 } else { 107 };
 const LONGEST_NAME: &str = "terminal-host-4294967295-999";
 
 /// A private folder under `base` whose path is `length` bytes long.

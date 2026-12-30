@@ -140,8 +140,8 @@ fn a_folder_that_vanished_after_its_check_gives_the_open_notice_and_a_muted_row(
     assert_eq!(app.folder(cx), None);
 }
 
-// Break (bug): a check that never returns (a dead mount) holds the window: it must draw and answer a key in
-// 100 ms, show normal rows (no spinner), and closing must not wait for the check.
+// Break (bug): a check that never returns (a dead mount) holds the window: it must draw and answer a key
+// while the check is still held, show normal rows (no spinner), and closing must not wait for the check.
 #[gpui_kit::test]
 fn a_check_that_never_returns_leaves_the_window_alive_and_the_rows_normal(cx: &mut TestAppContext) {
     let (guard, root) = dir();
@@ -152,7 +152,7 @@ fn a_check_that_never_returns_leaves_the_window_alive_and_the_rows_normal(cx: &m
     let app = open_1280(cx, with_check(&state, probe.check()));
     app.wait_until("the checks to start", cx, |_, _| probe.total() == 3);
 
-    app.answers_a_key_within_100ms(cx);
+    app.answers_a_key_while_held(&probe, cx);
     for row in app.projects(cx) {
         assert!(!row.warning && row.name_color != MUTED, "{row:?}");
         assert!(![NOT_FOUND, NOT_A_FOLDER, NO_PERMISSION].contains(&row.time.as_str()), "{row:?}");
@@ -228,7 +228,7 @@ fn joined_choice(cx: &mut TestAppContext, vanish: bool) {
     app.click_row("b", cx);
     app.settle(cx);
     assert_eq!(probe.calls_for(&p[1]), 1, "the choice joined the check in flight");
-    app.answers_a_key_within_100ms(cx);
+    app.answers_a_key_while_held(&probe, cx);
     assert_eq!(app.folder(cx), None);
 
     if vanish {

@@ -1,6 +1,6 @@
 //! The replay against a stand-in host (this process listening under the host's name): the parts at their sizes,
-//! what `Attached` says, an `Exited` that comes before the session is made, and a part that never ends. Linux.
-#![cfg(target_os = "linux")]
+//! what `Attached` says, an `Exited` that comes before the session is made, and a part that never ends.
+#![cfg(unix)]
 
 mod host_common;
 mod temp_home;

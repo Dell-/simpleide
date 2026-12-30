@@ -1,6 +1,6 @@
 //! The update pill of a copy that cannot update itself (macOS, Windows): it leads to the page of the new release.
-//! Linux only like the popover's helpers; the window behaves by its setup, not by the system.
-#![cfg(target_os = "linux")]
+//! Unix only like the popover's helpers; the window behaves by its setup, not by the system.
+#![cfg(unix)]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

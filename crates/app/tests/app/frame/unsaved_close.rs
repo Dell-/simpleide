@@ -69,6 +69,22 @@ fn a_tab_stays_while_its_save_runs_and_after_a_refusal(cx: &mut TestAppContext) 
     app.wait_until("the tab to close", cx, |app, cx| app.tabs(cx).is_empty());
 }
 
+// Breaks (bug, data loss): the close asked through the restart port skips the question about an unsaved file, or
+// asks another one than the window's button.
+#[gpui_kit::test]
+fn close_window_of_the_restart_port_asks_as_the_windows_button_does(cx: &mut TestAppContext) {
+    let (_guard, _folder, app) = window_of(cx, vec![ItemPlan::named("t1").unsaved(Saved::Done)]);
+    app.title_bar_close(cx);
+    let by_button = app.wait_window_question(cx);
+    app.click("close-dialog-cancel", cx);
+    let restart = app.window_restart(cx);
+    cx.update(|cx| restart.close_window(cx));
+    assert_eq!(app.wait_window_question(cx), by_button);
+    app.click("close-dialog-cancel", cx);
+    assert!(app.alive(cx) && app.window_lines(cx).is_none(), "Cancel keeps the window");
+    assert_eq!(saves(), [0]);
+}
+
 // Breaks (bug, data loss): the window closes with no question while a hidden panel holds unsaved text, Cancel or
 // Escape saves, or the window goes before every save has ended.
 #[gpui_kit::test]

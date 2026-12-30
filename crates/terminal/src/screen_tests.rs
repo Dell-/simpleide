@@ -299,3 +299,12 @@ fn a_file_name_is_read_over_the_edge_and_out_of_a_link() {
     assert_eq!(at(3, 1), Some(("/w/Ship.cpp".to_string(), Some(7))));
     assert_eq!((at(4, 1), at(9, 9)), (None, None));
 }
+
+// Breaks (bug): what the Windows pseudoconsole writes first, asking for its own key input and for focus reports, shows
+// as text on a new terminal.
+#[test]
+fn the_opening_bytes_of_a_windows_pseudoconsole_leave_the_screen_empty() {
+    let screen = screen(20, 3);
+    feed(&screen, "\x1b[?9001h\x1b[?1004h");
+    assert_eq!(screen.frame().text, []);
+}

@@ -4,13 +4,14 @@ mod not_here;
 mod terminal_host;
 
 pub use not_here::{NotBuilt, NotHere, REPORT, not_built_here, not_here};
-pub use terminal_host::{HostFault, RuntimeFault, TerminalLaunchFault, TerminalStartFault, TERMINAL_NOT_BUILT, terminal_cannot_run};
+pub use terminal_host::{HostFault, RuntimeFault, HostLaunchFault, TerminalStartFault, TERMINAL_CANNOT_RUN, TERMINAL_NOT_BUILT, host_cannot_run};
 
 use std::ffi::OsStr;
 use std::ops::Range;
 use std::path::Path;
 
 use crate::project_list::{Row, RowState, Rows};
+use crate::shortcuts::System;
 use crate::{FolderError, FolderErrorKind};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,6 +108,16 @@ impl Notice {
     }
 }
 
+fn shell_advice(system: System) -> &'static str {
+    match system {
+        System::Windows => "Repair it, then try again. Or install PowerShell 7, then open simple-ide again.",
+        System::Linux | System::Macos => {
+            "Install or repair it, then try again. Or fix the SHELL variable (when it is not set, /bin/sh is used), \
+             then open simple-ide again."
+        }
+    }
+}
+
 impl Notice {
     /// `program` is the shell that was asked for.
     pub fn cannot_start_shell(program: &str, kind: std::io::ErrorKind) -> Notice {
@@ -118,9 +129,7 @@ impl Notice {
         Notice {
             id: 0,
             title: format!("{prefix}{program}: {reason}."),
-            detail: "Install or repair it, then try again. Or fix the SHELL variable (when it is not set, /bin/sh is \
-                     used), then open simple-ide again."
-                .into(),
+            detail: shell_advice(System::HERE).into(),
             path: Some(prefix.len()..prefix.len() + program.len()),
             detail_path: None,
         }
@@ -400,6 +409,18 @@ mod tests {
         assert_eq!(n.title, "Cannot start the shell /bin/x: permission denied.");
         let n = Notice::cannot_start_shell("/bin/x", std::io::ErrorKind::Other);
         assert_eq!(n.title, "Cannot start the shell /bin/x: an unexpected error.");
+    }
+
+    #[test]
+    fn the_advice_for_a_shell_that_cannot_start_is_the_systems_own() {
+        assert_eq!(shell_advice(System::Windows), "Repair it, then try again. Or install PowerShell 7, then open simple-ide again.");
+        for system in [System::Linux, System::Macos] {
+            assert_eq!(
+                shell_advice(system),
+                "Install or repair it, then try again. Or fix the SHELL variable (when it is not set, /bin/sh is used), \
+                 then open simple-ide again."
+            );
+        }
     }
 
     #[test]

@@ -191,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "agent-tools-component"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "agent_link",
  "contract",
@@ -206,7 +206,7 @@ dependencies = [
 
 [[package]]
 name = "agent_link"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "local_link",
  "log",
@@ -216,7 +216,7 @@ dependencies = [
 
 [[package]]
 name = "agent_sessions"
-version = "0.6.0"
+version = "0.6.9"
 
 [[package]]
 name = "ahash"
@@ -1136,7 +1136,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "claude-ide-component"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "contract",
  "editor-points",
@@ -1150,7 +1150,7 @@ dependencies = [
 
 [[package]]
 name = "claude_code"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "agent_sessions",
  "rustix",
@@ -1177,7 +1177,7 @@ dependencies = [
 
 [[package]]
 name = "codex"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "agent_sessions",
  "rustix",
@@ -1199,7 +1199,7 @@ checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
 
 [[package]]
 name = "component_set"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "tempfile",
 ]
@@ -1250,7 +1250,7 @@ dependencies = [
 
 [[package]]
 name = "contract"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "gpui-kit",
 ]
@@ -1673,7 +1673,7 @@ checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "editor"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "image",
  "local_link",
@@ -1685,7 +1685,7 @@ dependencies = [
 
 [[package]]
 name = "editor-component"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "contract",
  "editor",
@@ -1700,7 +1700,7 @@ dependencies = [
 
 [[package]]
 name = "editor-points"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "contract",
 ]
@@ -1952,7 +1952,7 @@ dependencies = [
 
 [[package]]
 name = "file-tree-component"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "contract",
  "editor",
@@ -1969,14 +1969,14 @@ dependencies = [
 
 [[package]]
 name = "file-tree-points"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "contract",
 ]
 
 [[package]]
 name = "file_tree"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "log",
  "notify",
@@ -2154,7 +2154,7 @@ dependencies = [
 
 [[package]]
 name = "frame"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "component_set",
  "contract",
@@ -2162,6 +2162,7 @@ dependencies = [
  "image",
  "jiff 1.1.1",
  "layout",
+ "local_link",
  "log",
  "theme",
  "update",
@@ -2373,14 +2374,14 @@ checksum = "1033caf0b349c518623b5396bfb2cf0bddf44f0306d543a250e5743297aafd10"
 
 [[package]]
 name = "git"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "git-component"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "contract",
  "editor-points",
@@ -3871,7 +3872,7 @@ checksum = "913a7d294ad056474749152107309fdee3ec17d2482d1ab70fdc61a81c64b9a3"
 
 [[package]]
 name = "ide_link"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "local_link",
  "log",
@@ -4294,7 +4295,7 @@ dependencies = [
 
 [[package]]
 name = "layout"
-version = "0.6.0"
+version = "0.6.9"
 
 [[package]]
 name = "lazy_static"
@@ -4387,10 +4388,11 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "local_link"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "getrandom 0.4.4",
  "log",
+ "rustix",
  "serde_json",
 ]
 
@@ -6622,7 +6624,7 @@ dependencies = [
 
 [[package]]
 name = "sample-component"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "contract",
  "editor-points",
@@ -6945,7 +6947,7 @@ dependencies = [
 
 [[package]]
 name = "simple-ide"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "agent-tools-component",
  "agent_link",
@@ -6973,6 +6975,8 @@ dependencies = [
  "tempfile",
  "terminal",
  "terminal-component",
+ "terminal-host-component",
+ "terminal-points",
  "theme",
  "tungstenite",
  "update",
@@ -7356,18 +7360,20 @@ dependencies = [
 
 [[package]]
 name = "terminal"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "alacritty_terminal",
+ "libc",
  "polling",
  "rustix",
  "signal-hook",
  "tempfile",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
 name = "terminal-component"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "contract",
  "futures",
@@ -7380,15 +7386,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "terminal-host-component"
+version = "0.6.9"
+dependencies = [
+ "contract",
+ "gpui-kit",
+ "terminal",
+ "terminal-points",
+ "workbench",
+]
+
+[[package]]
 name = "terminal-points"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "contract",
 ]
 
 [[package]]
 name = "theme"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "gpui-kit",
 ]
@@ -7894,14 +7911,14 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "update"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "updates-component"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "contract",
  "file_tree",
@@ -8545,7 +8562,7 @@ checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 
 [[package]]
 name = "window_link"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "local_link",
  "log",
@@ -9054,10 +9071,11 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "workbench"
-version = "0.6.0"
+version = "0.6.9"
 dependencies = [
  "getrandom 0.4.4",
  "hmac",
+ "libc",
  "sha2",
  "tempfile",
 ]

@@ -1,0 +1,19 @@
+[package]
+name = "terminal-host-component"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "terminal_host_component"
+test = false
+doctest = false
+
+[dependencies]
+contract.workspace = true
+terminal = { path = "../../crates/terminal" }
+terminal-points = { path = "../terminal/points" }
+workbench = { path = "../../crates/workbench" }
+gpui-kit.workspace = true

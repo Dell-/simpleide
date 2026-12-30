@@ -1,6 +1,6 @@
 //! The failures of installing and restarting an update: the toast, what the installed
-//! program is afterwards, the pill and the shells. Linux only, like the popover tests they build on.
-#![cfg(target_os = "linux")]
+//! program is afterwards, the pill and the shells. Unix only, like the popover tests they build on.
+#![cfg(unix)]
 
 use super::update_pill::{
     RUNNING_PROGRAM, install_running_program, install_version, installed, running, running_with_limit,

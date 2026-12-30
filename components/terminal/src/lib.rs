@@ -2,10 +2,13 @@
 //! `COMPONENT` is public, apart from the read-only queries the behaviour tests use.
 #![allow(clippy::result_large_err, reason = "a `Notice` is the error of a rare failure path")]
 
+mod handover;
 mod held;
 mod item;
 mod launch_check;
 mod names;
+mod quiet;
+mod restore;
 mod service;
 mod shortcuts;
 mod start_failed;
@@ -15,10 +18,12 @@ mod window_host;
 mod window_state;
 
 use std::path::Path;
+use std::rc::Rc;
 use std::time::Duration;
 
 use contract::points::{
-    Home, ItemKind, NewItem, NoFolderPhrase, PanelSize, RestoreItem, Shortcuts, TerminalService, WindowClose,
+    FolderOpened, Home, ItemKind, NewItem, NoFolderPhrase, PanelSize, RestartImpact, RestoreItem, Shortcuts,
+    TerminalService, WindowClose, WindowState,
 };
 use contract::{
     Component, Confirm, Contributes, ItemEnded, Notice, PanelAction, Point, Ports, Start, WindowParts, WorkItem,
@@ -27,6 +32,7 @@ use gpui_kit::App;
 use gpui_kit::assets::IconName as Icon;
 use gpui_kit::component::IconName;
 
+use handover::KeptSession;
 use item::{RESTART, TerminalItem};
 use window_state::TerminalWindow;
 
@@ -36,16 +42,16 @@ pub mod test_support {
     use std::path::Path;
     use std::sync::Arc;
 
-    use contract::{CannotRun, LaunchFacts, WindowParts};
+    use contract::{CannotRun, WindowParts};
     use gpui_kit::{App, Global};
-    use terminal::ShellPath;
 
+    pub use crate::handover::{Hand, KeptSession, StateLine, WINDOW_STATE};
     pub use crate::tab::TerminalTab;
     pub use crate::view::{CursorLook, TerminalView, cursor_look};
 
     /// The launch's check with the answer of a system the test is not on.
-    pub fn launch_check(shell: ShellPath, facts: &dyn LaunchFacts) -> Result<(), CannotRun> {
-        crate::launch_check::check(shell, facts)
+    pub fn launch_check(starts_shells: bool) -> Result<(), CannotRun> {
+        crate::launch_check::check(starts_shells)
     }
 
     /// Runs on the opener's thread before each start, with the folder asked for: a test holds a start there, or
@@ -59,15 +65,6 @@ pub mod test_support {
         cx.set_global(BeforeStart(Arc::new(hook)));
     }
 
-    pub(crate) struct ChosenShellPath(pub(crate) ShellPath);
-
-    impl Global for ChosenShellPath {}
-
-    /// The terminals asked for from now on in this `App` are started as on a system with this answer.
-    pub fn use_shell_path(cx: &mut App, shells: ShellPath) {
-        cx.set_global(ChosenShellPath(shells));
-    }
-
     pub fn keeps(key: &str) -> Option<&'static str> {
         crate::shortcuts::keeps(key)
     }
@@ -75,6 +72,11 @@ pub mod test_support {
     /// Whether the window still asks if its closed shells are gone.
     pub fn releasing(parts: &WindowParts) -> bool {
         parts.get::<crate::TerminalWindow>().releasing()
+    }
+
+    /// Whether the window still looks if the old window's host is there.
+    pub fn looking(parts: &WindowParts) -> bool {
+        parts.get::<crate::TerminalWindow>().looking()
     }
 
     /// Whether a test holds the starts of this `App`, so that nobody may wait for its shells.
@@ -117,17 +119,20 @@ pub const COMPONENT: Component = Component {
     name: "Terminal",
     // A stand-in: the descriptor's icon type is the component set of the kit (the strip's Terminal icon is a kind's).
     icon: IconName::FolderOpen,
-    written_for: 9,
-    can_run: Some(|facts| launch_check::check(terminal::shell_path(), facts)),
+    written_for: 13,
+    can_run: Some(|_| launch_check::check(terminal::starts_shells())),
     keeps: Some(terminal::protocol::PROTOCOL),
     requires: &[],
     replaces: None,
     contributes: &[
         Contributes { point: ItemKind::ID, what: "Work area: Terminal panels" },
-        Contributes { point: Shortcuts::ID, what: "Keys: the terminal's rows" },
+        Contributes { point: Shortcuts::ID, what: "Settings: the Terminal section of the keyboard shortcuts" },
         Contributes { point: WindowClose::ID, what: "Window close: ends the shells" },
-        Contributes { point: NoFolderPhrase::ID, what: "No-folder screen: \"a terminal in it\"" },
-        Contributes { point: TerminalService::ID, what: "Terminals for other parts: open, read, type, close" },
+        Contributes { point: FolderOpened::ID, what: "Open folder: terminals kept for another folder do not come back" },
+        Contributes { point: NoFolderPhrase::ID, what: "No-folder screen: mentions a terminal in the folder" },
+        Contributes { point: TerminalService::ID, what: "Lets other parts open, read, type into and close terminals" },
+        Contributes { point: WindowState::ID, what: "Restart: moves your running terminals to the new window when it can" },
+        Contributes { point: RestartImpact::ID, what: "Restart: says first whether your terminals keep running" },
     ],
     start,
 };
@@ -159,8 +164,13 @@ fn start(start: &mut Start) {
     });
     start.contribute::<Shortcuts>(shortcuts::SET);
     start.contribute::<WindowClose>(end_shells);
+    start.contribute::<FolderOpened>(Rc::new(|folder, parts, _, _| {
+        parts.get::<TerminalWindow>().folder_opened(folder);
+    }));
     start.contribute::<NoFolderPhrase>("a terminal in it");
     start.contribute::<TerminalService>(service::ROUTES);
+    start.contribute::<WindowState>(handover::WINDOW_STATE);
+    start.contribute::<RestartImpact>(handover::RESTART_IMPACT);
 }
 
 fn open(
@@ -173,10 +183,13 @@ fn open(
     let window = parts.get::<TerminalWindow>();
     window.hear(parts, &ports);
     let title = window.take_name(&[], cx);
-    Ok(Box::new(TerminalItem::new(title, window, ports, ended, None, folder, cx)))
+    // A project nobody changed has no kept layout: the terminal that opens with it is the kept one of its name.
+    let session = window.has_had_no_terminal().then(|| window.claim_session(&title)).flatten();
+    Ok(Box::new(terminal_item(title, session.as_ref(), folder, window, ports, ended, cx)))
 }
 
-/// A new shell under the label the kept tab had, even when the shell program is another one now.
+/// The shell another window handed over under this label, else a new one; the tab has the label the kept tab had, even
+/// when the shell program is another one now.
 fn restore(
     kept: &RestoreItem,
     folder: &Path,
@@ -187,13 +200,53 @@ fn restore(
 ) -> Result<Box<dyn WorkItem>, Notice> {
     let window = parts.get::<TerminalWindow>();
     window.hear(parts, &ports);
-    let own = window.claim_own_name(&kept.label, cx);
-    let title = if own { kept.label.clone() } else { window.take_name(&kept.later_labels, cx) };
-    let mut item = TerminalItem::new(title, window, ports, ended, None, folder, cx);
+    let session = window.claim_session(&kept.label);
+    let (label, later) = (&kept.label, &kept.later_labels);
+    Ok(Box::new(kept_item(label, later, session.as_ref(), folder, window, ports, ended, cx)))
+}
+
+/// The tab of a terminal that comes back under `label`, with a new shell when there is no `session` to attach to.
+#[allow(clippy::too_many_arguments)]
+fn kept_item(
+    label: &str,
+    later_labels: &[String],
+    session: Option<&KeptSession>,
+    folder: &Path,
+    window: Rc<TerminalWindow>,
+    ports: Ports,
+    ended: ItemEnded,
+    cx: &mut App,
+) -> TerminalItem {
+    let own = window.claim_own_name(label, cx);
+    let title = if own { label.to_string() } else { window.take_name(later_labels, cx) };
+    let mut item = terminal_item(title, session, folder, window, ports, ended, cx);
     if !own {
-        item.rename(&kept.label);
+        item.rename(label);
     }
-    Ok(Box::new(item))
+    item
+}
+
+/// With `session` the terminal is whose the other window had it; a new shell is the user's.
+fn terminal_item(
+    title: String,
+    session: Option<&KeptSession>,
+    folder: &Path,
+    window: Rc<TerminalWindow>,
+    ports: Ports,
+    ended: ItemEnded,
+    cx: &mut App,
+) -> TerminalItem {
+    let asked = match session {
+        Some(of) => window.ask_attach(of.id, of.shell_pid, folder, ports.open_file.clone(), cx),
+        None => window.ask(folder, ports.open_file.clone(), cx),
+    };
+    let agents = session.filter(|of| !of.agent.is_empty());
+    let by = agents.map(|of| of.agent.clone());
+    let item = TerminalItem::new(title, window, ports, ended, by, asked, cx);
+    if let Some(of) = agents {
+        item.tab_entity().update(cx, |tab, _| tab.is_still_for_agents(of.hand, of.given));
+    }
+    item
 }
 
 fn end_shells(wait: Duration, parts: &WindowParts, cx: &mut App) {

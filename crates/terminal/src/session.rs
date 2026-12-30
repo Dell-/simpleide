@@ -1,6 +1,8 @@
 //! One running shell: PTY thread, grid, input queue.
 
 use std::cell::Cell;
+#[cfg(feature = "test-support")]
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
@@ -13,12 +15,14 @@ use alacritty_terminal::event::WindowSize;
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
 use alacritty_terminal::tty::{self, EventedPty};
 
+use crate::cut_line::CutLine;
 use crate::event::SessionEvent;
 use crate::file_link::FileName;
 use crate::input::{
     Key, Modifiers, MouseAction, MouseEvent, MouseTracking, PointerButton, encode_key, encode_mouse, encode_paste,
 };
 use crate::link::{HostLink, HostedShell, OPEN_LIMIT};
+use crate::opener::Gone;
 use crate::os::Process;
 use crate::replay;
 use crate::screen::{Frame, Listener, Palette, Screen, Scroll};
@@ -70,6 +74,8 @@ pub struct Session {
     ended: Cell<bool>,
     size: Cell<Size>,
     log_cut: bool,
+    cut_line: CutLine,
+    replayed_bytes: usize,
     title: String,
 }
 
@@ -132,14 +138,35 @@ impl Size {
         })
     }
 
+    /// Windows's pseudoconsole takes its size as two `i16` and refuses one that is not above zero, which ends the
+    /// thread that asked.
     fn window_size(self) -> WindowSize {
+        let inside = |cells: u16| cells.clamp(1, i16::MAX as u16);
         WindowSize {
-            num_lines: self.lines,
-            num_cols: self.cols,
+            num_lines: inside(self.lines),
+            num_cols: inside(self.cols),
             cell_width: self.cell_width,
             cell_height: self.cell_height,
         }
     }
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static TEST_ARGUMENTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The shells this thread starts from now on get `arguments` after their own.
+#[cfg(feature = "test-support")]
+pub fn set_test_shell_arguments(arguments: Vec<String>) {
+    TEST_ARGUMENTS.set(arguments);
+}
+
+fn test_arguments() -> Vec<String> {
+    #[cfg(feature = "test-support")]
+    return TEST_ARGUMENTS.with_borrow(Clone::clone);
+    #[cfg(not(feature = "test-support"))]
+    Vec::new()
 }
 
 /// The shell in a pseudo terminal, started in `folder` with the terminal's own variables and then `env`; shared by
@@ -151,11 +178,11 @@ pub(crate) fn open_pty(shell: &str, folder: &Path, env: HashMap<String, String>,
         variables.entry("LANG".into()).or_insert_with(|| lang.into());
     }
     let options = tty::Options {
-        shell: Some(tty::Shell::new(shell.into(), crate::os::shell_arguments(shell))),
-        working_directory: Some(folder.into()),
+        working_directory: Some(crate::os::shell_folder(crate::os::running_system(), folder)),
         env: variables,
-        ..tty::Options::default()
+        ..crate::os::shell_options(shell, test_arguments())?
     };
+    crate::os::restrict_library_search()?;
     tty::new(&options, size.window_size(), 0)
 }
 
@@ -181,14 +208,25 @@ impl Session {
         on_event: impl Fn(SessionEvent) + Send + Sync + 'static,
     ) -> Result<Session, StartError> {
         let failed = |e: io::Error| StartError::Shell { program: config.shell.clone(), kind: e.kind() };
+        let local = Arc::new(OnceLock::<Arc<Process>>::new());
+        let ended = local.clone();
+        let on_event = move |event| {
+            if let (SessionEvent::Exited, Some(process)) = (&event, ended.get()) {
+                process.shell_exited();
+            }
+            on_event(event);
+        };
         let listener =
             Listener { on_event: Arc::new(on_event), pty: Arc::new(OnceLock::new()), palette: config.palette.clone() };
         let screen = Screen::new(usize::from(config.size.cols), usize::from(config.size.lines), listener.clone());
         let (shell, input) = match &config.host {
             None => {
+                // What the window's starter left open must not reach the shell.
+                crate::os::keep_inherited_descriptors_from_children();
                 let pty = open_pty(&config.shell, &config.folder, config.env.iter().cloned().collect(), config.size)
                     .map_err(failed)?;
-                let process = Backend::Local(Arc::new(Process::capture(&pty).map_err(failed)?));
+                let process = Arc::new(Process::capture(&pty).map_err(failed)?);
+                let process = Backend::Local(local.get_or_init(|| process).clone());
                 (process, run_loop(&screen, &listener, pty, false).map_err(failed)?)
             }
             Some(link) => {
@@ -209,6 +247,8 @@ impl Session {
             ended: Cell::new(false),
             size: Cell::new(config.size),
             log_cut: false,
+            cut_line: CutLine::new(false),
+            replayed_bytes: 0,
             title: String::new(),
         })
     }
@@ -246,6 +286,9 @@ impl Session {
         let title = std::mem::take(&mut *title.lock().unwrap_or_else(PoisonError::into_inner));
         let mut pty = link.terminal(session, data)?;
         pty.read_first(unfinished);
+        // From here a shorter scrollback is a cleared one.
+        let cut_line = CutLine::new(listed.log_cut);
+        cut_line.follow(&screen);
         let input = run_loop(&screen, &listener, pty, true)?;
         Ok(Session {
             screen,
@@ -254,6 +297,8 @@ impl Session {
             ended: Cell::new(false),
             size: Cell::new(listed.size),
             log_cut: listed.log_cut,
+            cut_line,
+            replayed_bytes: listed.parts.iter().map(|part| part.length as usize).sum(),
             title,
         })
     }
@@ -261,6 +306,21 @@ impl Session {
     /// The host no longer had the oldest output of this session when it was attached.
     pub fn log_cut(&self) -> bool {
         self.log_cut
+    }
+
+    /// The bytes of kept output that `attach` showed.
+    pub fn replayed_bytes(&self) -> usize {
+        self.replayed_bytes
+    }
+
+    /// The view stands above the first kept line of a scrollback that lost older output: the row there says so.
+    pub fn cut_line_shown(&self) -> bool {
+        self.cut_line.shown(&self.screen)
+    }
+
+    /// Looks at the scrollback, so that a clearing of it is seen before new output makes it long again.
+    pub fn follow_scrollback(&self) {
+        self.cut_line.follow(&self.screen);
     }
 
     /// The name the program had given the terminal in the kept output; empty when it gave none or took it back.
@@ -285,25 +345,26 @@ impl Session {
         let Some(bytes) = encode_key(key, mods, self.screen.app_cursor()) else {
             return false;
         };
-        self.screen.scroll(Scroll::Bottom);
+        self.scroll(Scroll::Bottom);
         self.write(bytes);
         true
     }
 
     pub fn paste(&self, text: &str) {
-        self.screen.scroll(Scroll::Bottom);
+        self.scroll(Scroll::Bottom);
         self.write(encode_paste(text, self.screen.bracketed_paste()));
     }
 
     pub fn resize(&self, size: Size) {
         self.size.set(size);
         self.screen.resize(usize::from(size.cols), usize::from(size.lines));
+        self.cut_line.resized(&self.screen);
         // An error means the shell has ended.
         let _ = self.input.send(Msg::Resize(size.window_size()));
     }
 
     pub fn scroll(&self, scroll: Scroll) {
-        self.screen.scroll(scroll);
+        self.cut_line.scroll(&self.screen, scroll);
     }
 
     pub fn alt_screen(&self) -> bool {
@@ -335,7 +396,7 @@ impl Session {
         let bytes = encode_mouse(event, self.screen.mouse_encoding());
         // An empty report is a cell the encoding cannot say.
         if reported && !bytes.is_empty() {
-            self.screen.scroll(Scroll::Bottom);
+            self.scroll(Scroll::Bottom);
             self.write(bytes);
         }
     }
@@ -364,7 +425,7 @@ impl Session {
 
     /// The view shows older output than the bottom of the screen.
     pub fn scrolled_back(&self) -> bool {
-        self.screen.scrolled_back()
+        self.screen.scrolled_back() || self.cut_line_shown()
     }
 
     pub fn selection_text(&self) -> Option<String> {
@@ -390,11 +451,42 @@ impl Session {
         self.shell.is_gone()
     }
 
+    /// Ends a shell that nothing will show; the answer asks whether it is gone. Dropping the answer kills what is left
+    /// of a shell that runs here: at a window's close no later kill would come.
+    pub fn into_gone(self) -> Gone {
+        struct KillOnDrop(Session);
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                self.0.shell.kill();
+            }
+        }
+        self.end();
+        let ended = KillOnDrop(self);
+        Box::new(move || ended.0.is_gone())
+    }
+
     /// The shell's pid.
     pub fn shell_pid(&self) -> Option<u32> {
         match &self.shell {
             Backend::Local(process) => Some(process.pid()),
             Backend::Hosted(hosted) => Some(hosted.pid()),
+        }
+    }
+
+    /// Waits for the end of a shell that runs here and gives its exit code.
+    #[cfg(feature = "test-support")]
+    pub fn wait_shell_exit(&self) -> Option<i32> {
+        match &self.shell {
+            Backend::Local(process) => Some(process.wait_exit()),
+            Backend::Hosted(_) => None,
+        }
+    }
+
+    /// The session's number in its host and the link to it; none for a shell that runs here.
+    pub fn hosted(&self) -> Option<(u32, &HostLink)> {
+        match &self.shell {
+            Backend::Local(_) => None,
+            Backend::Hosted(hosted) => Some((hosted.id(), hosted.link())),
         }
     }
 
@@ -475,6 +567,18 @@ impl Drop for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Bug: a size the pseudoconsole of Windows refuses, which ends the thread that asked.
+    #[test]
+    fn the_pseudo_terminal_gets_no_size_outside_1_to_32767() {
+        let sent = |cols, lines| {
+            let size = Size { cols, lines, cell_width: 8, cell_height: 17 }.window_size();
+            (size.num_cols, size.num_lines)
+        };
+        assert_eq!(sent(0, 40000), (1, 32767));
+        assert_eq!(sent(40000, 0), (32767, 1));
+        assert_eq!(sent(32767, 1), (32767, 1));
+    }
 
     #[test]
     fn a_view_gets_as_many_whole_cells_as_fit() {

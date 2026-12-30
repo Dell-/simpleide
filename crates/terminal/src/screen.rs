@@ -164,6 +164,18 @@ pub enum Scroll {
     Bottom,
 }
 
+/// The lines above the screen, and where the view stands in them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Scrollback {
+    pub lines: usize,
+    /// How many of them the view is scrolled back.
+    pub back: usize,
+    /// The lines of one screen.
+    pub page: usize,
+    /// No more lines are taken: the oldest one goes with each new one.
+    pub full: bool,
+}
+
 /// Receives the grid's events: wake-ups and exit become `SessionEvent`s, queries of the program are answered.
 #[derive(Clone)]
 pub(crate) struct Listener {
@@ -242,6 +254,17 @@ impl Screen {
             Scroll::Bottom => GridScroll::Bottom,
         };
         self.term.lock().scroll_display(scroll);
+    }
+
+    /// None on the alternate screen.
+    pub fn scrollback(&self) -> Option<Scrollback> {
+        let term = self.term.lock();
+        if term.mode().contains(TermMode::ALT_SCREEN) {
+            return None;
+        }
+        let (grid, lines) = (term.grid(), term.history_size());
+        let full = lines >= Config::default().scrolling_history;
+        Some(Scrollback { lines, back: grid.display_offset(), page: term.screen_lines(), full })
     }
 
     /// A full-screen program is on the alternate screen, which has no scrollback.

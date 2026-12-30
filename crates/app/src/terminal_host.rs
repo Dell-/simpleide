@@ -24,6 +24,7 @@ fn main() -> ExitCode {
 fn serve(runtime: PathBuf) -> ExitCode {
     // SAFETY: this program has one thread here and has opened nothing of its own.
     unsafe { host::close_inherited_descriptors() };
+    host::raise_open_files();
     let config = HostConfig::new(runtime);
     // Before `run`: the handlers are in place before the socket exists.
     let served = host::stop_on_signals(&config.stop)

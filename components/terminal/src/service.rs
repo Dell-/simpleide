@@ -123,7 +123,8 @@ fn open(
             }
         }
     });
-    let item = TerminalItem::new(title.clone(), window.clone(), ports, ended, by, &folder, cx);
+    let asked = window.ask(&folder, ports.open_file.clone(), cx);
+    let item = TerminalItem::new(title.clone(), window.clone(), ports, ended, by, asked, cx);
     let (row, tab) = (item.row(), item.tab_entity());
     if window.opened_by(row).is_some() {
         tab.update(cx, |tab, _| tab.is_for_agents());

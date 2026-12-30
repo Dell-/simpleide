@@ -7,22 +7,23 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 
 use contract::points::{BusyProbe, ImpactRow};
-use contract::points::{FileOpener, RevealFile, TerminalService};
+use contract::points::{FileOpener, RestartImpact, RevealFile, TerminalService};
 use contract::{
-    Clock, DispatchPermit, FileRequest, NoticeAction, NoticeKey, OpenSettings, OpenedTerminal, Placement, PostNotice, RestartFacts,
-    Routed, Saved, Tone,
-    SideChosen, SideFiles, SideFilesHost, TerminalError, TerminalFacts, TerminalOpening, TerminalReader, TerminalRoutes,
-    TerminalTarget, TerminalsHost, WindowParts,
+    Clock, DispatchPermit, FileRequest, Impact, Keeps, NoticeAction, NoticeKey, OpenSettings, OpenedTerminal, Placement,
+    PostNotice, RestartFacts, Routed, Saved, SideChosen, SideFiles, SideFilesHost, TerminalError, TerminalFacts,
+    TerminalOpening, TerminalReader, TerminalRoutes, TerminalTarget, TerminalsHost, Tone, WindowParts,
 };
 use gpui_kit::*;
 use workbench::path_in;
 
 use super::placement::KindPlacement;
 use super::{AppWindow, SideSettled, frame_notice};
+use crate::choices;
 use crate::notices_view::{NoticeMarks, toasts};
 use crate::recent::{ProjectsSetup, contract_civil};
-use crate::registry::Registry;
+use crate::registry::{Launch, Registry};
 use crate::route::route;
+use crate::saved_choices::SavedChoices;
 use crate::settings;
 
 /// Each call is deferred: a part may make it while the window's own update runs.
@@ -72,13 +73,60 @@ impl AppWindow {
         })
     }
 
-    /// What a restart asks of the window: the folder the new window opens, what closing the items would end
-    /// and the items whose unsaved changes the new window would not have.
-    pub(super) fn restart_facts(&self, cx: &mut App) -> Task<RestartFacts> {
+    /// What a restart asks of the window, for a program that can take `keeps`. The user's choices are read here, as
+    /// the launch of that program reads them, and nowhere later in the restart.
+    pub(super) fn restart_facts(&self, keeps: &[Keeps], cx: &mut Context<Self>) -> Task<RestartFacts> {
+        let launch = cx.global::<Launch>().clone();
+        let (facts, keeps) = (launch.facts(), keeps.to_vec());
+        let written = SavedChoices::written(cx);
+        cx.spawn(async move |this, cx| {
+            written.await;
+            let (saved, _) = cx.background_spawn(async move { choices::for_launch(facts.as_ref()) }).await;
+            let (keeps, gone) = launch.kept_by_next(keeps, &saved);
+            match this.update(cx, |this, cx| this.facts_for(keeps, gone, cx)) {
+                Ok(facts) => facts.await,
+                Err(_) => RestartFacts::default(),
+            }
+        })
+    }
+
+    /// The folder the new window opens, what closing the items would end for a program that can take `keeps`, and
+    /// the items whose unsaved changes the new window would not have.
+    fn facts_for(&self, mut keeps: Vec<Keeps>, mut gone: Vec<Keeps>, cx: &mut App) -> Task<RestartFacts> {
         let folder = self.usable_folder();
-        let (check, keep) = self.work.update(cx, |work, cx| {
-            let items = work.closing_items();
-            (work.check_closing(items.clone(), cx), work.keep(&items, cx))
+        if folder.is_none() {
+            keeps.clear();
+            gone.clear();
+        }
+        let launch = cx.global::<Launch>().clone();
+        let (check, keep, kept, because, off, impacts) = self.work.update(cx, |work, cx| {
+            let mut items = work.closing_items();
+            let keep = work.keep(&items, cx);
+            let (mut kept, mut because, mut off, mut impacts) = (0, Vec::new(), None, Vec::new());
+            for kind in self.kinds.all() {
+                let Some(part) = self.registry.of::<RestartImpact>().iter().find(|part| part.kind == kind.key) else {
+                    continue;
+                };
+                // Without a folder no record is written, so nothing is handed over.
+                let impact = match (part.impact)(&keeps, &self.parts, cx) {
+                    Impact::Kept if folder.is_none() => Impact::Ends,
+                    // Only a row removed here is known to be missing because its part goes off.
+                    Impact::EndsWithout(id) if gone.iter().all(|row| row.component != id) => Impact::Ends,
+                    impact => impact,
+                };
+                let programs = work.programs_of(kind.id, cx);
+                match impact {
+                    Impact::Kept => {
+                        kept += programs.len();
+                        items.retain(|item| !programs.contains(item));
+                    }
+                    Impact::EndsBecause(sentence) if !programs.is_empty() => because.push(sentence.to_string()),
+                    Impact::EndsWithout(id) if !programs.is_empty() => off = Some(launch.name_of(id).to_string()),
+                    Impact::Ends | Impact::EndsBecause(_) | Impact::EndsWithout(_) => {}
+                }
+                impacts.push((kind.key, impact));
+            }
+            (work.check_closing(items, cx), keep, kept, because, off, impacts)
         });
         let work = self.work.clone();
         cx.spawn(async move |cx| {
@@ -87,7 +135,7 @@ impl AppWindow {
                 work.unsaved_among(&work.not_kept(work.closing_items(), cx), cx)
             });
             let rows = check.await.into_iter().map(|row| ImpactRow { label: row.label, running: row.running }).collect();
-            RestartFacts { folder, rows, unsaved }
+            RestartFacts { folder, rows, unsaved, kept, because, off, impacts, keeps }
         })
     }
 
@@ -203,7 +251,7 @@ impl AppWindow {
             let Ok((folder, reveal, opener, parts, ports)) = this.read_with(cx, |this, _| {
                 let opener = this.registry.of::<FileOpener>().first().and_then(|opener| {
                     let kind = this.kinds.by_key(opener.kind)?.id;
-                    let host = KindPlacement { window: window.clone(), kind, work: this.work.entity_id() };
+                    let host = KindPlacement { window: window.clone(), kind, work: Some(this.work.entity_id()) };
                     Some((opener.open, Placement::new(Rc::new(host))))
                 });
                 let reveal = this.registry.of::<RevealFile>().first().copied();
@@ -285,7 +333,7 @@ impl TerminalsHost for WindowTerminals {
                 return None;
             }
             let kind = window.kinds.by_key(self.routes.kind)?.id;
-            let host = KindPlacement { window: self.window.clone(), kind, work: window.work.entity_id() };
+            let host = KindPlacement { window: self.window.clone(), kind, work: Some(window.work.entity_id()) };
             Some((window.ports.clone(), Placement::new(Rc::new(host))))
         });
         let (ports, placement) = made.ok().flatten().ok_or(TerminalError::Unavailable)?;

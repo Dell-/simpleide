@@ -117,12 +117,17 @@ fn all(rows: &[&str]) -> Vec<String> {
     rows.iter().map(|row| row.to_string()).collect()
 }
 
+/// The initial rows as the page tells them.
+fn initial() -> impl Iterator<Item = String> {
+    INITIAL.iter().map(|name| format!("{name} | in any folder"))
+}
+
 // Breaks (bug): an initial name cannot be taken away or is back after a restart; the tree waits for one; Undo is missing.
 #[gpui_kit::test]
 fn a_name_goes_off_the_global_list_for_good_and_undo_brings_it_back(cx: &mut TestAppContext) {
     let edited = Edited::open(cx);
     let mut rows = all(&["[Hidden files]"]);
-    rows.extend(all(&INITIAL));
+    rows.extend(initial());
     assert_eq!(edited.list(cx), rows);
 
     edited.click("tree-list-own-.git", cx);
@@ -186,7 +191,9 @@ fn a_rule_is_added_and_a_wrong_one_is_refused_with_the_reason(cx: &mut TestAppCo
     edited.click("tree-add-shown", cx);
     edited.click("tree-add-save", cx);
     assert_eq!(edited.names(cx), ["target", "a.log"]);
-    assert!(edited.list(cx).contains(&"/a.log | always shown".to_string()), "{:?}", edited.list(cx));
+    let rows = edited.list(cx);
+    assert!(rows.contains(&"/a.log | always shown".to_string()), "a path says it itself: {rows:?}");
+    assert!(rows.contains(&"*.log".to_string()), "a pattern says it itself: {rows:?}");
 }
 
 // Breaks (bug): what a project takes away is taken from every project, or cannot be put back there.
@@ -208,7 +215,7 @@ fn a_project_removes_a_global_name_for_itself_alone(cx: &mut TestAppContext) {
     assert!(edited.list(cx).contains(&removed), "{:?}", edited.list(cx));
 
     edited.click(GLOBAL, cx);
-    assert!(edited.list(cx).contains(&format!("target | removed in {name}")), "{:?}", edited.list(cx));
+    assert!(edited.list(cx).contains(&format!("target | in any folder, removed in {name}")), "{:?}", edited.list(cx));
     edited.click(PROJECT, cx);
     edited.scroll(-2000., cx);
     edited.click("tree-list-global-target", cx);
@@ -238,7 +245,7 @@ fn the_search_leaves_the_rows_that_match(cx: &mut TestAppContext) {
     let edited = Edited::open(cx);
     edited.click("settings-search", cx);
     edited.app.type_into_bar("thumbs", cx);
-    assert_eq!(edited.page(cx), all(&["[Hidden files]", "Thumbs.db"]));
+    assert_eq!(edited.page(cx), all(&["[Hidden files]", "Thumbs.db | in any folder"]));
 }
 
 // Breaks (bug): a change of the user's list takes a newer version's lines out of it.

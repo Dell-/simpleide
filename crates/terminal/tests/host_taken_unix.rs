@@ -1,6 +1,6 @@
 //! The old window's session after `Taken`. Alone in its own binary: it counts the process's
-//! terminal loop threads, so no other test may run one. Linux (`/proc`).
-#![cfg(target_os = "linux")]
+//! terminal loop threads, so no other test may run one.
+#![cfg(unix)]
 
 mod host_common;
 mod temp_home;
@@ -14,6 +14,8 @@ use terminal::protocol::Role;
 use terminal::{Palette, Rgb, Session, SessionConfig, SessionEvent, Size};
 
 /// The threads of `alacritty_terminal`'s event loop.
+/// Only Linux gives a process the names of its other threads without `unsafe`.
+#[cfg(target_os = "linux")]
 fn loops() -> usize {
     std::fs::read_dir("/proc/self/task")
         .unwrap()
@@ -49,6 +51,7 @@ fn a_taken_session_exits_as_taken_its_loop_ends_and_its_drop_ends_no_shell() {
     })
     .expect("sh starts");
     // A thread names itself, so its name can come after the start has returned.
+    #[cfg(target_os = "linux")]
     wait_until("the loop's thread under its name, which this test counts by", || loops() == 1);
 
     let mut taker = Control::open(&host, Role::Attach);
@@ -59,6 +62,7 @@ fn a_taken_session_exits_as_taken_its_loop_ends_and_its_drop_ends_no_shell() {
     assert_eq!(exited.recv_timeout(LIMIT), Ok((true, false)), "(taken, lost) at the exit event");
     assert!(session.taken());
     assert!(!session.host_lost());
+    #[cfg(target_os = "linux")]
     wait_until("the session's loop to end", || loops() == 0);
     drop(session);
     drop(link);

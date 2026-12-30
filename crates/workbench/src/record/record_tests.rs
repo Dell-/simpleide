@@ -63,7 +63,7 @@ fn odd_values_survive_the_record() {
     let record = WindowRecord {
         folder: Some(PathBuf::from("/home/ann/my = docs \u{e9}")),
         head: vec![Entry::State { component: "terminal".into(), value: "a b=c \u{e9}  ".as_bytes().to_vec() }],
-        layout,
+        layout: Some(layout),
     };
     let path = written(dir.path(), &record);
     assert_eq!(read(&path).unwrap(), record);
@@ -94,10 +94,10 @@ fn head_lines_stay_in_the_head_and_layout_unknown_lines_stay_in_the_layout() {
     let record = read(&source).unwrap();
     assert_eq!(record.head.len(), 4);
     assert!(record.head.contains(&Entry::Process { component: "terminal".into(), pid: 4242, start: 99 }));
-    assert_eq!(record.layout, layout());
-    let kept = record.layout.panels().next().unwrap().tabs[0].restore_unknown.len();
+    assert_eq!(record.layout, Some(layout()));
+    let kept = record.layout.as_ref().unwrap().panels().next().unwrap().tabs[0].restore_unknown.len();
     assert_eq!(kept, 1, "the unknown line written inside the block stays with its tab");
-    assert!(record.layout.panels().last().unwrap().tabs.last().unwrap().restore_unknown.is_empty());
+    assert!(record.layout.as_ref().unwrap().panels().last().unwrap().tabs.last().unwrap().restore_unknown.is_empty());
 }
 
 fn record_name(pid: u32, start: u64) -> String {
@@ -105,7 +105,7 @@ fn record_name(pid: u32, start: u64) -> String {
 }
 
 // Break (bug): a live window's record claimed as a crash leftover.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn the_listing_returns_only_records_of_gone_processes() {
     let dir = tempfile::tempdir().unwrap();
@@ -122,11 +122,16 @@ fn the_listing_returns_only_records_of_gone_processes() {
     touch(record_name(me, my_start + 1));
     touch("not-a-record".into());
     touch(format!("{}.tmp", record_name(child_pid, child_start)));
+    touch(format!("{}.tmp", record_name(me, my_start)));
     fs::create_dir(dir.path().join("claimed-5")).unwrap();
     fs::create_dir(dir.path().join(record_name(child_pid, child_start + 1))).unwrap();
     let mut gone = list_gone(dir.path()).unwrap();
     gone.sort();
-    let mut expected = vec![dir.path().join(record_name(child_pid, child_start)), dir.path().join(record_name(me, my_start + 1))];
+    let mut expected = vec![
+        dir.path().join(record_name(child_pid, child_start)),
+        dir.path().join(format!("{}.tmp", record_name(child_pid, child_start))),
+        dir.path().join(record_name(me, my_start + 1)),
+    ];
     expected.sort();
     assert_eq!(gone, expected);
     assert!(dir.path().join(record_name(me, my_start)).exists(), "left in place");
@@ -187,7 +192,6 @@ fn an_unreadable_or_wrong_format_record_is_reported_and_left_in_place() {
         ("folder = /x\n".to_string(), "no format line"),
         (format!("format = 1\nformat = 1\n{BODY}"), "second format line"),
         ("format = 1\nnot a pair\n".to_string(), "garbage"),
-        ("format = 1\nfolder = /x\n".to_string(), "no layout"),
         (format!("format = 1\n{}", BODY.replace("window = 1280 800", "window = 0 0")), "bad layout"),
     ];
     for (index, (content, why)) in cases.iter().enumerate() {
@@ -211,4 +215,123 @@ fn hostile_records_are_refused() {
     content.extend(std::iter::repeat_n(b'#', MAX_RECORD_BYTES));
     fs::write(&huge, content).unwrap();
     assert!(matches!(read(&huge), Err(RecordError::Unreadable { .. })));
+}
+
+// Break: the record's format broken for a window that has no layout to keep.
+#[test]
+fn a_record_without_a_layout_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    fs::write(&source, HEAD).unwrap();
+    let record = read(&source).expect("readable");
+    assert_eq!(record.layout, None);
+    let path = written(dir.path(), &record);
+    assert_eq!(text(&fs::read(&path).unwrap()), HEAD);
+    assert_eq!(read(&path).unwrap(), record);
+}
+
+#[cfg(unix)]
+fn mode_of(path: &Path) -> u32 {
+    std::os::unix::fs::PermissionsExt::mode(&fs::metadata(path).unwrap().permissions()) & 0o777
+}
+
+// Break: a record others can read, or a write that goes through somebody's link. The umask is the process's, so
+// the test runs itself again in a process of its own.
+#[cfg(unix)]
+#[test]
+fn a_written_record_is_private_and_never_follows_a_link() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    if std::env::var_os("RECORD_UMASK").is_none() {
+        let child = std::process::Command::new("sh")
+            .args(["-c", "umask 0002; exec \"$0\" \"$@\""])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "record::record_tests::a_written_record_is_private_and_never_follows_a_link"])
+            .env("RECORD_UMASK", "0002")
+            .output()
+            .unwrap();
+        let out = text(&child.stdout);
+        assert!(child.status.success() && out.contains("1 passed"), "{out}{}", text(&child.stderr));
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let record = WindowRecord { folder: None, head: Vec::new(), layout: None };
+    let path = written(dir.path(), &record);
+    assert_eq!(mode_of(&path), 0o600, "new");
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(mode_of(&written(dir.path(), &record)), 0o600, "over a record of mode 0644");
+
+    let target = dir.path().join("target");
+    fs::write(&target, "theirs").unwrap();
+    symlink(&target, dir.path().join("7-8.tmp")).unwrap();
+    let path = written(dir.path(), &record);
+    assert_eq!(fs::read_to_string(&target).unwrap(), "theirs");
+    assert!(fs::symlink_metadata(&path).unwrap().is_file());
+    assert_eq!(mode_of(&path), 0o600, "over a link");
+}
+
+/// `read_named` on a thread of its own, so that a read that waits fails the test instead of hanging it.
+#[cfg(unix)]
+fn read_in_time(dir: &Path, name: &str, folder: &str) -> Result<WindowRecord, RecordError> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let (dir, name, folder) = (dir.to_path_buf(), name.to_string(), PathBuf::from(folder));
+    std::thread::spawn(move || {
+        let _ = sender.send(read_named(&dir, &name, &folder));
+    });
+    receiver.recv_timeout(Duration::from_secs(10)).expect("the read ends at once")
+}
+
+// Break: a file that makes the app connect elsewhere; a launch that never draws.
+#[cfg(unix)]
+#[test]
+fn read_named_reads_only_the_named_record_of_the_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = "/home/ann/my docs";
+    let put = |name: &str, content: &[u8]| fs::write(dir.path().join(name), content).unwrap();
+    put("12-34", example().as_bytes());
+    let record = read_in_time(dir.path(), "12-34", folder).expect("the named record");
+    assert_eq!(record.folder, Some(PathBuf::from(folder)));
+    assert_eq!(record.layout, Some(layout()));
+
+    std::os::unix::fs::symlink(dir.path().join("12-34"), dir.path().join("1-1")).unwrap();
+    fs::create_dir(dir.path().join("1-2")).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(dir.path().join("1-3")).status().unwrap().success());
+    let mut oversized = example().into_bytes();
+    oversized.extend(std::iter::repeat_n(b'#', MAX_RECORD_BYTES));
+    put("1-4", &oversized);
+    put("1-5", example().replace("folder = /home/ann/my docs\n", "").as_bytes());
+    for name in ["+12-+34", "012-34", "12-34.tmp", "12", "record"] {
+        put(name, example().as_bytes());
+    }
+    fs::create_dir(dir.path().join("sub")).unwrap();
+    let cases = [
+        ("1-1", folder, "a link"),
+        ("1-2", folder, "a folder"),
+        ("1-3", folder, "a named pipe"),
+        ("1-4", folder, "an oversized file"),
+        ("1-5", folder, "a record of no folder"),
+        ("1-6", folder, "no such file"),
+        ("+12-+34", folder, "signed numbers"),
+        ("012-34", folder, "a leading zero"),
+        ("12-34.tmp", folder, "a temporary file"),
+        ("12", folder, "one number"),
+        ("record", folder, "no numbers"),
+        ("sub/../12-34", folder, "a path"),
+        ("12-34", "/home/ann/other", "another folder"),
+        ("12-34", "/home/ann/my docs/", "another spelling of the folder"),
+    ];
+    for (name, folder, why) in cases {
+        assert!(read_in_time(dir.path(), name, folder).is_err(), "{why}");
+    }
+}
+
+// Break: a live window's process called gone, or no reason to show when a start time cannot be read.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_process_is_told_by_its_pid_and_start_time() {
+    let me = std::process::id();
+    let start = process_start(me).expect("own start time");
+    assert!(same_process(me, start));
+    assert!(!same_process(me, start + 1));
+    assert_eq!(process_start(u32::MAX).expect_err("no such process").kind(), io::ErrorKind::NotFound);
 }

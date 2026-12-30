@@ -44,6 +44,8 @@ pub enum LinkError {
     Runtime { reason: String },
     /// A system call on the socket failed.
     Io(String),
+    /// The host to be taken has ended or is ending, and its shells with it.
+    Gone,
 }
 
 /// Why a helper's host was not reached.
@@ -75,6 +77,7 @@ impl fmt::Display for LinkError {
             LinkError::Peer => f.write_str("the terminal host is not the expected process"),
             LinkError::Runtime { reason } => write!(f, "the runtime folder cannot be used: {reason}"),
             LinkError::Io(reason) => write!(f, "terminal host connection failed: {reason}"),
+            LinkError::Gone => f.write_str("the terminal host is gone"),
         }
     }
 }
@@ -104,6 +107,9 @@ struct Sessions {
     taken: bool,
 }
 
+/// How long after a failure the control connection of a host that has ended may still look alive.
+const END_HEARD: Duration = Duration::from_millis(200);
+
 /// What the control reader thread and the sessions share.
 #[derive(Default)]
 struct Shared {
@@ -111,6 +117,8 @@ struct Shared {
     changed: Condvar,
     /// The link itself is closing the control connection.
     closed: AtomicBool,
+    /// The control connection ended without `Taken`; the sessions hear of it once the host's socket is removed.
+    ended: AtomicBool,
 }
 
 impl Shared {
@@ -216,9 +224,38 @@ impl HostLink {
         sessions.lost && !sessions.taken
     }
 
+    /// Whether a failure just met is the host's end: `is_lost` comes a moment later, as the connections of a process
+    /// that ends close one after another. Waits for that moment, so not for the UI thread.
+    pub fn ends_now(&self) -> bool {
+        let deadline = Instant::now() + END_HEARD;
+        while !self.shared.ended.load(Ordering::SeqCst) {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        true
+    }
+
     /// The host said `Taken`: another window has the shells.
     pub fn is_taken(&self) -> bool {
         self.shared.sessions().taken
+    }
+
+    /// The host has reported the end of this session's shell.
+    pub fn has_exited(&self, session: u32) -> bool {
+        let sessions = self.shared.sessions();
+        // A link that is over marks every shell as ended.
+        !sessions.lost && !sessions.taken && sessions.slots.get(&session).is_some_and(|slot| slot.exited.is_some())
+    }
+
+    pub fn host_pid(&self) -> u32 {
+        self.host_pid
+    }
+
+    /// The file name of the host's socket in the runtime folder.
+    pub fn socket_name(&self) -> Option<&str> {
+        self.socket.file_name()?.to_str()
     }
 
     /// `End` for a session of the link that no `Session` holds.
@@ -390,6 +427,10 @@ impl HostedShell {
     /// The host has reported the shell's end.
     pub(crate) fn is_gone(&self) -> bool {
         self.link.shared.sessions().slots.get(&self.id).is_none_or(|slot| slot.exited.is_some())
+    }
+
+    pub(crate) fn id(&self) -> u32 {
+        self.id
     }
 
     pub(crate) fn pid(&self) -> u32 {

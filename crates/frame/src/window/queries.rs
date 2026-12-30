@@ -449,6 +449,11 @@ impl AppWindow {
         self.folder_path_text()
     }
 
+    /// From now on a layout write is under way that never ends, as on a disk that hangs.
+    pub fn hang_layout_writes(&mut self) {
+        self.layout_writing = true;
+    }
+
     pub fn is_gone(&self) -> bool {
         self.folder.is_gone()
     }

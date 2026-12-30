@@ -1,6 +1,6 @@
 //! The contrast of the palette: 4.5 for text and 3 for the marks that carry a meaning.
 
-use gpui_kit::{Rgba, rgb};
+use gpui_kit::{Rgba, TestAppContext, rgb};
 
 fn light(colour: Rgba) -> f32 {
     let part = |value: f32| if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) };
@@ -58,4 +58,17 @@ fn texts_and_marks_stand_out_from_their_background() {
         check(name, rgb(*colour), under, 3.);
     }
     assert!(low.is_empty(), "{low:#?}");
+}
+
+// Breaks: a switch whose thumb is lost in its track, off or on.
+#[gpui_kit::test]
+fn the_thumb_of_a_switch_stands_out_from_its_track(cx: &mut TestAppContext) {
+    cx.update(theme::init);
+    let [thumb, off, on] = cx.update(|cx| {
+        let colors = gpui_kit::component::Theme::global(cx).colors;
+        [colors.switch_thumb, colors.switch, colors.primary].map(Rgba::from)
+    });
+    for track in [off, on] {
+        assert!(ratio(thumb, track) >= 3., "{thumb:?} on {track:?}: {:.2}", ratio(thumb, track));
+    }
 }

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use contract::points::RestoreItem;
 use contract::{FileRequest, LaunchFacts, Opening};
+use gpui_kit::base::async_util::unbounded;
 use workbench::places::Places;
 use workbench::private_file;
 use workbench::project_notices::{cannot_read_settings, cannot_save_layout};
@@ -147,14 +148,34 @@ impl AppWindow {
         self.kept_text = self.layout_text(folder, cx);
     }
 
+    /// `keep_layout`, answered when the newest text is on disk.
+    pub(super) fn keep_layout_now(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        self.keep_layout(cx);
+        if !self.layout_writing {
+            return Task::ready(());
+        }
+        let (waiter, written) = unbounded::<()>();
+        self.layout_waiters.push(waiter);
+        // Nothing is sent: the answer is the sender's drop.
+        cx.background_spawn(async move {
+            let _ = written.recv().await;
+        })
+    }
+
     /// Writes the newest pending text off the UI thread; one write at a time, so a drag that changes the text on every
     /// move costs one write per finished write, not one per move.
     fn write_layout(&mut self, cx: &mut Context<Self>) {
         if self.layout_writing {
             return;
         }
-        let Some(places) = self.places() else { return };
-        let Some((folder, text)) = self.layout_pending.take() else { return };
+        let Some(places) = self.places() else {
+            self.layout_waiters.clear();
+            return;
+        };
+        let Some((folder, text)) = self.layout_pending.take() else {
+            self.layout_waiters.clear();
+            return;
+        };
         self.layout_writing = true;
         let project = folder.clone();
         let write =
@@ -200,33 +221,44 @@ impl AppWindow {
             let (folder, older) = (folder.clone(), older_file(self.registry.facts(), &folder));
             cx.background_spawn(async move { read_layout(&places, &folder, older.as_deref()) })
         });
+        let pending = self.pending_for(&folder);
         cx.spawn(async move |this, cx| {
             let found = match read {
                 Some(read) => read.await,
                 None => Found::Nothing,
             };
-            let _ = this.update(cx, |this, cx| {
-                // Another folder was opened while the file was read.
-                if this.work != work {
-                    return;
+            let committed = match pending {
+                Some(pending) => pending.committed(cx.background_executor().clone()).await,
+                None => None,
+            };
+            // One update: the parts have their state before any item of the layout is brought back.
+            cx.update(|cx| {
+                if let Some(committed) = committed {
+                    committed.adopt(&this, cx);
                 }
-                match found {
-                    Found::Layout(layout) => this.bring_back(&folder, layout, cx),
-                    Found::Nothing | Found::Unsigned | Found::Unreadable(_) => {
-                        let unsigned = matches!(found, Found::Unsigned);
-                        if let Found::Unreadable(error) = found {
-                            let notice = cannot_read_settings(error.path(), &error.reason(), this.home.as_deref());
-                            this.notices.push(notice);
-                            cx.notify();
-                        }
-                        this.open_folder_items(&folder, cx);
-                        this.take_as_kept(&folder, cx);
-                        this.restored(cx);
-                        if unsigned {
-                            this.settings_arrived(cx);
+                let _ = this.update(cx, |this, cx| {
+                    // Another folder was opened while the file was read.
+                    if this.work != work {
+                        return;
+                    }
+                    match found {
+                        Found::Layout(layout) => this.bring_back(&folder, layout, cx),
+                        Found::Nothing | Found::Unsigned | Found::Unreadable(_) => {
+                            let unsigned = matches!(found, Found::Unsigned);
+                            if let Found::Unreadable(error) = found {
+                                let notice = cannot_read_settings(error.path(), &error.reason(), this.home.as_deref());
+                                this.notices.push(notice);
+                                cx.notify();
+                            }
+                            this.open_folder_items(&folder, cx);
+                            this.take_as_kept(&folder, cx);
+                            this.restored(cx);
+                            if unsigned {
+                                this.settings_arrived(cx);
+                            }
                         }
                     }
-                }
+                });
             });
         })
         .detach();
@@ -241,7 +273,7 @@ impl AppWindow {
         }
         // A kind this launch lacks may be back at the next one, when the part that cannot run does.
         let unknown_kind = tabs.iter().any(|(key, _)| self.kinds.by_key(key).is_none());
-        self.leave_kept_file = self.registry.lacks_a_part() && unknown_kind;
+        self.leave_kept_file = self.registry.lacks_a_kind() && unknown_kind;
         self.work.update(cx, |work, _| work.restoring = true);
         let mut made: HashMap<usize, ItemId> = HashMap::new();
         let mut files = Vec::new();

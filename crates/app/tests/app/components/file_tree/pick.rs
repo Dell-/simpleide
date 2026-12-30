@@ -63,6 +63,11 @@ impl Picked {
     fn names(&self, cx: &mut TestAppContext) -> Vec<String> {
         self.app.tree_names(cx)
     }
+
+    /// The line about the last click.
+    fn said(&self, cx: &mut TestAppContext) -> Option<String> {
+        cx.update(|cx| self.app.tree_view(cx)?.read(cx).hidden_line_text(cx))
+    }
 }
 
 // Breaks (bug): the picker leaves hidden entries out, a click opens a folder or a file instead of hiding it, a second one does not
@@ -91,21 +96,27 @@ fn clicks_in_the_tree_fill_the_projects_list_and_done_comes_back(cx: &mut TestAp
     app.wait_for_files("the list", cx, |_, _| lines(&picked.folder.join(".side/hidden")) == ["hide = /docs"]);
 }
 
-// Breaks (bug): a pick at Global names one path or lands in the project's list; Escape leaves the user without Settings.
+// Breaks (bug): a pick at Global makes a rule of the name alone or lands in the project's list; a name rule cannot be passed
+// by at one place; Escape leaves the user without Settings.
 #[gpui_kit::test]
-fn at_global_the_name_goes_on_the_list_and_escape_is_done(cx: &mut TestAppContext) {
+fn at_global_the_path_goes_on_the_list_and_escape_is_done(cx: &mut TestAppContext) {
     let picked = Picked::open(cx);
     let app = &picked.app;
     picked.start("settings-side-global", cx);
-    app.select_row("target", cx);
+    let at = app.row_point("docs", 25., cx);
+    app.left_at(at, cx);
+    app.wait_for_files("the folder", cx, |a, cx| a.tree_names(cx).iter().any(|name| name == "old"));
+    app.select_row("old", cx);
+    assert_eq!(picked.said(cx).as_deref(), Some("“docs/old” is hidden in every project."));
     app.select_row(".git", cx);
     app.keys("escape", cx);
     cx.run_until_parked();
     assert_eq!(picked.side(cx).as_deref(), Some("Global | on"));
-    assert_eq!(picked.names(cx), [".git", "docs", "a.txt"]);
+    assert_eq!(picked.names(cx), [".git", "docs", "target", "a.txt"]);
     let global = picked.home.path().join(".simple-ide/hidden");
-    picked.wait(global.clone(), "hide = target", cx);
-    app.wait_for_files("the list", cx, |_, _| !lines(&global).iter().any(|line| line.ends_with(" .git")));
+    picked.wait(global.clone(), "show = /.git", cx);
+    let kept = lines(&global);
+    assert!(kept.contains(&"hide = /docs/old".to_string()) && kept.contains(&"hide = .git".to_string()), "{kept:?}");
     assert!(!picked.folder.join(".side/hidden").exists());
 }
 
@@ -185,18 +196,16 @@ fn a_paste_that_ends_during_a_global_pick_leaves_the_projects_rows(cx: &mut Test
 fn a_name_that_no_list_can_hold_says_so(cx: &mut TestAppContext) {
     let picked = Picked::open(cx);
     let app = &picked.app;
-    // A list trims what it reads; as a path the name stands behind a `/`.
-    std::fs::write(picked.folder.join(" b.txt"), "").unwrap();
-    app.wait_for_files("the file", cx, |a, cx| a.tree_names(cx).iter().any(|name| name == " b.txt"));
-    picked.start("settings-side-global", cx);
-    assert_eq!(app.row_tooltip(" b.txt", cx).as_deref(), Some("Its name cannot be in a list."));
-    app.select_row(" b.txt", cx);
-    assert!(!app.shows("tree-hidden-line", cx));
-    app.keys("escape", cx);
-    cx.run_until_parked();
-    app.frame(cx);
-    picked.start("settings-side-project", cx);
-    assert_eq!(app.row_tooltip(" b.txt", cx), None);
-    app.select_row(" b.txt", cx);
-    picked.wait(picked.folder.join(".side/hidden"), "hide = / b.txt", cx);
+    // A list trims what it reads, so a space at the end is lost.
+    std::fs::write(picked.folder.join("b.txt "), "").unwrap();
+    app.wait_for_files("the file", cx, |a, cx| a.tree_names(cx).iter().any(|name| name == "b.txt "));
+    for side in ["settings-side-global", "settings-side-project"] {
+        picked.start(side, cx);
+        assert_eq!(app.row_tooltip("b.txt ", cx).as_deref(), Some("Its name cannot be in a list."), "{side}");
+        app.select_row("b.txt ", cx);
+        assert!(!app.shows("tree-hidden-line", cx));
+        app.keys("escape", cx);
+        cx.run_until_parked();
+        app.frame(cx);
+    }
 }

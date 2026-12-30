@@ -62,7 +62,7 @@ pub(super) struct Page {
     changed_only: bool,
     show_changed: FocusHandle,
     reset_all: FocusHandle,
-    question: WeakEntity<reset_all::Question>,
+    question: WeakEntity<super::question::Question>,
     question_dialog: Option<DialogId>,
     said: Option<Said>,
     _keys_changed: Subscription,

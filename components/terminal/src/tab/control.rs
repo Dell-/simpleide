@@ -10,6 +10,7 @@ use gpui_kit::component::{Disableable as _, Icon, h_flex};
 use gpui_kit::*;
 
 use super::{State, TabEvent, TerminalTab};
+use crate::handover::Hand;
 
 /// The badge can come under the pointer, by the click that took the terminal or in place of the badge of a tab that is gone:
 /// a double click must not press it.
@@ -38,6 +39,11 @@ impl TerminalTab {
         self.control = Some(Control::default());
     }
 
+    /// It was the agents' in another window, where `hand` had it.
+    pub(crate) fn is_still_for_agents(&mut self, hand: Hand, given: bool) {
+        self.control = Some(Control { given, taken: hand == Hand::User, ..Control::default() });
+    }
+
     /// The user gives a terminal of theirs to the agents.
     pub(crate) fn give(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // As after a return: the first input of an agent may come behind half a line of the user's.
@@ -63,12 +69,29 @@ impl TerminalTab {
         cx.notify();
     }
 
+    /// `keep` for a tab whose shell comes or came from another window; any other tab stays as it is.
+    pub(crate) fn is_the_users(&mut self, cx: &mut Context<Self>) {
+        if self.waits_for().is_none() && !self.is_back() {
+            return;
+        }
+        self.take(cx);
+        if self.control.take().is_some() {
+            cx.emit(TabEvent::Kept);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn is_given(&self) -> bool {
         self.control.as_ref().is_some_and(|control| control.given)
     }
 
     pub(crate) fn user_has_it(&self) -> bool {
         !self.has_no_shell() && self.control.as_ref().is_some_and(|control| control.taken)
+    }
+
+    /// The user has it, or gave it back and no agent was told yet: a line they typed half may wait there.
+    pub(crate) fn is_still_the_users(&self) -> bool {
+        self.user_has_it() || self.control.as_ref().is_some_and(|control| control.returned)
     }
 
     pub(crate) fn is_asked_for(&self) -> bool {

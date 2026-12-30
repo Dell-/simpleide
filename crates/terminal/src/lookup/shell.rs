@@ -46,7 +46,7 @@ pub fn path_of_shell(shell: &str, env: &[(OsString, OsString)], bound: Duration)
     os::ask_path(shell, &line, &variables, home, [&format!("{marker}\n"), &format!("{marker}-end\n")], bound)
 }
 
-/// The shell a terminal starts for these variables: `SHELL`, else `/bin/sh`.
+/// The shell a Unix terminal starts for these variables: `SHELL`, else `/bin/sh`.
 pub fn shell_of(var: &dyn Fn(&str) -> Option<OsString>) -> String {
     os::shell_or_default(var("SHELL"))
 }

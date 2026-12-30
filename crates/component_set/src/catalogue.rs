@@ -69,6 +69,23 @@ impl Catalogue {
         &self.parts
     }
 
+    /// The ids in the order to ask their launch checks: each after every part that can answer one of its requirements,
+    /// a replacement included. Where replacements close a loop, the first id left goes first.
+    pub fn launch_order(&self) -> Vec<&str> {
+        let answers = |provider: &Part, part: &Part| {
+            part.requires.iter().any(|id| *id == provider.id || provider.replaces.contains(id))
+        };
+        let mut left: Vec<&Part> = self.parts.iter().collect();
+        left.sort_by_key(|part| &part.id);
+        let mut order = Vec::new();
+        while !left.is_empty() {
+            let waits = |part: &Part| left.iter().any(|other| other.id != part.id && answers(other, part));
+            let next = left.iter().position(|part| !waits(part)).unwrap_or(0);
+            order.push(left.remove(next).id.as_str());
+        }
+        order
+    }
+
     pub(crate) fn index(&self, id: &str) -> Option<usize> {
         self.parts.iter().position(|p| p.id == id)
     }

@@ -14,15 +14,17 @@ pub const COMPONENTS: &[contract::Component] = &[
     git_component::COMPONENT,
     #[cfg(feature = "terminal")]
     terminal_component::COMPONENT,
+    #[cfg(feature = "terminal-host")]
+    terminal_host_component::COMPONENT,
     #[cfg(feature = "updates")]
     updates_component::COMPONENT,
 ];
 
 const _: () = assert!(contract::check_composition(COMPONENTS).is_ok(), "the composition list is faulty");
 
-/// Opens the window; `folder_arg` is the command-line path. Every included component runs.
+/// Opens the window; `folder_arg` is the command-line path.
 pub fn run(folder_arg: Option<std::ffi::OsString>, restart_file: Option<std::path::PathBuf>) {
-    frame::run(COMPONENTS, component_set::Choices::all_on(), folder_arg, restart_file);
+    frame::run(COMPONENTS, folder_arg, restart_file);
 }
 
 /// `simple-ide mcp`: passes an agent's messages on to the window whose folder holds the working directory.

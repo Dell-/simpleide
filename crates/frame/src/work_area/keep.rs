@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 use contract::TabMark;
 use layout::{Axis, ItemId, Layout, SavedNode, SavedPanel};
+use workbench::label_of;
 
 use super::*;
 
@@ -232,11 +233,6 @@ impl Kept {
             }
         })
     }
-}
-
-/// A label as the file may hold it and a question may show it.
-fn label_of(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control()).take(256).collect()
 }
 
 /// The `label` lines by the number of their tab, counted over the tree's tab lines; a line that does not parse is left

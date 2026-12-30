@@ -1,10 +1,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use crate::install_build::is_the_named;
-use crate::manifest::{PROGRAM, published_version};
-use crate::{Manifest, Version, os};
+use crate::manifest::{Executable, PROGRAM, published_version};
+use crate::{Helper, Manifest, Version, os};
 
 /// The folder beside a program that updates itself where it lies; it holds all but the program and its helpers.
 const STATE: &str = ".simple-ide";
@@ -30,6 +31,74 @@ pub fn lasting_path(own_exe: &Path) -> PathBuf {
     // After the name comes the version.
     lasting.extend(&parts[cellar + 3..]);
     if lasting.exists() { lasting } else { own_exe.into() }
+}
+
+/// A debug build where no install script tells copies apart: it neither installs nor asks for releases.
+pub fn is_developers_build() -> bool {
+    !os::has_installer() && cfg!(debug_assertions)
+}
+
+/// The copy of the program that runs.
+#[derive(Clone, Debug)]
+pub struct RunningCopy {
+    pub own_exe: PathBuf,
+    /// Where it is updated; `None`: it cannot update itself.
+    pub install: Option<Install>,
+    /// What starts this copy again; an update of Homebrew's leaves it valid.
+    program: PathBuf,
+    /// The file `program` led to at the start.
+    file: Option<PathBuf>,
+}
+
+impl RunningCopy {
+    /// Found out at the first call, which must come before an update: after one the system names the running file
+    /// differently.
+    pub fn of_process() -> &'static RunningCopy {
+        static RUNNING: OnceLock<RunningCopy> = OnceLock::new();
+        RUNNING.get_or_init(|| RunningCopy::of(std::env::current_exe().unwrap_or_default(), is_developers_build()))
+    }
+
+    pub fn of(own_exe: PathBuf, developers: bool) -> RunningCopy {
+        let install = if developers { None } else { Install::for_program(&own_exe) };
+        RunningCopy::new(own_exe, install)
+    }
+
+    pub fn new(own_exe: PathBuf, install: Option<Install>) -> RunningCopy {
+        let program = lasting_path(&own_exe);
+        let file = program.canonicalize().ok();
+        RunningCopy { own_exe, install, program, file }
+    }
+
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
+    /// Where this copy is the installed one. `install` alone does not say it: on Linux every copy has the per-user one.
+    pub(crate) fn installed(&self) -> Option<&Install> {
+        self.install.as_ref().filter(|install| install.is_running_copy(&self.own_exe))
+    }
+
+    pub fn installed_version(&self) -> Option<Version> {
+        self.installed_manifest().map(|manifest| manifest.version)
+    }
+
+    fn installed_manifest(&self) -> Option<Manifest> {
+        let text = fs::read_to_string(self.installed()?.manifest()).ok()?;
+        Manifest::parse(&text).ok()
+    }
+
+    /// The `keeps` rows of the program that a restart of this copy of version `own`, whose build keeps `running`, starts:
+    /// the installed manifest's when the installed program is this one in another version. None for another copy whose
+    /// program is another file than at the start: nobody can say what that build takes.
+    pub fn next_keeps(&self, own: &Version, running: Vec<(String, u32)>) -> Vec<(String, u32)> {
+        if self.installed().is_none() && self.program.canonicalize().ok() != self.file {
+            return Vec::new();
+        }
+        match self.installed_manifest() {
+            Some(manifest) if manifest.version != *own => manifest.keeps,
+            _ => running,
+        }
+    }
 }
 
 /// The install layout: the program and its helpers in `dir`, everything else in `state`, which is `dir` itself where an
@@ -124,8 +193,8 @@ impl Install {
 
     /// Does once per process, for a program that updates itself where it lies, what the install script does elsewhere:
     /// describes the running build `own` in the manifest, so that it can be put back, and removes what earlier updates
-    /// left.
-    pub fn adopt(&self, own: Version, deadline: Instant) {
+    /// left. Of the files beside the program it starts, and describes, only those named in `helpers`.
+    pub fn adopt(&self, own: Version, helpers: &[&str], deadline: Instant) {
         if self.state == self.dir {
             return;
         }
@@ -142,24 +211,42 @@ impl Install {
         }
 
         let Ok(size) = fs::metadata(self.binary()).map(|meta| meta.len()) else { return };
+        let beside: Vec<Helper> = helpers
+            .iter()
+            .filter_map(|name| {
+                let meta = fs::symlink_metadata(self.file_of(name)).ok()?;
+                meta.is_file().then(|| Helper { name: (*name).into(), size: meta.len() })
+            })
+            .collect();
         let described = fs::read_to_string(self.manifest()).ok().and_then(|text| Manifest::parse(&text).ok());
-        if described.is_some_and(|manifest| manifest.version == own && manifest.size == size) {
+        // A helper that did not answer at an earlier start is missing there, and is asked again.
+        if described.is_some_and(|manifest| {
+            manifest.version == own
+                && manifest.size == size
+                && beside.iter().all(|helper| manifest.helpers.contains(helper))
+        }) {
             return;
         }
-        let manifest = Manifest {
+        let mut manifest = Manifest {
             version: own,
             commit: None,
             published: None,
             binary: PROGRAM.into(),
             size,
             keeps: Vec::new(),
-            helpers: Vec::new(),
+            helpers: beside,
             notes: Vec::new(),
         };
-        // Another window may have put a newer build there since this one started.
-        if manifest.executables().iter().all(|file| matches!(is_the_named(&self.binary(), file, deadline), Ok(true))) {
-            let temporary = self.state.join(format!(".manifest.new-{}", std::process::id()));
-            let _ = fs::write(&temporary, manifest.write()).and_then(|()| fs::rename(&temporary, self.manifest()));
+        let answers = |file: &Executable| matches!(is_the_named(&self.file_of(file.name), file, deadline), Ok(true));
+        let mut files = manifest.executables();
+        // The program is asked before the helpers, so that one that hangs does not use up its time. Another window may
+        // have put a newer build there since this one started.
+        if !files.pop().is_some_and(|program| answers(&program)) {
+            return;
         }
+        let silent: Vec<String> = files.iter().filter(|file| !answers(file)).map(|file| file.name.into()).collect();
+        manifest.helpers.retain(|helper| !silent.contains(&helper.name));
+        let temporary = self.state.join(format!(".manifest.new-{}", std::process::id()));
+        let _ = fs::write(&temporary, manifest.write()).and_then(|()| fs::rename(&temporary, self.manifest()));
     }
 }

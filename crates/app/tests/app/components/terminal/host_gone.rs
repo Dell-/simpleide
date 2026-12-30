@@ -10,15 +10,15 @@ use super::starting::advance;
 use super::*;
 use crate::frame::process_init::window_only;
 
-const TABS: [&str; 2] = ["sh 1", "sh 2"];
+pub(super) const TABS: [&str; 2] = ["sh 1", "sh 2"];
 const LOST: &str =
     "Its programs have ended. Restart Terminal starts a new shell in this tab; Close Terminal closes it.";
 
-fn lost(tab: &str) -> [String; 2] {
+pub(super) fn lost(tab: &str) -> [String; 2] {
     [format!("{tab} ended because the terminal host stopped."), LOST.into()]
 }
 
-fn taken(tab: &str) -> [String; 2] {
+pub(super) fn taken(tab: &str) -> [String; 2] {
     let ways = "Its programs keep running there. Restart Terminal starts a new shell in this tab; Close Terminal \
                 closes it.";
     [format!("{tab} was taken over by another program."), ways.into()]
@@ -45,10 +45,6 @@ pub(super) fn shell_pids(app: &Fixture, folder: &Path, cx: &mut TestAppContext) 
     TABS.into_iter().map(pid).collect()
 }
 
-fn alive(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| !stat.contains(") Z "))
-}
-
 /// Kills the test's own host. The link removes the dead host's socket, but gives up soon on a busy PC: what it left
 /// goes here.
 fn kill_host(broken: &Broken, cx: &mut TestAppContext) {
@@ -62,14 +58,14 @@ fn end_host(broken: &Broken, signals: &[&str], cx: &mut TestAppContext) {
     let socket = socket_of(broken, host);
     signals.iter().for_each(|name| signal(name, host));
     let started = Instant::now();
-    while alive(host) {
+    while !process_gone(host) {
         assert!(started.elapsed() < Duration::from_secs(5), "the host is still there");
         advance(cx, 10);
     }
     let _ = std::fs::remove_file(broken.runtime().join(socket));
 }
 
-fn socket_of(broken: &Broken, host: u32) -> String {
+pub(super) fn socket_of(broken: &Broken, host: u32) -> String {
     let prefix = format!("terminal-host-{host}-");
     let entries = std::fs::read_dir(broken.runtime()).unwrap();
     let mut names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
@@ -123,7 +119,7 @@ fn a_killed_host_leaves_its_tabs_until_the_user_restarts_or_closes_them(cx: &mut
     }
     advance(cx, 5000);
     assert_eq!((broken.pids().len(), broken.user.hosts()), (1, Vec::new()), "a host started by itself");
-    assert!(shells.iter().all(|pid| !alive(*pid)), "{shells:?}");
+    assert!(shells.iter().all(|pid| process_gone(*pid)), "{shells:?}");
 
     app.select_tab("sh 1", cx);
     app.click("restart-terminal", cx);
@@ -233,7 +229,7 @@ fn a_second_link_that_takes_the_shells_leaves_the_tabs_saying_so(cx: &mut TestAp
     advance(cx, 500);
     assert!(app.toasts(cx).is_empty(), "{:?}", app.toasts(cx));
     assert_eq!(app.tabs(cx), TABS);
-    assert!(shells.iter().all(|pid| alive(*pid)), "a shell ended: {shells:?}");
+    assert!(shells.iter().all(|pid| !process_gone(*pid)), "a shell ended: {shells:?}");
     assert_eq!(std::fs::read_to_string(&typed).unwrap(), "", "a key reached a shell");
     assert_eq!(broken.pids().len(), 1);
 

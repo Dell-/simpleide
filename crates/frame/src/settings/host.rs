@@ -10,9 +10,11 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use workbench::signed::Versions;
 
+use super::components::{self, ComponentsPage};
 use super::shortcuts::{Page, ShortcutsPage};
 use crate::registry::Registry;
 use crate::shortcuts::{ProjectSide, Shortcuts};
+use crate::window::own_restart::OwnRestart;
 use crate::window::{AppWindow, KEYS, SideSettled};
 
 /// What Settings needs of the window it stands over. The window is being updated at the opening, so it is not read then.
@@ -21,11 +23,19 @@ pub(crate) struct Over {
     pub(crate) parts: WindowParts,
     pub(crate) ports: Ports,
     pub(crate) kinds: Vec<SettingsPageKind>,
+    pub(crate) own_restart: Entity<OwnRestart>,
 }
 
 impl Over {
-    pub(crate) fn new(window: WeakEntity<AppWindow>, parts: &WindowParts, ports: &Ports, registry: &Registry) -> Self {
-        Self { window, parts: parts.clone(), ports: ports.clone(), kinds: registry.of::<SettingsPages>().to_vec() }
+    pub(crate) fn new(
+        window: WeakEntity<AppWindow>,
+        parts: &WindowParts,
+        ports: &Ports,
+        registry: &Registry,
+        own_restart: Entity<OwnRestart>,
+    ) -> Self {
+        let kinds = registry.of::<SettingsPages>().to_vec();
+        Self { window, parts: parts.clone(), ports: ports.clone(), kinds, own_restart }
     }
 }
 
@@ -72,6 +82,9 @@ pub(super) struct Settings {
     chosen: usize,
     /// The frame's own page, for what only the frame tells it.
     pub(super) shortcuts: Entity<Page>,
+    /// The same, for the bottom line's button.
+    pub(super) components: ComponentsPage,
+    pub(super) restart_focus: FocusHandle,
     pub(super) level: SettingsLevel,
     project: ProjectSide,
     window: WeakEntity<AppWindow>,
@@ -100,6 +113,7 @@ impl Settings {
         let settled = over.window.upgrade().map(|settled| {
             cx.subscribe_in(&settled, window, |this, _, _: &SideSettled, window, cx| this.look(window, cx))
         });
+        let components = components::page(over.own_restart, window, cx);
         let mut pages = vec![OpenPage {
             id: "shortcuts",
             title: "Keyboard Shortcuts",
@@ -117,6 +131,15 @@ impl Settings {
             levels: kind.levels,
             page: (kind.make)(&host, window, cx),
         }));
+        pages.push(OpenPage {
+            id: components::ID,
+            title: components::TITLE,
+            icon: Lucide::Blocks,
+            // The last entry.
+            order: u16::MAX,
+            levels: Levels::Global,
+            page: Rc::new(components.clone()),
+        });
         // Stable: pages of one order stay in component-id order.
         pages.sort_by_key(|page| page.order);
         let chosen = pages.iter().position(|page| page.order == 100 && page.id == "shortcuts").unwrap_or_default();
@@ -132,6 +155,8 @@ impl Settings {
             pages,
             chosen,
             shortcuts,
+            components,
+            restart_focus: stop(cx),
             level: SettingsLevel::Global,
             project: Shortcuts::of(cx).read(cx).project().clone(),
             window: over.window,

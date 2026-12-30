@@ -22,23 +22,23 @@ test = false
 [[bin]]
 name = "simple-ide-terminal-host"
 path = "src/terminal_host.rs"
-required-features = ["terminal"]
+required-features = ["terminal-host"]
 test = false
 
 [features]
 # The components of the product: one feature per component, all on by default.
-default = ["agent-tools", "claude-ide", "editor", "file-tree", "git", "terminal", "updates"]
+default = ["agent-tools", "claude-ide", "editor", "file-tree", "git", "terminal", "terminal-host", "updates"]
 agent-tools = ["dep:agent-tools-component"]
 claude-ide = ["dep:claude-ide-component"]
 editor = ["dep:editor-component"]
 file-tree = ["dep:file-tree-component"]
 git = ["dep:git-component"]
 terminal = ["dep:terminal", "dep:terminal-component"]
+terminal-host = ["terminal", "dep:terminal-host-component"]
 updates = ["dep:updates-component"]
 
 [dependencies]
 agent_link = { path = "../agent_link" }
-component_set = { path = "../component_set" }
 contract.workspace = true
 frame = { path = "../frame" }
 workbench = { path = "../workbench" }
@@ -50,12 +50,14 @@ file-tree-component = { path = "../../components/file-tree", optional = true }
 git-component = { path = "../../components/git", optional = true }
 terminal = { path = "../terminal", optional = true }
 terminal-component = { path = "../../components/terminal", optional = true }
+terminal-host-component = { path = "../../components/terminal-host", optional = true }
 updates-component = { path = "../../components/updates", optional = true }
 
 [build-dependencies]
 embed-resource = "3.0"
 
 [dev-dependencies]
+component_set = { path = "../component_set" }
 window_link = { path = "../window_link" }
 agent_sessions = { path = "../agent_sessions" }
 claude_code = { path = "../claude_code" }
@@ -72,6 +74,8 @@ editor-points = { path = "../../components/editor/points" }
 editor-component = { path = "../../components/editor", features = ["test-support"] }
 file-tree-component = { path = "../../components/file-tree", features = ["test-support"] }
 terminal-component = { path = "../../components/terminal", features = ["test-support"] }
+terminal-host-component = { path = "../../components/terminal-host" }
+terminal-points = { path = "../../components/terminal/points" }
 updates-component = { path = "../../components/updates", features = ["test-support"] }
 file-tree-points = { path = "../../components/file-tree/points" }
 git-component = { path = "../../components/git" }

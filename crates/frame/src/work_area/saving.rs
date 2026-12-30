@@ -10,7 +10,7 @@ use layout::ItemId;
 use super::WorkArea;
 
 /// How long a close waits for an item that saves itself; a disk that hangs then gets the question.
-pub(super) const SAVING_LIMIT: Duration = Duration::from_secs(2);
+pub(crate) const SAVING_LIMIT: Duration = Duration::from_secs(2);
 
 impl WorkArea {
     pub(super) fn saves_itself(&self, item: ItemId, cx: &App) -> bool {
@@ -33,7 +33,7 @@ impl WorkArea {
 }
 
 /// The answer of `task`, or `None` once `limit` has passed. What the task waits for goes on without it.
-pub(super) fn within<T: 'static>(limit: Duration, task: Task<T>, cx: &App) -> Task<Option<T>> {
+pub(crate) fn within<T: 'static>(limit: Duration, task: Task<T>, cx: &App) -> Task<Option<T>> {
     let limit = cx.background_executor().timer(limit);
     cx.spawn(async move |_| {
         let (mut task, mut limit) = (std::pin::pin!(task), std::pin::pin!(limit));

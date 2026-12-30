@@ -1,6 +1,6 @@
 //! `HostLink::start` waits for its helper's host as long as its caller says, on one connection, and leaves nothing
-//! behind when it gives up. The stand-in helpers are scripts and this test binary run again. Linux (`/proc`).
-#![cfg(target_os = "linux")]
+//! behind when it gives up. The stand-in helpers are scripts and this test binary run again.
+#![cfg(unix)]
 
 mod host_common;
 mod temp_home;
@@ -114,7 +114,7 @@ impl Stand {
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let goes_on = || wanted.load(Ordering::SeqCst);
-            let _ = tx.send(HostLink::start(&helper, &runtime, &env, &goes_on));
+            let _ = tx.send(HostLink::start(&runtime, || terminal::host::spawn(&helper, &runtime, &env), &goes_on));
         });
         rx
     }

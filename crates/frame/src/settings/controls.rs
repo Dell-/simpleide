@@ -32,6 +32,13 @@ pub(super) fn consume_key(window: &mut Window, cx: &mut App) {
     theme::note_input(true, window, cx);
 }
 
+/// For an element whose buttons get the focus from a key: that key, still held, would act on the focused one.
+pub(super) fn drop_held_press(event: &KeyDownEvent, _: &mut Window, cx: &mut App) {
+    if event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space") {
+        cx.stop_propagation();
+    }
+}
+
 pub(super) fn unmodified(event: &KeyDownEvent) -> Option<&str> {
     (!event.keystroke.modifiers.modified()).then_some(event.keystroke.key.as_str())
 }

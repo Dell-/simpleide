@@ -81,6 +81,7 @@ impl Page {
                 } else {
                     let removed = !self.is_project() && project.is_removed(&row.rule);
                     let notes = [
+                        row.rule.is_name().then(|| "in any folder".to_owned()),
                         row.shown.then(|| "always shown".to_owned()),
                         removed.then(|| format!("removed in {}", self.project)),
                         hidden.is_missing(&row.rule).then(|| "not in the project now".to_owned()),

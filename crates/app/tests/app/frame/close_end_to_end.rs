@@ -2,7 +2,7 @@
 //! real `sleep` processes. The same pid lives after every way of cancelling and is gone within 2 s after a confirm;
 //! the Restart popover reads a background-only terminal as running.
 
-#![cfg(target_os = "linux")]
+#![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
 
@@ -136,7 +136,7 @@ fn the_restart_popover_reads_a_background_only_terminal_as_running(cx: &mut Test
     let folder = parent.join("proj");
     std::fs::create_dir(&folder).unwrap();
     let shell = parent.join("sh");
-    std::fs::write(&shell, "#!/bin/sh\nset -m\nsleep 100 &\nread line\n").unwrap();
+    std::fs::write(&shell, "#!/bin/sh\necho $PPID > \"$(dirname \"$0\")/shellparent\"\nset -m\nsleep 100 &\nread line\n").unwrap();
     std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
     let app = open_updating(
         cx,
@@ -151,6 +151,8 @@ fn the_restart_popover_reads_a_background_only_terminal_as_running(cx: &mut Test
     app.wait_within(Duration::from_secs(3), "the background job's row", cx, |this, cx| {
         this.popover(cx).is_some_and(|lines| lines.get(2).map(String::as_str) == Some(BACKGROUND_ROW))
     });
+    let host = std::fs::read_to_string(parent.join("shellparent")).unwrap();
+    assert_ne!(host.trim(), std::process::id().to_string(), "the shell runs in the window");
     let lines = app.popover(cx).unwrap();
     assert_eq!(lines[0], "Restart to update?");
     assert_eq!(lines[1], "0.3.1 is installed; this window still runs 0.3.0.");

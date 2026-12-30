@@ -33,10 +33,10 @@ use std::rc::Rc;
 use gpui_kit::component::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use layout::geometry::{self, Placement, Rect, Size};
+use layout::geometry::Rect;
 use layout::{Axis, ItemId, KindId, KindState, Layout, Panel, PanelId};
 
-use contract::{Notice, WorkItem};
+use contract::{CloseItem, Notice, WorkItem};
 
 use crate::kind_strip::{self, IconClick, OnClick};
 use crate::kinds::Kinds;
@@ -44,6 +44,7 @@ pub use close_confirm::Closing;
 #[cfg(feature = "test-support")]
 pub use close_confirm::ClosingCheckLimit;
 pub(crate) use close_confirm::{ClosingRow, icon_row, recheck, row_text, words_of};
+pub(crate) use saving::{SAVING_LIMIT, within};
 #[cfg(feature = "test-support")]
 pub use queries::{DrawnAction, DrawnRect, DrawnSlot, DrawnStrip, DrawnTab, DrawnText, PanelSummary};
 
@@ -396,6 +397,16 @@ impl WorkArea {
         self.panels().into_iter().find(has)
     }
 
+    /// Those items of `kind` that hold a program (`busy_probe` is `Some`); none of them is asked what runs.
+    pub(crate) fn programs_of(&self, kind: KindId, cx: &App) -> Vec<ItemId> {
+        let of_kind = |item: &ItemId| {
+            let panel = self.panel_of(*item).and_then(|panel| self.layout.panel(panel));
+            panel.is_some_and(|panel| panel.kind() == kind)
+        };
+        let holds = |item: &ItemId| self.tabs.get(item).is_some_and(|tab| tab.item.busy_probe(cx).is_some());
+        self.closing_items().into_iter().filter(|item| of_kind(item) && holds(item)).collect()
+    }
+
     /// The kind's panel the window's questions about one panel are about: the focused one, else the first.
     fn current_panel(&self, kind: KindId) -> Option<PanelId> {
         let focused = self.layout.focus().map(|(panel, _)| panel);
@@ -426,28 +437,6 @@ impl WorkArea {
         state
     }
 
-    fn field_size(&self) -> Size {
-        Size { w: f32::from(self.field.size.width), h: f32::from(self.field.size.height) }
-    }
-
-    fn placement(&self) -> Placement {
-        geometry::place(&self.layout, self.field_size(), LINE, &|kind| self.kinds.min_size(kind))
-    }
-
-    fn fits_show(&self, panel: PanelId) -> bool {
-        geometry::fits_show(&self.layout, panel, self.field_size(), LINE, &|kind| self.kinds.min_size(kind))
-    }
-
-    fn fits_show_all(&self, kind: KindId) -> bool {
-        geometry::fits_show_all(&self.layout, kind, self.field_size(), LINE, &|kind| self.kinds.min_size(kind))
-    }
-
-    fn fits_open(&self, kind: KindId) -> bool {
-        let home = self.kinds.get(kind).home;
-        geometry::fits_open_at(&self.layout, kind, home, self.field_size(), LINE, &|kind| self.kinds.min_size(kind))
-            .is_ok()
-    }
-
     fn panel_view(
         &self,
         panel: &Panel,
@@ -464,9 +453,16 @@ impl WorkArea {
                 .pt(px(4.))
                 .children(self.tabs.get(&panel.active_item()).map(|tab| tab.item.view())),
         );
+        let id = panel.id();
         div()
             .id(("panel", panel.id().0))
             .test_support()
+            .on_action(cx.listener(move |work, _: &CloseItem, window, cx| {
+                if let Some(item) = work.layout.panel(id).map(Panel::active_item) {
+                    // The close reads the item, whose view may be in the middle of an update here.
+                    cx.defer_in(window, move |work, window, cx| work.ask_close(item, window, cx));
+                }
+            }))
             .absolute()
             .left(px(rect.x))
             .top(px(rect.y))

@@ -33,7 +33,7 @@ pub const COMPONENT: Component = Component {
     id: "agent-tools",
     name: "Agent tools",
     icon: IconName::FolderOpen,
-    written_for: 9,
+    written_for: 13,
     can_run: None,
     keeps: None,
     requires: &[],
@@ -41,7 +41,7 @@ pub const COMPONENT: Component = Component {
     contributes: &[
         Contributes { point: FolderOpened::ID, what: "Open folder: agents find its window" },
         Contributes { point: ShownFile::ID, what: "Editor: agents can ask for the open file and the selection" },
-        Contributes { point: TitleBarElement::ID, what: "Title bar: the switch and who is connected" },
+        Contributes { point: TitleBarElement::ID, what: "Title bar: the Agent tools switch and who is connected" },
         Contributes { point: WindowClose::ID, what: "Window close: ends the connections of agents" },
     ],
     start,

@@ -31,3 +31,12 @@ fn releasing_a_name_that_is_not_taken_changes_nothing() {
     names.release("bash 7");
     assert_eq!(names.take("/bin/bash"), "bash 2");
 }
+
+#[test]
+fn a_last_exe_is_no_part_of_a_tabs_name() {
+    let mut names = TerminalNames::new();
+    assert_eq!(names.take("powershell.exe"), "powershell 1");
+    assert_eq!(names.take("PWSH.EXE"), "PWSH 1");
+    assert_eq!(names.take("/bin/bash"), "bash 1");
+    assert!(TerminalNames::is_own("powershell 1", "powershell.exe"));
+}

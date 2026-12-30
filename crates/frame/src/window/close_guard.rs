@@ -19,6 +19,7 @@ use workbench::path_in;
 
 use super::AppWindow;
 use crate::recent::Origin;
+use crate::saved_choices::SavedChoices;
 use crate::work_area::{ClosingRow, Closing, WorkArea, icon_row, recheck, row_text, words_of};
 
 /// How long the window close waits for what the parts hold to end.
@@ -153,23 +154,36 @@ fn saves_by_default(words: &WindowQuestion) -> bool {
 impl AppWindow {
     /// The one entry for an act of the user that ends the window's items: reads what runs in every terminal, goes on
     /// at once when nothing does and nothing is unsaved, else asks. A request while the check or the question is open
-    /// (or a tab's save runs) is ignored; an open tab question is cancelled first.
+    /// (or a tab's save runs) is ignored; an open tab question is cancelled first. While the shells change hands a
+    /// request to leave the window's items is kept for later.
     pub(crate) fn request_close(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.close, Guard::Closed) || self.work.read(cx).tab_saving() {
+        if self.keep_for_later(&leave) {
             return;
         }
-        let (check, keep) = self.work.update(cx, |work, cx| {
+        if self.is_asking(cx) {
+            return;
+        }
+        let keep = self.work.update(cx, |work, cx| {
             work.cancel_close_question(cx);
             let items = leave.items(work);
-            let keep = match leave {
+            match leave {
                 Leave::Tabs(_) => work.save_themselves(items.clone(), cx),
                 Leave::Window | Leave::Open(..) => work.keep(&items, cx),
-            };
-            (work.check_closing(items, cx), keep)
+            }
         });
+        // The process ends with its window, and a switch not yet written with it.
+        let written = matches!(leave, Leave::Window).then(|| SavedChoices::written(cx));
         self.close = Guard::Checking { _check: cx.spawn_in(window, async move |this, cx| {
-            let rows = check.await;
             keep.await;
+            if let Some(written) = written {
+                written.await;
+            }
+            // Looked after the waits: a program may begin during them.
+            let check = this.update(cx, |this, cx| {
+                this.work.update(cx, |work, cx| work.check_closing(leave.items(work), cx))
+            });
+            let Ok(check) = check else { return };
+            let rows = check.await;
             let _ = this.update_in(cx, |this, window, cx| this.checked(leave, rows, window, cx));
         }) };
     }
@@ -184,11 +198,29 @@ impl AppWindow {
         });
     }
 
+    /// A question of the window is being read or is open, or a tab's save runs: `request_close` ignores a request.
+    pub(super) fn is_asking(&self, cx: &App) -> bool {
+        !matches!(self.close, Guard::Closed) || self.work.read(cx).tab_saving()
+    }
+
+    pub(super) fn ask_close_for_every_file(&mut self, cx: &mut Context<Self>) {
+        self.hand_overs.every_unsaved = true;
+        self.leave_after_question(Leave::Window, cx);
+    }
+
+    fn risked(&self, leave: &Leave, cx: &App) -> Vec<ItemId> {
+        let work = self.work.read(cx);
+        match leave {
+            Leave::Window if self.hand_overs.every_unsaved => leave.items(work),
+            _ => leave.risked(work, cx),
+        }
+    }
+
     fn checked(&mut self, leave: Leave, rows: Vec<ClosingRow>, window: &mut Window, cx: &mut Context<Self>) {
         self.close = Guard::Closed;
         let rows = words_of(rows);
+        let items = self.risked(&leave, cx);
         let work = self.work.read(cx);
-        let items = leave.risked(work, cx);
         if rows.iter().all(|row| row.running == Running::Idle) && work.unsaved_among(&items, cx).is_empty() {
             return self.leave(leave, window, cx);
         }
@@ -222,7 +254,7 @@ impl AppWindow {
     /// the form never shrinks under the pointer.
     fn question_words(&self, rows: &[Row], leave: &Leave, open: Option<&WindowQuestion>, cx: &App) -> WindowQuestion {
         let work = self.work.read(cx);
-        let unsaved = work.unsaved_among(&leave.risked(work, cx), cx);
+        let unsaved = work.unsaved_among(&self.risked(leave, cx), cx);
         let act = &leave.act(leave.items(work).len());
         if unsaved.is_empty() && open.is_none_or(|words| words.discard.is_none()) {
             return close_text::window_question(rows, act);
@@ -373,8 +405,8 @@ impl AppWindow {
             return false;
         }
         if answer == Answer::Discard {
-            let leave = question.leave.clone();
-            self.work.update(cx, |work, cx| work.give_up(&leave.risked(work, cx), cx));
+            let items = self.risked(&question.leave, cx);
+            self.work.update(cx, |work, cx| work.give_up(&items, cx));
             return true;
         }
         if answer != Answer::Accept || words.discard.is_none() {
@@ -387,11 +419,8 @@ impl AppWindow {
             body.saving = true;
             cx.notify();
         });
-        let leave = question.leave.clone();
-        let save = self.work.update(cx, |work, cx| {
-            let items = leave.risked(work, cx);
-            work.save(items, cx)
-        });
+        let items = self.risked(&question.leave, cx);
+        let save = self.work.update(cx, |work, cx| work.save(items, cx));
         // Detached: dropping a save half way would leave the item saving for good.
         cx.spawn_in(window, async move |this, cx| {
             let saved = save.await;
@@ -414,6 +443,10 @@ impl AppWindow {
     }
 
     fn leave(&mut self, leave: Leave, window: &mut Window, cx: &mut Context<Self>) {
+        // Its check or question may be older than the hand-over.
+        if self.keep_for_later(&leave) {
+            return;
+        }
         match leave {
             Leave::Window => window.remove_window(),
             Leave::Open(path, origin) => self.open_here(path, origin, cx),

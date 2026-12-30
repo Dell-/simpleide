@@ -1,20 +1,25 @@
 //! A start and a take-over that run out of file descriptors part of the way: neither leaves a shell behind with no
 //! tab, nor ends the shells it was to take. Each try allows one descriptor more than the last, until it succeeds.
-//! The limit is the whole process's, so these tests have a binary of their own and take turns. Linux (`/proc`).
-#![cfg(target_os = "linux")]
+//! The limit is the whole process's, so these tests have a binary of their own and take turns. And no shell of the
+//! host is born with a socket.
+#![cfg(unix)]
 
 mod host_common;
 mod temp_home;
 
+use std::collections::VecDeque;
 use std::fs::File;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use host_common::owner::*;
-use host_common::{Control, Host};
+use host_common::{Control, Host, spawn_message};
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use temp_home::temp_home_env;
-use terminal::protocol::Role;
+use terminal::protocol::{Message, Role};
 use terminal::{HostLink, Palette, Rgb, Session, SessionConfig};
 
 const TRIES: usize = 64;
@@ -33,7 +38,7 @@ struct Scarce {
 impl Scarce {
     fn new(free: usize) -> Scarce {
         let limit = getrlimit(Resource::Nofile);
-        let open = std::fs::read_dir("/proc/self/fd").unwrap();
+        let open = std::fs::read_dir("/dev/fd").unwrap();
         let highest = open.filter_map(|fd| fd.unwrap().file_name().to_str()?.parse::<u64>().ok()).max().unwrap();
         let near = Rlimit { current: Some(highest + 1 + TRIES as u64), maximum: limit.maximum };
         setrlimit(Resource::Nofile, near).unwrap();
@@ -104,4 +109,72 @@ fn a_take_over_that_fails_leaves_the_shells_with_their_owner() {
         adopted.is_ok()
     });
     assert!(adopted, "no take-over succeeded");
+}
+
+/// Set in the process that keeps connecting: the host's socket.
+const CONNECT_TO: &str = "SIMPLE_IDE_TEST_CONNECT_TO";
+
+// Not a test of its own: without the variable it does nothing. With it, this binary is the client of the test below,
+// in a process of its own so that every socket of the test's process is the host's.
+#[test]
+fn a_child_process_of_this_test() {
+    let Some(socket) = std::env::var_os(CONNECT_TO) else { return };
+    let started = Instant::now();
+    let mut held = VecDeque::new();
+    while started.elapsed() < Duration::from_secs(60) {
+        held.extend(UnixStream::connect(&socket).ok());
+        if held.len() > 32 {
+            held.pop_front();
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+struct Kill(Child);
+
+impl Drop for Kill {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The descriptors that each run of the looking script found to be sockets.
+fn looks(folder: &Folder) -> Vec<String> {
+    let files = std::fs::read_dir(folder.path()).unwrap().filter_map(Result::ok);
+    let looked = files.filter(|file| file.file_name().to_string_lossy().starts_with("looked."));
+    looked.map(|file| std::fs::read_to_string(file.path()).unwrap()).collect()
+}
+
+// Bug: a shell holds a connection of the host that another terminal's input passes through, and hands it on to what it
+// starts, another user's program too.
+#[test]
+fn no_shell_has_a_socket_of_the_host_while_clients_keep_connecting() {
+    const SHELLS: u32 = 50;
+    let _turn = alone();
+    let host = Host::start();
+    let folder = Folder::new();
+    let script = folder.script(
+        "look",
+        "n=0; while [ $n -lt 1024 ]; do [ -S /dev/fd/$n ] && echo $n; n=$((n+1)); done >found.$$\nmv found.$$ looked.$$",
+    );
+    let (socket, _other) = UnixStream::pair().unwrap();
+    assert!(Command::new(&script).stdin(Stdio::from(OwnedFd::from(socket))).status().unwrap().success());
+    assert_eq!(looks(&folder), ["0\n"], "the script does not see a socket it has");
+    let mut owner = Control::open(&host, Role::Open);
+    let _client = Kill(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "a_child_process_of_this_test"])
+            .env(CONNECT_TO, host.socket())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    for session in 1..=SHELLS {
+        owner.send(&spawn_message(session, &script, folder.path(), temp_home_env(folder.path())));
+        owner.wait_for("Spawned", |m| matches!(m, Message::Spawned { .. }).then_some(()));
+    }
+    wait_until("every shell to have looked", || looks(&folder).len() == SHELLS as usize + 1);
+    let held: Vec<String> = looks(&folder).into_iter().filter(|found| !found.is_empty()).collect();
+    assert_eq!(held, ["0\n"], "shells were born with sockets");
 }

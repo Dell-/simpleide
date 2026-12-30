@@ -22,6 +22,15 @@ pub fn has_installer() -> bool {
     cfg!(target_os = "linux")
 }
 
+/// The helpers that a build of this system is complete only with, by the list it was built with.
+pub fn build_helpers() -> Vec<&'static str> {
+    // The Windows build ships no helper.
+    if cfg!(windows) {
+        return Vec::new();
+    }
+    include_str!("../../../tools/install/helpers").lines().collect()
+}
+
 /// The file name of the executable `name` on this system.
 pub fn program_file(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)
@@ -113,8 +122,13 @@ pub fn make_executable(path: &Path) -> io::Result<()> {
 /// Starts `exe` with `args` in its own process group, so a hang-up of this instance's terminal does not reach it,
 /// and with no standard input.
 pub fn start_detached(exe: &Path, args: &[OsString]) -> io::Result<Child> {
+    start_with_input(exe, args, None)
+}
+
+/// `start_detached` with `input` as the program's standard input.
+pub fn start_with_input(exe: &Path, args: &[OsString], input: Option<Stdio>) -> io::Result<Child> {
     let mut command = Command::new(exe);
-    command.args(args).stdin(Stdio::null());
+    command.args(args).stdin(input.unwrap_or_else(Stdio::null));
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     // CREATE_NEW_PROCESS_GROUP: Ctrl+C in the console of this instance does not end it.

@@ -96,7 +96,7 @@ impl<R: Send + 'static, A: Send + 'static> Opener<R, A> {
 
 impl<R, A> Opener<R, A> {
     /// Takes no more requests, waits for the start under way and ends every product not yet handed back; returns when
-    /// all that was ended is gone, or at `deadline`.
+    /// all that was ended is gone, or at `deadline`, where the answers about what is left are dropped.
     pub fn close(&self, deadline: Instant) {
         let mut state = self.shared.lock();
         self.shared.shut(&mut state);
@@ -104,6 +104,7 @@ impl<R, A> Opener<R, A> {
             state.ending.retain(|gone| !gone());
             let left = deadline.saturating_duration_since(Instant::now());
             if (!state.starting && state.ending.is_empty()) || left.is_zero() {
+                state.ending.clear();
                 return;
             }
             let pause = left.min(ASK_AGAIN);

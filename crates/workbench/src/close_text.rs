@@ -86,6 +86,7 @@ const FILE_LIMIT: usize = 5;
 pub const CANNOT_SAVE_AND_OPEN: &str = "Save and Open: the folder no longer exists";
 /// The tooltip of a saving button while an item cannot save its text.
 pub const CANNOT_SAVE: &str = "One of these texts cannot be saved: it is only in its tab";
+pub const CLOSE_WINDOW: &str = "Close Window";
 pub const SAVE_AND_RESTART: &str = "Save and Restart";
 pub const RESTART_WITHOUT_SAVING: &str = "Restart Without Saving";
 
@@ -232,7 +233,9 @@ pub fn window_question(rows: &[Row], act: &Act) -> WindowQuestion {
     let them = if busy.len() == 1 { "it" } else { "them" };
     let others = if !busy.is_empty() && rows.len() > busy.len() { " and the other terminals of this window" } else { "" };
     let (title, ends, accept) = match act {
-        Act::CloseWindow => ("Close window?".to_string(), format!("Closing the window ends {them}{others}."), "Close Window"),
+        Act::CloseWindow => {
+            ("Close window?".to_string(), format!("Closing the window ends {them}{others}."), CLOSE_WINDOW)
+        }
         Act::OpenHere(project) => {
             (format!("Open {project} in this window?"), format!("Opening it ends {them}{others}."), "Open Project")
         }
@@ -276,7 +279,15 @@ pub struct RestartRows {
 /// The restart question over these terminals in tab order; `folder` is the folder's name, none when no folder is open.
 /// The one table of the restart's words; `update::text` keeps none of it.
 pub fn restart_rows(folder: Option<&str>, terminals: &[Row]) -> RestartRows {
+    rows_ending(folder, terminals, None)
+}
+
+/// `off` names the part whose going off ends the programs.
+fn rows_ending(folder: Option<&str>, terminals: &[Row], off: Option<&str>) -> RestartRows {
+    let reason = off.map(|part| format!(", because {part} goes off")).unwrap_or_default();
+    // Nothing follows a reason: with the part off, no terminal starts a new shell.
     let opens_again = folder
+        .filter(|_| off.is_none())
         .map(|folder| format!(" {folder} opens again with its tabs; each terminal starts a new shell."))
         .unwrap_or_default();
     let plain = |text: String| RestartLine { text, mono: None };
@@ -291,11 +302,14 @@ pub fn restart_rows(folder: Option<&str>, terminals: &[Row]) -> RestartRows {
     let programs: Vec<RestartLine> = terminals.iter().filter_map(running_line).collect();
     if programs.is_empty() {
         if terminals.iter().any(|terminal| terminal.running == Running::Unknown) {
-            let text = format!("Restart ends the programs in {labels}.{opens_again}");
+            let text = format!("Restart ends the programs in {labels}{reason}.{opens_again}");
             return RestartRows { warning: true, lines: vec![plain(text)] };
         }
         let closes = if terminals.len() == 1 { "it" } else { "them" };
-        let text = format!("No program is running in {labels}. Restart closes {closes}.{opens_again}");
+        let text = match off {
+            Some(_) => format!("Restart ends {labels}{reason}.{opens_again}"),
+            None => format!("No program is running in {labels}. Restart closes {closes}.{opens_again}"),
+        };
         return RestartRows { warning: false, lines: vec![plain(text)] };
     }
     let busy = programs.len();
@@ -305,8 +319,42 @@ pub fn restart_rows(folder: Option<&str>, terminals: &[Row]) -> RestartRows {
     }
     let ends = if busy == 1 { "it" } else { "them" };
     let others = if terminals.len() > busy { " and the other terminals of this window" } else { "" };
-    lines.push(plain(format!("Restart ends {ends}{others}.{opens_again}")));
+    lines.push(plain(format!("Restart ends {ends}{others}{reason}.{opens_again}")));
     RestartRows { warning: true, lines }
+}
+
+pub const TERMINALS_KEPT: &str = "Your terminals keep running; their panels and tabs come back.";
+
+/// `restart_rows` once the kinds have answered: `because` holds their sentences for the programs that end for a
+/// reason, `kept` counts the programs the restart keeps, which have no row.
+pub fn restart_block(
+    folder: Option<&str>,
+    terminals: &[Row],
+    kept: usize,
+    because: &[String],
+    off: Option<&str>,
+) -> RestartRows {
+    let sentence = |text: &str| RestartLine { text: text.into(), mono: None };
+    if terminals.is_empty() && because.is_empty() && kept > 0 {
+        return RestartRows { warning: false, lines: vec![sentence(TERMINALS_KEPT)] };
+    }
+    let mut block = rows_ending(folder, terminals, off);
+    if !because.is_empty() {
+        block.warning = true;
+        block.lines.splice(0..0, because.iter().map(|text| sentence(text)));
+    }
+    block
+}
+
+/// The two lines of the notice of a window that stayed after a restart; `knows`: the new window has what was saved,
+/// so it may still take the terminals.
+pub fn old_window_notice(knows: bool) -> [&'static str; 2] {
+    let detail = if knows {
+        "Their programs keep running here. When the new window takes them, this window closes by itself."
+    } else {
+        "Their programs keep running here."
+    };
+    ["The new window did not take this window's terminals.", detail]
 }
 
 /// The line of a terminal where a program runs (none for the others): the program's range is for the mono font.

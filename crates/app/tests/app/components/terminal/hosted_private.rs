@@ -37,9 +37,9 @@ impl Seen {
         let started = Instant::now();
         loop {
             // Empty for a moment in a process whose program has only just been started.
-            let line = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap();
+            let line = process_command_line(pid);
             if !line.is_empty() {
-                self.command_lines.push(String::from_utf8_lossy(&line).into_owned());
+                self.command_lines.push(line);
                 return;
             }
             assert!(started.elapsed() < Duration::from_secs(5), "no command line of {pid}");
@@ -47,12 +47,12 @@ impl Seen {
         }
     }
 
-    fn places_holding(&self, word: &str, log: &[String], root: &Path) -> Vec<&'static str> {
+    fn places_holding(&self, word: &str, log: &[String], roots: &[&Path]) -> Vec<&'static str> {
         let holds = |lines: &[String]| lines.iter().any(|line| line.contains(word));
         let places = [
             ("log", holds(log)),
             ("notice", holds(&self.notices)),
-            ("file", a_file_holds(root, word)),
+            ("file", roots.iter().any(|root| a_file_holds(root, word))),
             ("command line", holds(&self.command_lines)),
         ];
         places.into_iter().filter_map(|(place, found)| found.then_some(place)).collect()
@@ -158,9 +158,12 @@ fn what_a_shell_is_given_and_prints_is_written_down_nowhere(cx: &mut TestAppCont
     seen.screen(&app, cx);
 
     let lines = log.lock().unwrap().clone();
+    // The folder's kept layout; the rest of the folder holds what the test itself put there.
+    let kept = folder.join(".side");
+    let roots = [broken.user.root.as_path(), kept.as_path()];
     let words = [("variable", &variable), ("typed", &typed), ("pasted", &pasted), ("printed", &printed)];
     let written: Vec<_> = words
-        .map(|(what, word)| (what, seen.places_holding(word, &lines, &broken.user.root)))
+        .map(|(what, word)| (what, seen.places_holding(word, &lines, &roots)))
         .into_iter()
         .filter(|(_, places)| !places.is_empty())
         .collect();
@@ -169,7 +172,7 @@ fn what_a_shell_is_given_and_prints_is_written_down_nowhere(cx: &mut TestAppCont
     // The search itself: a word put into each place is found there.
     let planted = random_word();
     log::trace!("{planted}");
-    std::fs::write(broken.user.root.join("planted"), &planted).unwrap();
+    std::fs::write(kept.join("planted"), &planted).unwrap();
     app.change_shell(&format!("/nonexistent/{planted}"), cx);
     app.click("new-terminal", cx);
     app.wait_for_shells(cx);
@@ -179,7 +182,7 @@ fn what_a_shell_is_given_and_prints_is_written_down_nowhere(cx: &mut TestAppCont
     drop(other.stdin.take());
     other.wait().unwrap();
     let lines = log.lock().unwrap().clone();
-    let found = seen.places_holding(&planted, &lines, &broken.user.root);
+    let found = seen.places_holding(&planted, &lines, &roots);
     assert_eq!(found, ["log", "notice", "file", "command line"]);
 
     remove_window(app, cx);

@@ -171,7 +171,7 @@ fn the_own_row_says_this_window_has_no_x_and_choosing_it_starts_nothing(cx: &mut
 
 // Break (bug): a double start, the popup left open for a frame, a check of the chosen folder in this window
 // (a second one beside the showing's), this window's shells touched, a double entry in the list.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[gpui_kit::test]
 fn a_choice_starts_one_instance_closes_at_once_and_touches_nothing_here(cx: &mut TestAppContext) {
     let probe = Probe::real();

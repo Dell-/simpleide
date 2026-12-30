@@ -5,6 +5,7 @@ use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -18,7 +19,7 @@ use tungstenite::http::{HeaderValue, StatusCode};
 use tungstenite::protocol::{Role, WebSocketConfig};
 use tungstenite::{Message, WebSocket};
 
-use crate::{Change, ChatRequest, Shown};
+use crate::{Change, ChatRequest, HANDED, Input, Shown, os};
 use crate::message::{self, Asked, Diff};
 
 const TOKEN_HEADER: &str = "x-claude-code-ide-authorization";
@@ -95,10 +96,29 @@ pub(crate) struct Server {
     stopped: Arc<AtomicBool>,
     /// The clients that take notifications.
     ready: Arc<AtomicUsize>,
+    /// A second descriptor of the accepting thread's listener, to hand over.
+    listener: TcpListener,
+    token: String,
+    /// The ends that stay here of the streams to the links that got the port; the accepting thread closes them as it
+    /// ends, which tells those links that this one accepts no more.
+    given: Arc<Mutex<Vec<os::Stream>>>,
+    /// The stream from the link before, while this one waits for that to end.
+    before: Option<os::Stream>,
+}
+
+/// What a link whose port came from another does before it accepts.
+pub(crate) struct After {
+    pub(crate) before: os::Stream,
+    pub(crate) announce: Box<dyn FnOnce() + Send>,
 }
 
 impl Server {
-    pub(crate) fn start(listener: TcpListener, token: String, on_request: OnRequest) -> io::Result<Self> {
+    pub(crate) fn start(
+        listener: TcpListener,
+        token: String,
+        on_request: OnRequest,
+        after: Option<After>,
+    ) -> io::Result<Self> {
         let address = listener.local_addr()?;
         let (events, received) = channel();
         let stopped = Arc::new(AtomicBool::new(false));
@@ -108,10 +128,31 @@ impl Server {
             move || send_all(&received, &ready, &on_request)
         })?;
         let (stop, sender) = (stopped.clone(), events.clone());
-        thread::Builder::new()
-            .name("ide-accept".into())
-            .spawn(move || accept(&listener, &token, &sender, &on_request, &stop))?;
-        Ok(Self { address, events, stopped, ready })
+        let given = Arc::new(Mutex::new(Vec::new()));
+        let kept = listener.try_clone()?;
+        let before = after.as_ref().map(|after| after.before.try_clone()).transpose()?;
+        let (ends, secret) = (given.clone(), token.clone());
+        thread::Builder::new().name("ide-accept".into()).spawn(move || {
+            if let Some(After { before, announce }) = after {
+                before.wait_for_end();
+                if !stop.load(Ordering::SeqCst) {
+                    announce();
+                }
+            }
+            // A stop during the wait made no connection that would end the loop.
+            if !stop.load(Ordering::SeqCst) {
+                accept(&listener, &secret, &sender, &on_request, &stop);
+            }
+            ends.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        })?;
+        Ok(Self { address, events, stopped, ready, listener: kept, token, given, before })
+    }
+
+    pub(crate) fn hand(&self, folder: &Path) -> io::Result<Option<Input>> {
+        let message = [&[HANDED], self.token.as_bytes(), &[0], folder.as_os_str().as_encoded_bytes()].concat();
+        let Some((stays, input)) = os::hand(&self.listener, &message)? else { return Ok(None) };
+        self.given.lock().unwrap_or_else(PoisonError::into_inner).push(stays);
+        Ok(Some(input))
     }
 
     pub(crate) fn show(&self, shown: Option<Shown>) {
@@ -129,6 +170,9 @@ impl Server {
     pub(crate) fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
         let _ = self.events.send(Event::Stop);
+        if let Some(before) = &self.before {
+            before.stop_waiting();
+        }
         // Wakes the accepting thread.
         local_link::wake(self.address);
     }

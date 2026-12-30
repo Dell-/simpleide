@@ -12,6 +12,10 @@ use serde_json::{Value, json};
 use tungstenite::client::IntoClientRequest as _;
 use tungstenite::{Error, Message, WebSocket};
 
+#[cfg(unix)]
+#[path = "link/hand.rs"]
+mod hand;
+
 struct Home {
     _guard: tempfile::TempDir,
     claude: PathBuf,

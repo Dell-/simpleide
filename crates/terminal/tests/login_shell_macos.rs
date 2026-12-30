@@ -21,6 +21,8 @@ fn a_shell_reads_the_login_files_and_knows_utf_8() {
     std::fs::write(dir.path().join(".zprofile"), "export PATH=/from/zprofile:$PATH\n").unwrap();
     let mut env: Vec<_> = temp_home_env(dir.path()).into_iter().collect();
     env.push(("ZDOTDIR".into(), dir.path().display().to_string()));
+    // The question for the `PATH` starts its shell in the home, so the home has to exist.
+    std::fs::create_dir(dir.path().join("home")).unwrap();
     let asked: Vec<_> = env.iter().map(|(name, value): &(String, String)| (name.into(), value.into())).collect();
     let grey = Rgb(0x80, 0x80, 0x80);
     let config = SessionConfig {

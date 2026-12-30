@@ -5,7 +5,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ::frame::registry::{ExecutableLaunchFacts, Launch};
-use ::terminal::ShellPath;
 use ::terminal::host::HELPER_NAME;
 use contract::{CannotRun, Component, LaunchFacts, RuntimeFault, RuntimeProblem, Start};
 use terminal_component::test_support::launch_check;
@@ -13,7 +12,7 @@ use terminal_component::test_support::launch_check;
 use super::*;
 use crate::frame::process_init::window_only;
 
-const INSTALL: &str = "Terminal is off in this window. Install simple-ide again, then restart it.";
+use super::hosted::parent_of_shell;
 
 thread_local! {
     static STARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -25,7 +24,24 @@ fn counted_start(start: &mut Start) {
 }
 
 const WATCHED: Component = Component { start: counted_start, ..terminal_component::COMPONENT };
-const PARTS: &[Component] = &[file_tree_component::COMPONENT, WATCHED];
+const PARTS: &[Component] = &[file_tree_component::COMPONENT, WATCHED, terminal_host_component::COMPONENT];
+
+thread_local! {
+    static HOST_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn counted_host_check(facts: &dyn LaunchFacts) -> Result<(), CannotRun> {
+    HOST_CHECKS.with(|checks| checks.set(checks.get() + 1));
+    terminal_host_component::COMPONENT.can_run.map_or(Ok(()), |check| check(facts))
+}
+
+const COUNTED_HOST: Component = Component { can_run: Some(counted_host_check), ..terminal_host_component::COMPONENT };
+const BROKEN_TERMINAL: Component = Component {
+    can_run: Some(|_| Err(CannotRun { reason: "broken".into(), fix: "Fix it.".into(), not_on_this_system: false })),
+    ..terminal_component::COMPONENT
+};
+/// Its id sorts before Terminal's, which it needs.
+const EARLY_HOST: Component = Component { id: "a-host", ..COUNTED_HOST };
 
 /// A user's folders: `helpers/` for the terminals' host, the rest for HOME and the runtime folder.
 struct User {
@@ -60,10 +76,14 @@ impl User {
 }
 
 fn window_of(facts: ExecutableLaunchFacts, user: &User, cx: &mut TestAppContext) -> Fixture {
+    window_choosing(facts, user, &Choices::all_on(), cx)
+}
+
+fn window_choosing(facts: ExecutableLaunchFacts, user: &User, choices: &Choices, cx: &mut TestAppContext) -> Fixture {
     cx.executor().allow_parking();
     let folder = user.root.join("project");
     std::fs::create_dir(&folder).unwrap();
-    let launch = Launch::prepare(PARTS, &Choices::all_on(), Arc::new(facts)).unwrap();
+    let launch = Launch::prepare(PARTS, choices, Arc::new(facts)).unwrap();
     cx.update(|cx| {
         ::frame::test_support::init_prepared(cx, None, &launch);
         terminal_component::test_support::use_shell(cx, "/bin/sh");
@@ -72,53 +92,73 @@ fn window_of(facts: ExecutableLaunchFacts, user: &User, cx: &mut TestAppContext)
     window_only(cx, Some(&folder))
 }
 
-fn off_with(facts: ExecutableLaunchFacts, user: &User, lines: [&str; 2], cx: &mut TestAppContext) {
+/// Terminal runs; the part for its host is off and says why.
+fn host_off_with(facts: ExecutableLaunchFacts, user: &User, title: &str, cx: &mut TestAppContext) -> Fixture {
     let app = window_of(facts, user, cx);
-    assert_eq!(STARTS.with(|starts| starts.get()), 0, "Terminal is not started");
-    assert!(!app.shows("kind-terminal", cx), "no Terminal icon");
-    assert_eq!(app.notices(cx), [lines[0]]);
-    assert_eq!(cx.update(|cx| app.app.read(cx).notice_details()), [lines[1]]);
+    assert_eq!(STARTS.with(|starts| starts.get()), 2, "at the process setup and in the window");
+    assert!(app.shows("kind-terminal", cx));
+    assert_eq!(app.notices(cx), [title]);
+    assert!(!(terminal_component::test_support::WINDOW_STATE.takes)(&app.ports(cx).contributions));
+    app
+}
+
+// Breaks (bug): a user who switched Terminal off is told at every launch that its host cannot run.
+#[gpui_kit::test]
+fn with_terminal_switched_off_its_host_is_not_asked_and_nothing_is_said(cx: &mut TestAppContext) {
+    let facts = Arc::new(Reads::default());
+    let off = Choices::off(&["terminal"]);
+    Launch::prepare(&[terminal_component::COMPONENT, COUNTED_HOST], &off, facts.clone()).unwrap();
+    assert_eq!(HOST_CHECKS.with(|checks| checks.get()), 0);
+    assert_eq!(facts.0.load(Ordering::Relaxed), 0, "the helper or the runtime folder was looked at");
+
+    let user = User::new();
+    let app = window_choosing(user.facts(&user.root), &user, &off, cx);
+    assert_eq!(app.notices(cx), Vec::<String>::new());
+}
+
+// Breaks (bug): two notices for one cause; a part asked before the part it needs.
+#[test]
+fn a_part_that_needs_a_terminal_which_cannot_run_is_not_asked() {
+    let parts = [BROKEN_TERMINAL, COUNTED_HOST, EARLY_HOST];
+    Launch::prepare(&parts, &Choices::all_on(), Arc::new(Reads::default())).unwrap();
+    assert_eq!(HOST_CHECKS.with(|checks| checks.get()), 0);
 }
 
 // Breaks (bug): an icon that opens nothing, when the package lacks the host.
 #[gpui_kit::test]
-fn a_missing_helper_turns_terminal_off(cx: &mut TestAppContext) {
+fn a_missing_helper_turns_the_host_off(cx: &mut TestAppContext) {
     let user = User::new();
-    let lines = ["Terminal cannot run: the terminal host is missing.", INSTALL];
-    off_with(user.facts(&user.root), &user, lines, cx);
+    let title = "Background terminals cannot run: the terminal host is missing.";
+    let app = host_off_with(user.facts(&user.root), &user, title, cx);
+    assert_eq!(parent_of_shell(&app, &user.root.join("project"), "parent", cx), std::process::id());
 }
 
 #[gpui_kit::test]
-fn a_helper_that_is_not_executable_turns_terminal_off(cx: &mut TestAppContext) {
+fn a_helper_that_is_not_executable_turns_the_host_off(cx: &mut TestAppContext) {
     let user = User::new();
     user.helper(0o644);
-    let lines = ["Terminal cannot run: the terminal host cannot be started.", INSTALL];
-    off_with(user.facts(&user.root), &user, lines, cx);
+    host_off_with(user.facts(&user.root), &user, "Background terminals cannot run: the terminal host cannot be started.", cx);
 }
 
 #[gpui_kit::test]
-fn a_folder_in_the_helpers_place_turns_terminal_off(cx: &mut TestAppContext) {
+fn a_folder_in_the_helpers_place_turns_the_host_off(cx: &mut TestAppContext) {
     let user = User::new();
     std::fs::create_dir(user.root.join("helpers").join(HELPER_NAME)).unwrap();
-    let lines = ["Terminal cannot run: the terminal host cannot be started.", INSTALL];
-    off_with(user.facts(&user.root), &user, lines, cx);
+    host_off_with(user.facts(&user.root), &user, "Background terminals cannot run: the terminal host cannot be started.", cx);
 }
 
 // Breaks (bug): an icon that opens nothing, or a fix shown for a fault it does not fix.
 #[gpui_kit::test]
-fn a_file_as_the_runtime_folder_turns_terminal_off(cx: &mut TestAppContext) {
+fn a_file_as_the_runtime_folder_turns_the_host_off(cx: &mut TestAppContext) {
     let user = User::new();
     user.helper(0o755);
     std::fs::write(user.root.join("simple-ide"), "").unwrap();
-    let lines = [
-        "Terminal cannot run: ~/simple-ide is not a folder.",
-        "Terminal is off in this window. Delete or rename ~/simple-ide, then restart simple-ide.",
-    ];
-    off_with(user.facts(&user.root), &user, lines, cx);
+    let title = "Background terminals cannot run: ~/simple-ide is not a folder.";
+    host_off_with(user.facts(&user.root), &user, title, cx);
 }
 
 #[gpui_kit::test]
-fn a_runtime_folder_the_system_refuses_turns_terminal_off(cx: &mut TestAppContext) {
+fn a_runtime_folder_the_system_refuses_turns_the_host_off(cx: &mut TestAppContext) {
     let user = User::new();
     user.helper(0o755);
     let closed = user.root.join("closed");
@@ -128,15 +168,12 @@ fn a_runtime_folder_the_system_refuses_turns_terminal_off(cx: &mut TestAppContex
         eprintln!("SKIPPED: the user ignores file modes (root)");
         return;
     }
-    let lines = [
-        "Terminal cannot run: cannot use ~/closed/simple-ide (permission denied).",
-        "Terminal is off in this window. Check that you can write to ~/closed/simple-ide, then restart simple-ide.",
-    ];
-    off_with(user.facts(&closed), &user, lines, cx);
+    let title = "Background terminals cannot run: cannot use ~/closed/simple-ide (permission denied).";
+    host_off_with(user.facts(&closed), &user, title, cx);
 }
 
 #[gpui_kit::test]
-fn a_runtime_path_too_long_for_a_socket_turns_terminal_off(cx: &mut TestAppContext) {
+fn a_runtime_path_too_long_for_a_socket_turns_the_host_off(cx: &mut TestAppContext) {
     let user = User::new();
     user.helper(0o755);
     let mut long = String::from("r");
@@ -144,21 +181,16 @@ fn a_runtime_path_too_long_for_a_socket_turns_terminal_off(cx: &mut TestAppConte
         long.push('r');
     }
     std::fs::create_dir(user.root.join(&long)).unwrap();
-    let first = format!("Terminal cannot run: the path ~/{long}/simple-ide is too long.");
-    let second = "Terminal is off in this window. Set XDG_RUNTIME_DIR to a folder with a shorter path, then restart \
-                  simple-ide.";
-    off_with(user.facts(&user.root.join(&long)), &user, [&first, second], cx);
+    let title = format!("Background terminals cannot run: the path ~/{long}/simple-ide is too long.");
+    host_off_with(user.facts(&user.root.join(&long)), &user, &title, cx);
 }
 
 #[gpui_kit::test]
-fn facts_with_no_variables_turn_terminal_off(cx: &mut TestAppContext) {
+fn facts_with_no_variables_turn_the_host_off(cx: &mut TestAppContext) {
     let user = User::new();
     user.helper(0o755);
-    let lines = [
-        "Terminal cannot run: the home folder is unknown.",
-        "Terminal is off in this window. Set the HOME variable to your home folder, then restart simple-ide.",
-    ];
-    off_with(ExecutableLaunchFacts::injected(&user.root.join("helpers"), &[]), &user, lines, cx);
+    let title = "Background terminals cannot run: the home folder is unknown.";
+    host_off_with(ExecutableLaunchFacts::injected(&user.root.join("helpers"), &[]), &user, title, cx);
 }
 
 #[gpui_kit::test]
@@ -174,9 +206,9 @@ fn terminal_starts_with_a_helper_and_a_runtime_folder(cx: &mut TestAppContext) {
 }
 
 fn lines_of(answer: Result<(), CannotRun>) -> [String; 2] {
-    let failure = answer.expect_err("Terminal cannot run");
+    let failure = answer.expect_err("the host cannot run");
     assert!(!failure.not_on_this_system, "a broken install is not called 'not built'");
-    let notice = workbench::Notice::cannot_run_component("Terminal", &failure.reason, &failure.fix);
+    let notice = workbench::Notice::cannot_run_component("Background terminals", &failure.reason, &failure.fix);
     [notice.title, notice.detail]
 }
 
@@ -196,18 +228,16 @@ impl LaunchFacts for Reads {
     }
 }
 
-// Breaks (bug): macOS loses its terminals for want of a host it does not use.
+// Breaks (bug): Terminal goes off for want of a host it can do without.
 #[test]
-fn a_system_with_direct_shells_needs_no_host() {
-    let facts = Reads::default();
-    assert_eq!(launch_check(ShellPath::Direct, &facts), Ok(()));
-    assert_eq!(facts.0.load(Ordering::Relaxed), 0);
+fn a_system_that_starts_shells_needs_no_host() {
+    assert_eq!(launch_check(true), Ok(()));
 }
 
-// Breaks (bug): a failed terminal at every folder on Windows.
+// Breaks (bug): a failed terminal at every folder on a system that starts no shell.
 #[test]
 fn a_system_without_shells_says_so() {
-    let failure = launch_check(ShellPath::None, &Reads::default()).expect_err("Terminal cannot run");
+    let failure = launch_check(false).expect_err("Terminal cannot run");
     assert!(failure.not_on_this_system);
     let notice = workbench::Notice::cannot_run_component("Terminal", &failure.reason, &failure.fix);
     let lines = [notice.title, notice.detail];
@@ -218,6 +248,10 @@ fn a_system_without_shells_says_so() {
             "Terminal is off in this window. Everything else works as usual.",
         ]
     );
+}
+
+fn host_check(facts: &dyn LaunchFacts) -> Result<(), CannotRun> {
+    (terminal_host_component::COMPONENT.can_run.expect("the host has a check"))(facts)
 }
 
 /// A runtime folder that another user made first, which a test cannot make for real.
@@ -239,13 +273,14 @@ impl LaunchFacts for OthersFolder {
 
 // Breaks (bug): an icon that opens nothing when the folder is not the user's.
 #[test]
-fn another_users_runtime_folder_turns_terminal_off() {
-    let lines = lines_of(launch_check(ShellPath::Host, &OthersFolder));
+fn another_users_runtime_folder_turns_the_host_off() {
+    let lines = lines_of(host_check(&OthersFolder));
     assert_eq!(
         lines,
         [
-            "Terminal cannot run: ~/run/simple-ide belongs to another user.",
-            "Terminal is off in this window. Delete or rename ~/run/simple-ide, then restart simple-ide.",
+            "Background terminals cannot run: ~/run/simple-ide belongs to another user.",
+            "The terminals work, but a restart or an update ends them. Delete or rename ~/run/simple-ide, then restart \
+             simple-ide.",
         ]
     );
 }
@@ -269,7 +304,7 @@ fn the_check_writes_nothing_but_the_runtime_folder() {
     let user = User::new();
     user.helper(0o755);
     let mut expected = below(&user.root);
-    assert_eq!(launch_check(ShellPath::Host, &user.facts(&user.root)), Ok(()));
+    assert_eq!(host_check(&user.facts(&user.root)), Ok(()));
     expected.push(user.root.join("simple-ide"));
     expected.sort();
     assert_eq!(below(&user.root), expected, "the helper's mark would be here had it run");

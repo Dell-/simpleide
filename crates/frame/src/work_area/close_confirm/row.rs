@@ -1,6 +1,6 @@
 //! Text and icon layout shared by the tab and window close questions.
 
-use gpui_kit::component::{Icon, IconName, h_flex};
+use gpui_kit::component::{Icon, h_flex};
 use gpui_kit::*;
 use workbench::close_text;
 
@@ -26,7 +26,7 @@ pub(super) fn row_runs(line: &str, running: &close_text::Running, window: &Windo
     Some(vec![run(name.len(), theme::mono_font(window)), run(rest.len(), window.text_style().font())])
 }
 
-pub(crate) fn icon_row(icon: IconName, tint: u32, lines: impl IntoElement) -> impl IntoElement {
+pub(crate) fn icon_row(icon: impl Into<Icon>, tint: u32, lines: impl IntoElement) -> impl IntoElement {
     h_flex()
         .gap(px(ROW_ICON_GAP))
         .items_start()

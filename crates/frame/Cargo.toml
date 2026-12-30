@@ -19,6 +19,7 @@ test-support = ["theme/test-support"]
 component_set = { path = "../component_set" }
 contract.workspace = true
 layout = { path = "../layout" }
+local_link = { path = "../local_link" }
 window_link = { path = "../window_link" }
 workbench = { path = "../workbench" }
 theme.workspace = true

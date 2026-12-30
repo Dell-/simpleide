@@ -1,6 +1,6 @@
 //! The update popover, Install Update and Restart: each test has its own temporary install
-//! folder `D`; the fake builds are shell scripts, so the steps run for real. Linux only (real shells, real scripts).
-#![cfg(target_os = "linux")]
+//! folder `D`; the fake builds are shell scripts, so the steps run for real. Unix only (real shells, real scripts).
+#![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
 
@@ -8,7 +8,8 @@ use super::update_pill::{
     RUNNING_PROGRAM, install_running_program, install_version, installed, manifest, publish, running,
 };
 use super::*;
-use update::{Install, RestartRequest};
+use ::terminal::protocol::PROTOCOL;
+use update::{Install, Manifest, RestartRequest};
 
 pub(crate) fn write_script(path: &Path, body: &str) {
     std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -52,6 +53,15 @@ pub(crate) fn shell_pid(app: &Fixture, cx: &mut TestAppContext) -> u32 {
 }
 
 impl Fixture {
+    /// The active tab's shell is a child of the terminals' helper, not of the window's process.
+    pub(crate) fn assert_shell_in_the_helper(&self, cx: &mut TestAppContext) {
+        let file = self.folder(cx).unwrap().join("shellparent");
+        self.run("echo $PPID > shellparent", cx);
+        self.wait_until("the shell's parent", cx, |_, _| std::fs::read_to_string(&file).is_ok_and(|s| s.ends_with('\n')));
+        let parent: u32 = std::fs::read_to_string(&file).unwrap().trim().parse().unwrap();
+        assert_ne!(parent, std::process::id(), "the shell runs in the window");
+    }
+
     pub(crate) fn popover(&self, cx: &mut TestAppContext) -> Option<Vec<String>> {
         cx.update(|cx| updates_component::test_support::popover(self.app.read(cx).parts(), cx))
     }
@@ -129,7 +139,7 @@ fn a_click_on_the_pill_opens_the_popover_under_it_with_install_update_focused(cx
             "You have 0.3.0. Published 2026-12-11 14:05, commit 0123456.",
             "What changed",
             "A note.",
-            "Your terminals keep running. 0.3.1 starts after Restart to Update or the next time you open simple-ide."
+            "Installing ends no terminal. 0.3.1 starts after Restart to Update or the next time you open simple-ide."
         ]
     );
     assert_eq!(app.popover_buttons(cx), [("Install Update".to_string(), true), ("Cancel".to_string(), true)]);
@@ -296,24 +306,29 @@ fn install_update_shows_installing_ignores_escape_and_ends_in_restart_to_update_
 
 #[gpui_kit::test]
 fn the_restart_popover_opens_with_cancel_focused_and_enter_cancels(cx: &mut TestAppContext) {
-    let (_d, _install, _f, app) = restart_waiting(cx, "exit 0");
+    let (_d, install, _f, app) = restart_waiting(cx, "exit 0");
+    let mut described = Manifest::parse(&manifest("0.3.1", "simple-ide", 1)).unwrap();
+    described.keeps = vec![("terminal".into(), PROTOCOL + 1), ("terminal-host".into(), PROTOCOL + 1)];
+    std::fs::write(install.manifest(), described.write()).unwrap();
     let pid = shell_pid(&app, cx);
+    app.assert_shell_in_the_helper(cx);
     app.open_popover_when_answered(cx);
     // The terminals are asked off the UI thread: the rows follow the sentences.
     app.wait_within(Duration::from_secs(3), "the rows", cx, |this, cx| {
-        this.popover(cx).is_some_and(|lines| lines.len() == 3)
+        this.popover(cx).is_some_and(|lines| lines.len() == 4)
     });
     assert_eq!(
         app.popover(cx).unwrap(),
         [
             "Restart to update?",
             "0.3.1 is installed; this window still runs 0.3.0.",
+            "This update changes the terminal host, so the terminals restart:",
             "No program is running in sh 1. Restart closes it. proj opens again with its tabs; each terminal starts a new shell."
         ]
     );
     assert_eq!(app.popover_buttons(cx), [("Restart".to_string(), true), ("Cancel".to_string(), true)]);
     assert_eq!(app.popover_focus(cx).as_deref(), Some("Cancel"));
-    assert!(!app.popover_warning(cx));
+    assert!(app.popover_warning(cx));
     app.press_enter(cx);
     app.frame(cx);
     assert_eq!(app.popover(cx), None);
@@ -323,22 +338,21 @@ fn the_restart_popover_opens_with_cancel_focused_and_enter_cancels(cx: &mut Test
 
 #[gpui_kit::test]
 fn a_program_in_front_is_marked_busy_and_the_rows_follow_it_within_one_and_a_half_seconds(cx: &mut TestAppContext) {
-    let (_d, _install, f, app) = restart_waiting(cx, "exit 0");
+    let (_d, _install, _f, app) = restart_waiting(cx, "exit 0");
     let folder = app.folder(cx).unwrap();
     std::fs::write(folder.join("go"), FOREVER).unwrap();
     let program = start_program(&app, &folder, "a", cx);
-    drop(f);
     app.open_popover_when_answered(cx);
     app.wait_within(Duration::from_secs(3), "the program named", cx, |this, cx| {
         this.popover(cx).unwrap().iter().any(|line| line == "sleep is running in sh 1.")
     });
     assert!(app.popover_warning(cx));
-    assert!(app.popover(cx).unwrap().contains(&"Restart ends it. proj opens again with its tabs; each terminal starts a new shell.".to_string()));
+    let lines = app.popover(cx).unwrap();
+    assert!(lines.contains(&"Restart ends it. proj opens again with its tabs; each terminal starts a new shell.".to_string()), "{lines:?}");
     kill(program);
     app.wait_within(Duration::from_millis(1500), "the rows to follow the program", cx, |this, cx| {
-        !this.popover_warning(cx)
+        this.popover(cx).unwrap().iter().any(|line| line.starts_with("No program is running in sh 1."))
     });
-    assert!(app.popover(cx).unwrap().iter().any(|line| line.starts_with("No program is running in sh 1.")));
 }
 
 #[gpui_kit::test]
@@ -348,7 +362,7 @@ fn the_popover_is_not_shown_until_facts_answers_and_its_first_frame_has_the_busy
     std::fs::write(folder.join("go"), FOREVER).unwrap();
     let program = start_program(&app, &folder, "a", cx);
     app.wait_until("the script to become sleep", cx, |_, _| {
-        std::fs::read_to_string(format!("/proc/{program}/comm")).is_ok_and(|name| name.trim() == "sleep")
+        process_command_line(program).starts_with("sleep")
     });
     // The click and nothing else: no parked task has run yet, so `facts` has not answered (the popover
     // is not shown until it does, so it never opens empty and shifts its buttons).
@@ -424,6 +438,6 @@ fn restart_starts_the_new_build_with_the_folder_and_size_and_ends_the_old_shells
     assert!(restart_file.starts_with(install.restarts().to_str().unwrap()));
     assert!(!Path::new(restart_file.split(' ').next().unwrap()).exists(), "the restart file is gone");
     let request = RestartRequest::read(&install.dir().join("restart-copy")).unwrap();
-    assert_eq!(request, RestartRequest { size: Some((1280., 800.)), maximized: false });
+    assert_eq!(request, RestartRequest { size: Some((1280., 800.)), maximized: false, record: None });
     kill(read("fakepid").trim().parse().unwrap());
 }

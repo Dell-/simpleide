@@ -40,6 +40,8 @@ cat >"$app/Contents/Info.plist" <<'PLIST'
 PLIST
 plutil -lint "$app/Contents/Info.plist"
 # Signed by nobody ("-"): without any seal macOS calls a downloaded app damaged and offers no way to open it.
+# A helper first: the seal of the app takes in what it holds.
+for file; do [[ $file == simple-ide ]] || codesign --force --sign - "$app/Contents/MacOS/$file"; done
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 ditto -c -k --keepParent "$app" "$zip"

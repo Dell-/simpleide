@@ -9,6 +9,7 @@ pub mod renames;
 pub mod settings;
 pub mod shortcuts;
 mod ports;
+mod restart;
 mod terminals;
 mod work_item;
 
@@ -19,8 +20,9 @@ pub use ports::{
     SideChosen, SideFiles, SideFilesHost, Weekday,
 };
 
+pub use restart::*;
 pub use terminals::*;
-pub use work_item::WorkItem;
+pub use work_item::{CloseItem, WorkItem};
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -30,10 +32,9 @@ use std::rc::Rc;
 use gpui_kit::component::IconName;
 pub use gpui_kit::App;
 pub use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::Task;
 
 /// The contract's version; raised only by a change an existing component must react to.
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 13;
 
 /// Where a point lives: the host (`"frame"` or a component's id) and a kebab-case name, unique per host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -306,69 +307,14 @@ impl ItemEnded {
     }
 }
 
-/// What a restart of the window needs to know and show: the folder the new window opens (none when it is gone), what
-/// closing the items would end, one row per item that holds a program, in the frame's order, and the items
-/// with unsaved changes, in the same order.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RestartFacts {
-    pub folder: Option<PathBuf>,
-    pub rows: Vec<points::ImpactRow>,
-    pub unsaved: Vec<Unsaved>,
-}
-
-type FactsFn = Rc<dyn Fn(&mut App) -> Task<RestartFacts>>;
-type FolderFn = Rc<dyn Fn(&App) -> Option<PathBuf>>;
-type SaveAllFn = Rc<dyn Fn(&mut App) -> Task<Saved>>;
-
-/// The port "restart this window": the frame makes one per window and hands it to the
-/// title-bar element it asks a point for. The launch of the new window stays with the part that restarts (Updates).
-#[derive(Clone)]
-pub struct WindowRestart {
-    facts: FactsFn,
-    folder: FolderFn,
-    save_all: SaveAllFn,
-    close: Rc<dyn Fn(&mut App)>,
-}
-
-impl WindowRestart {
-    pub fn new(
-        facts: impl Fn(&mut App) -> Task<RestartFacts> + 'static,
-        folder: impl Fn(&App) -> Option<PathBuf> + 'static,
-        save_all: impl Fn(&mut App) -> Task<Saved> + 'static,
-        close: impl Fn(&mut App) + 'static,
-    ) -> Self {
-        Self { facts: Rc::new(facts), folder: Rc::new(folder), save_all: Rc::new(save_all), close: Rc::new(close) }
-    }
-
-    /// What a restart would end and where the new window opens, asked off the UI thread: the answer arrives later.
-    pub fn facts(&self, cx: &mut App) -> Task<RestartFacts> {
-        (self.facts)(cx)
-    }
-
-    /// The folder the new window opens, read now and without I/O.
-    pub fn folder(&self, cx: &App) -> Option<PathBuf> {
-        (self.folder)(cx)
-    }
-
-    /// Saves every item with unsaved changes; `Refused` when one refused.
-    pub fn save_all(&self, cx: &mut App) -> Task<Saved> {
-        (self.save_all)(cx)
-    }
-
-    /// The new window is up: the frame closes this one as a close does (what the parts hold ends, with the 2 s bound),
-    /// once; a second call does nothing.
-    pub fn close_for_restart(&self, cx: &mut App) {
-        (self.close)(cx);
-    }
-}
-
 /// The frame's own points.
 pub mod points {
     use gpui_kit::assets::IconName;
     use gpui_kit::{AnyView, App, FocusHandle};
 
     use super::{
-        FileRequest, ItemEnded, Notice, PanelAction, Placement, Point, PointId, Ports, WindowParts, WindowRestart, WorkItem,
+        FileRequest, ItemEnded, Notice, PanelAction, Placement, Point, PointId, Ports, RestartImpactPart, WindowParts,
+        WindowRestart, WindowStatePart, WorkItem,
     };
     use std::path::Path;
 
@@ -525,6 +471,22 @@ pub mod points {
     impl Point for TitleBarElement {
         const ID: PointId = PointId { host: "frame", name: "title-bar-element" };
         type Contribution = fn(&WindowParts, &Ports, WindowRestart, &mut App) -> AnyView;
+    }
+
+    /// What a component keeps of a window across a restart, and how the new window takes it back.
+    pub struct WindowState;
+
+    impl Point for WindowState {
+        const ID: PointId = PointId { host: "frame", name: "window-state" };
+        type Contribution = WindowStatePart;
+    }
+
+    /// What a restart does to the items of one kind.
+    pub struct RestartImpact;
+
+    impl Point for RestartImpact {
+        const ID: PointId = PointId { host: "frame", name: "restart-impact" };
+        type Contribution = RestartImpactPart;
     }
 
     /// What runs in an item that holds a program, asked off the UI thread (`WorkItem::busy_probe`): never `Idle` on a doubt.

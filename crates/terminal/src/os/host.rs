@@ -3,9 +3,14 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+#[cfg(unix)]
+use rustix::{io::Errno, process::Pid};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use super::{Listener, Stream};
-use crate::values::{HelperProblem, ShellPath};
+use crate::values::HelperProblem;
 
 /// The keys a user expects in a terminal differ there.
 pub const MACOS: bool = cfg!(target_os = "macos");
@@ -17,20 +22,19 @@ pub(crate) enum RuntimeFault {
     Unsupported,
 }
 
-/// The longest path of a Unix socket on Linux; `sun_path` holds it and its closing zero.
-const SOCKET_PATH_LIMIT: usize = 107;
+/// The longest path of a Unix socket; `sun_path` holds it and its closing zero.
+const SOCKET_PATH_LIMIT: usize = if cfg!(target_os = "macos") { 103 } else { 107 };
 /// The longest name `host::run` gives a socket: the largest process id, and more hosts than a process starts.
 const LONGEST_SOCKET_NAME: &str = "terminal-host-4294967295-999";
 
-/// The host needs the peer's user (`peer`), which Linux alone names here.
-pub fn shell_path() -> ShellPath {
-    if cfg!(target_os = "linux") {
-        ShellPath::Host
-    } else if cfg!(unix) {
-        ShellPath::Direct
-    } else {
-        ShellPath::None
-    }
+/// Whether a shell can be started here at all, as the window's own child at least.
+pub fn starts_shells() -> bool {
+    cfg!(any(unix, windows))
+}
+
+/// Whether this system has a terminal host: it needs to know the user and process of a peer (`peer`).
+pub fn on_this_system() -> bool {
+    cfg!(any(target_os = "linux", target_os = "macos"))
 }
 
 /// Closes what the host inherited beside its standard streams, or every shell would inherit it too: a program that
@@ -57,6 +61,9 @@ pub(crate) fn keep_inherited_descriptors_from_children() {
         let _ = rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC);
     }
 }
+
+#[cfg(not(unix))]
+pub(crate) fn keep_inherited_descriptors_from_children() {}
 
 #[cfg(unix)]
 fn inherited_descriptors() -> Vec<i32> {
@@ -89,8 +96,12 @@ pub(crate) fn socket_fits(folder: &Path) -> bool {
 /// The host listens only in a folder of its own user that nobody else can enter; it creates and corrects
 /// nothing.
 pub(crate) fn check_runtime(folder: &Path) -> Result<(), RuntimeFault> {
+    check_runtime_on(on_this_system(), folder)
+}
+
+fn check_runtime_on(has_host: bool, folder: &Path) -> Result<(), RuntimeFault> {
     // Where no peer's user can be named, a host would refuse every client: it does not listen.
-    if shell_path() != ShellPath::Host {
+    if !has_host {
         return Err(RuntimeFault::Unsupported);
     }
     check_folder(folder)
@@ -131,32 +142,100 @@ fn check_folder(_: &Path) -> Result<(), RuntimeFault> {
     Err(RuntimeFault::Unsupported)
 }
 
-/// The user and process on the other end of `stream`, as the kernel names them. macOS's `getpeereid` is not
-/// used yet, so there every peer is refused.
+/// The user and process on the other end of `stream`, as the kernel names them.
 #[cfg(target_os = "linux")]
 pub(crate) fn peer(stream: &Stream) -> io::Result<(u32, u32)> {
     let credentials = rustix::net::sockopt::socket_peercred(stream)?;
     Ok((credentials.uid.as_raw(), credentials.pid.as_raw_nonzero().get() as u32))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+pub(crate) fn peer(stream: &Stream) -> io::Result<(u32, u32)> {
+    super::mac::peer(stream)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn peer(_: &Stream) -> io::Result<(u32, u32)> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-/// The peer has shut its sending side or closed the connection, whatever it sent before that.
-#[cfg(target_os = "linux")]
-pub(crate) fn peer_closed(stream: &Stream) -> bool {
-    use rustix::event::{PollFd, PollFlags, Timespec, poll};
-    let mut asked = [PollFd::new(stream, PollFlags::RDHUP)];
-    let at_once = Timespec { tv_sec: 0, tv_nsec: 0 };
-    let ended = PollFlags::RDHUP | PollFlags::HUP | PollFlags::ERR;
-    poll(&mut asked, Some(&at_once)).is_ok() && asked[0].revents().intersects(ended)
+/// One answer of macOS's `getsockopt` on a Unix socket: how the call went, the length it wrote and the value.
+#[cfg(any(target_os = "macos", test))]
+pub(super) struct Answer<T> {
+    pub(super) call: io::Result<()>,
+    pub(super) length: usize,
+    pub(super) value: T,
 }
 
-#[cfg(not(target_os = "linux"))]
+/// `xucred.cr_version` of the one layout there is.
+#[cfg(any(target_os = "macos", test))]
+const CREDENTIALS_VERSION: u32 = 0;
+
+/// The user and process of a peer from macOS's two answers: `credentials` holds `cr_version` and `cr_uid` of a
+/// structure of `size` bytes. Any doubt about either answer means no peer.
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn named_peer(
+    credentials: Answer<(u32, u32)>,
+    size: usize,
+    process: Answer<i32>,
+) -> io::Result<(u32, u32)> {
+    credentials.call?;
+    process.call?;
+    let (version, uid) = credentials.value;
+    let whole = credentials.length == size && process.length == size_of::<i32>();
+    match u32::try_from(process.value) {
+        Ok(pid) if whole && version == CREDENTIALS_VERSION && pid > 0 => Ok((uid, pid)),
+        _ => Err(io::ErrorKind::InvalidData.into()),
+    }
+}
+
+static INHERITANCE: Mutex<()> = Mutex::new(());
+
+/// Held while a connection is accepted and while a shell starts. macOS cannot make a socket that no child inherits
+/// in one call, so a shell started between the two calls would hold another terminal's connection.
+pub(crate) fn inheritance_lock() -> MutexGuard<'static, ()> {
+    INHERITANCE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The peer has shut its sending side or closed the connection, whatever it sent before that; a look that fails
+/// counts as that too. Linux says so with `RDHUP`; macOS has none and answers `HUP` from the shutdown on.
+#[cfg(unix)]
+pub(crate) fn peer_closed(stream: &Stream) -> bool {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    #[cfg(target_os = "linux")]
+    let shut = PollFlags::RDHUP;
+    #[cfg(not(target_os = "linux"))]
+    let shut = PollFlags::empty();
+    let mut asked = [PollFd::new(stream, PollFlags::IN | shut)];
+    let at_once = Timespec { tv_sec: 0, tv_nsec: 0 };
+    let ended = shut | PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL;
+    poll(&mut asked, Some(&at_once)).is_err() || asked[0].revents().intersects(ended)
+}
+
+#[cfg(not(unix))]
 pub(crate) fn peer_closed(_: &Stream) -> bool {
     true
+}
+
+pub(crate) fn set_read_limit(stream: &Stream, limit: Option<Duration>) -> io::Result<()> {
+    done_on_a_closed_socket(stream.set_read_timeout(limit))
+}
+
+pub(crate) fn set_write_limit(stream: &Stream, limit: Option<Duration>) -> io::Result<()> {
+    done_on_a_closed_socket(stream.set_write_timeout(limit))
+}
+
+/// macOS answers `EINVAL` to a limit on a socket whose peer has closed, though its last bytes can still be read;
+/// such a socket never blocks. Only the system's number: std's own refusal of a limit of zero has none.
+#[cfg(target_os = "macos")]
+fn done_on_a_closed_socket(set: io::Result<()>) -> io::Result<()> {
+    let refused = Some(rustix::io::Errno::INVAL.raw_os_error());
+    set.or_else(|error| if error.raw_os_error() == refused { Ok(()) } else { Err(error) })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn done_on_a_closed_socket(set: io::Result<()>) -> io::Result<()> {
+    set
 }
 
 /// Which file `path` itself names (device and inode), a link not followed; none if nothing is there.
@@ -183,15 +262,26 @@ pub(crate) fn is_own_socket(_: &Path) -> bool {
     false
 }
 
-/// Ends the listening, so that a thread blocked in `accept` returns (Linux answers it with an error).
+/// The next connection of `listener`, which does not block; `None` once the other end of `stop` is closed. One wait
+/// over both, as a shutdown of the listener wakes an `accept` on Linux only.
 #[cfg(unix)]
-pub(crate) fn stop_listening(listener: &Listener) {
-    // An error means it does not listen.
-    let _ = rustix::net::shutdown(listener, rustix::net::Shutdown::Both);
+pub(crate) fn accept_until(listener: &Listener, stop: &Stream) -> io::Result<Option<Stream>> {
+    use rustix::event::{PollFd, PollFlags, poll};
+    let mut asked = [PollFd::new(listener, PollFlags::IN), PollFd::new(stop, PollFlags::IN)];
+    poll(&mut asked, None)?;
+    if !asked[1].revents().is_empty() {
+        return Ok(None);
+    }
+    // Not over the wait above: the listener does not block, so nothing here waits for a client.
+    let _no_shell_starts = inheritance_lock();
+    let (stream, _) = listener.accept()?;
+    // macOS hands the listener's flag on.
+    stream.set_nonblocking(false)?;
+    Ok(Some(stream))
 }
 
 #[cfg(not(unix))]
-pub(crate) fn stop_listening(listener: &Listener) {
+pub(crate) fn accept_until(listener: &Listener, _: &Stream) -> io::Result<Option<Stream>> {
     match *listener {}
 }
 
@@ -235,6 +325,48 @@ pub(crate) fn path_from_bytes(bytes: Vec<u8>) -> PathBuf {
     String::from_utf8_lossy(&bytes).into_owned().into()
 }
 
+/// Whether the process `pid` is this one or is gone. Of the answers to `look`, only `ESRCH` says "gone".
+#[cfg(unix)]
+pub(crate) fn self_or_gone(pid: u32, look: impl FnOnce(Pid) -> Result<(), Errno>) -> bool {
+    let named = i32::try_from(pid).ok().and_then(Pid::from_raw);
+    pid == std::process::id() || named.is_some_and(|named| look(named) == Err(Errno::SRCH))
+}
+
+#[cfg(unix)]
+pub(crate) fn is_self_or_gone(pid: u32) -> bool {
+    self_or_gone(pid, rustix::process::test_kill_process)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn is_self_or_gone(_: u32) -> bool {
+    false
+}
+
+/// The open files that a host with every shell and connection it takes stays within.
+#[cfg(unix)]
+const OPEN_FILES: u64 = 1024;
+
+/// The soft limit to set for `OPEN_FILES`; none when the limits, `None` for no limit, need or allow no change.
+#[cfg(unix)]
+fn raised_limit(soft: Option<u64>, hard: Option<u64>) -> Option<u64> {
+    let wanted = hard.map_or(OPEN_FILES, |hard| hard.min(OPEN_FILES));
+    soft.is_some_and(|soft| soft < wanted).then_some(wanted)
+}
+
+/// Lets this process hold as many open files as a full host needs: macOS allows 256 at first. The shells inherit it.
+#[cfg(unix)]
+pub(crate) fn raise_open_files() {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let limit = getrlimit(Resource::Nofile);
+    if let Some(current) = raised_limit(limit.current, limit.maximum) {
+        // Refused, the host serves fewer terminals.
+        let _ = setrlimit(Resource::Nofile, Rlimit { current: Some(current), maximum: limit.maximum });
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn raise_open_files() {}
+
 /// Calls `stop` on SIGTERM and SIGHUP, from a thread of ours: a signal handler may not take a lock. Nothing is
 /// blocked by a mask, which the shells would inherit and so never hang up.
 #[cfg(unix)]
@@ -248,4 +380,162 @@ pub(crate) fn on_stop_signals(stop: impl Fn() + Send + 'static) -> io::Result<()
 #[cfg(not(unix))]
 pub(crate) fn on_stop_signals(_: impl Fn() + Send + 'static) -> io::Result<()> {
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::io::Write;
+    use std::net::Shutdown;
+    use std::sync::mpsc::channel;
+    use std::time::Instant;
+
+    use rustix::fs::{OFlags, fcntl_getfl};
+
+    use super::*;
+
+    const LIMIT: Duration = Duration::from_secs(10);
+
+    // Bug: a stop that reaches the wait for a connection only through a shutdown of the listener, which wakes
+    // nobody on macOS; or a connection that keeps the listener's "do not block", as macOS hands it on.
+    #[test]
+    fn a_wait_for_a_connection_gives_a_blocking_one_and_ends_when_the_stop_closes() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("socket");
+        let listener = Listener::bind(&path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (stopped, stop) = Stream::pair().unwrap();
+        let _client = Stream::connect(&path).unwrap();
+        let accepted = accept_until(&listener, &stopped).unwrap().expect("a waiting client");
+        assert!(!fcntl_getfl(&accepted).unwrap().contains(OFlags::NONBLOCK));
+        let (tell, told) = channel();
+        std::thread::spawn(move || tell.send(accept_until(&listener, &stopped).map(|next| next.is_none())));
+        assert!(told.recv_timeout(Duration::from_millis(200)).is_err(), "nothing to answer yet");
+        drop(stop);
+        assert!(told.recv_timeout(LIMIT).expect("the wait ends").unwrap());
+    }
+
+    // Bug: a shell that starts between a connection's accept and its mark "not for children" inherits it; or a wait
+    // for a client that holds up every start of a shell.
+    #[test]
+    fn a_connection_is_accepted_only_while_no_shell_starts_and_the_wait_for_one_holds_no_start_up() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("socket");
+        let listener = Listener::bind(&path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let (stopped, _stop) = Stream::pair().unwrap();
+        let (tell, told) = channel();
+        std::thread::spawn(move || tell.send(accept_until(&listener, &stopped).map(|next| next.is_some())));
+        assert!(told.recv_timeout(Duration::from_millis(200)).is_err(), "nothing to answer yet");
+        let asked = Instant::now();
+        let starting = loop {
+            if let Ok(held) = INHERITANCE.try_lock() {
+                break held;
+            }
+            assert!(asked.elapsed() < LIMIT, "held during the wait for a client");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        let _client = Stream::connect(&path).unwrap();
+        assert!(told.recv_timeout(Duration::from_millis(200)).is_err(), "accepted while a shell starts");
+        drop(starting);
+        assert!(told.recv_timeout(LIMIT).expect("accepted once the shell has started").unwrap());
+    }
+
+    // Bug: a host or a link that cannot name its own user and process, and so refuses every peer.
+    #[test]
+    fn a_peer_is_this_user_and_process_before_and_after_the_accept() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("socket");
+        let listener = Listener::bind(&path).unwrap();
+        let own = (crate::os::own_uid(), std::process::id());
+        let client = Stream::connect(&path).unwrap();
+        assert_eq!(peer(&client).unwrap(), own);
+        let (accepted, _) = listener.accept().unwrap();
+        assert_eq!(peer(&client).unwrap(), own);
+        assert_eq!(peer(&accepted).unwrap(), own);
+    }
+
+    // Bug: a stranger taken for this user: an answer that failed or was not written, zeros that read as "the one
+    // version, root", or a process no system has.
+    #[test]
+    fn a_peer_is_named_from_two_whole_answers_of_macos_alone() {
+        const SIZE: usize = 76;
+        let answer = |version, uid| Answer { call: Ok(()), length: SIZE, value: (version, uid) };
+        let process = |value| Answer { call: Ok(()), length: 4, value };
+        let failed = || Err(io::Error::from(io::ErrorKind::NotConnected));
+        assert_eq!(named_peer(answer(0, 501), SIZE, process(42)).unwrap(), (501, 42));
+        assert_eq!(named_peer(answer(0, 0), SIZE, process(42)).unwrap(), (0, 42));
+        let refused = |credentials, pid| named_peer(credentials, SIZE, pid).map_err(|error| error.kind()).err();
+        let gone = Some(io::ErrorKind::NotConnected);
+        assert_eq!(refused(Answer { call: failed(), ..answer(0, 0) }, process(42)), gone);
+        assert_eq!(refused(answer(0, 0), Answer { call: failed(), ..process(42) }), gone);
+        let doubted = Some(io::ErrorKind::InvalidData);
+        assert_eq!(refused(Answer { length: SIZE - 4, ..answer(0, 0) }, process(42)), doubted);
+        assert_eq!(refused(Answer { length: 0, ..answer(0, 0) }, process(42)), doubted);
+        assert_eq!(refused(answer(1, 0), process(42)), doubted);
+        assert_eq!(refused(answer(u32::MAX, u32::MAX), process(42)), doubted);
+        assert_eq!(refused(answer(0, 0), Answer { length: 0, ..process(42) }), doubted);
+        assert_eq!(refused(answer(0, 0), process(0)), doubted);
+        assert_eq!(refused(answer(0, 0), process(-1)), doubted);
+    }
+
+    // Bug: a host that cannot hold the terminals it takes; or a user's own higher or unlimited number made lower.
+    #[test]
+    fn the_open_files_are_raised_to_a_full_hosts_need_and_never_lowered() {
+        assert_eq!(raised_limit(Some(256), None), Some(1024));
+        assert_eq!(raised_limit(Some(256), Some(4096)), Some(1024));
+        assert_eq!(raised_limit(Some(256), Some(512)), Some(512));
+        assert_eq!(raised_limit(Some(512), Some(512)), None);
+        assert_eq!(raised_limit(Some(1024), None), None);
+        assert_eq!(raised_limit(None, None), None);
+    }
+
+    // Bug: a peer that has gone looks alive and is given the shells; or one with bytes still unread looks gone.
+    #[test]
+    fn a_peer_is_closed_once_it_has_shut_its_sending_side_and_not_before() {
+        let (ours, mut theirs) = Stream::pair().unwrap();
+        assert!(!peer_closed(&ours));
+        theirs.write_all(b"unread").unwrap();
+        assert!(!peer_closed(&ours));
+        theirs.shutdown(Shutdown::Write).unwrap();
+        assert!(peer_closed(&ours));
+        let (ours, theirs) = Stream::pair().unwrap();
+        drop(theirs);
+        assert!(peer_closed(&ours));
+    }
+
+    // Bug: the refusal of a limit on a closed socket, which macOS gives, taken together with std's refusal of a
+    // limit of zero, which is the caller's fault and stays an error.
+    #[test]
+    fn a_read_limit_is_set_also_once_the_peer_has_closed_and_a_limit_of_zero_stays_an_error() {
+        let (ours, theirs) = Stream::pair().unwrap();
+        set_read_limit(&ours, Some(LIMIT)).unwrap();
+        assert_eq!(ours.read_timeout().unwrap(), Some(LIMIT));
+        assert!(set_read_limit(&ours, Some(Duration::ZERO)).is_err());
+        drop(theirs);
+        set_read_limit(&ours, Some(LIMIT)).unwrap();
+        set_read_limit(&ours, None).unwrap();
+        assert!(set_read_limit(&ours, Some(Duration::ZERO)).is_err());
+    }
+
+    // Bug: a process that could not be looked at taken for gone, and its socket with it.
+    #[test]
+    fn only_this_process_and_one_the_system_does_not_know_count_as_gone() {
+        let own = std::process::id();
+        let other = own + 1;
+        assert!(self_or_gone(own, |_| Ok(())));
+        assert!(self_or_gone(other, |_| Err(Errno::SRCH)));
+        assert!(!self_or_gone(other, |_| Ok(())));
+        assert!(!self_or_gone(other, |_| Err(Errno::PERM)));
+        assert!(!self_or_gone(other, |_| Err(Errno::INVAL)));
+        // No process has these numbers, so nothing says that one has gone.
+        assert!(!self_or_gone(0, |_| Err(Errno::SRCH)));
+        assert!(!self_or_gone(u32::MAX, |_| Err(Errno::SRCH)));
+    }
+
+    // Breaks: a host that listens where it cannot name a client's user.
+    #[test]
+    fn a_system_without_a_host_refuses_every_runtime_folder() {
+        let folder = Path::new("/nonexistent/simple-ide");
+        assert!(matches!(check_runtime_on(false, folder), Err(RuntimeFault::Unsupported)));
+    }
 }

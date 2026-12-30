@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::set_mode;
+use crate::{os, set_mode};
 
 /// The pause between two tries for a lock.
 const LOCK_RETRY: Duration = Duration::from_millis(5);
 
 /// `$XDG_STATE_HOME/simple-ide/<kind>` (`~/.local/state` without the variable), on every system: not `Places`, which
-/// has no state folder outside Linux. Only an absolute variable counts.
+/// has no state folder on Windows. Only an absolute variable counts.
 pub fn kind_folder(var: &dyn Fn(&str) -> Option<OsString>, kind: &str) -> Option<PathBuf> {
     let absolute = |name: &str| var(name).map(PathBuf::from).filter(|path| path.is_absolute());
     let base = absolute("XDG_STATE_HOME").or_else(|| absolute("HOME").map(|home| home.join(".local/state")))?;
@@ -42,11 +42,21 @@ fn make_private_folder(file: &Path) -> io::Result<()> {
 }
 
 pub(crate) fn write_file(file: &Path, text: impl AsRef<[u8]>) -> io::Result<()> {
+    write_file_after(file, text, || Ok(()))
+}
+
+/// `before` runs once the new text is on the disk and only its rename is left.
+pub(crate) fn write_file_after(
+    file: &Path,
+    text: impl AsRef<[u8]>,
+    before: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     make_private_folder(file)?;
     // A name per process: another window of the folder must not rename this one's half-written file.
     let temporary = file.with_extension(format!("{}.new", std::process::id()));
     let written = write_new(&temporary, text.as_ref())
         .and_then(|()| set_mode(&temporary, 0o600))
+        .and_then(|()| before())
         .and_then(|()| std::fs::rename(&temporary, file));
     if written.is_err() {
         // The first error is the one to report.
@@ -55,16 +65,23 @@ pub(crate) fn write_file(file: &Path, text: impl AsRef<[u8]>) -> io::Result<()> 
     written
 }
 
-/// Writes a file made here: a link left under `path` is removed, never followed.
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = create_new(path)?;
+    file.write_all(bytes)?;
+    // Before the rename: after a crash the name must not stand for a file with no content.
+    file.sync_all()
+}
+
+/// A file made here, mode 0600 from the start: a link or a file left under `path` is removed, never followed.
+pub(crate) fn create_new(path: &Path) -> io::Result<File> {
     match std::fs::remove_file(path) {
         Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    let mut file = std::fs::File::create_new(path)?;
-    file.write_all(bytes)?;
-    // Before the rename: after a crash the name must not stand for a file with no content.
-    file.sync_all()
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    os::owner_only(&mut options);
+    options.open(path)
 }
 
 /// The exclusive lock on the file at `path`, made when missing and held until the returned handle drops. `Ok(None)`:
@@ -73,7 +90,10 @@ pub(crate) fn lock(path: &Path, deadline: Instant) -> io::Result<Option<File>> {
     if fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink()) {
         return Err(ErrorKind::InvalidInput.into());
     }
-    let file = File::options().create(true).write(true).truncate(false).open(path)?;
+    let mut options = File::options();
+    options.create(true).write(true).truncate(false);
+    os::owner_only(&mut options);
+    let file = options.open(path)?;
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(Some(file)),
@@ -100,4 +120,8 @@ pub(crate) fn move_aside(file: &Path) -> io::Result<PathBuf> {
     }
     fs::rename(file, &kept)?;
     Ok(kept)
+}
+
+pub(crate) fn put_back(kept: &Path, file: &Path) -> io::Result<()> {
+    fs::rename(kept, file)
 }

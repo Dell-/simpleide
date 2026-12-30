@@ -1,4 +1,4 @@
-Contract version: 9
+Contract version: 13
 
 # Writing a component for simple-ide
 
@@ -11,7 +11,7 @@ and the guide is stale (AR-15, MC-11).
 - The program is the frame plus components; a component is one crate behind one contract, and the frame names none of
   them.
 - A component is included in a build by one line in the composition list `COMPONENTS` in `crates/app/src/lib.rs`.
-  Every included component runs: a switch for the user, with its settings file and Components window, is not built yet.
+  The user can switch an included component off on the page Components of Settings; it acts from the next launch.
 - A component runs with the program's rights: there is no sandbox. Whoever builds it decides what to include.
 
 ## 2. Where it lives
@@ -26,16 +26,16 @@ and the guide is stale (AR-15, MC-11).
   `[package]`, `[lib]` (`test = false`, `doctest = false`) and dependency lines of `components/sample/Cargo.toml`
   (MC-10).
 
-## 3. The contract (version 9)
+## 3. The contract (version 13)
 
 The contract is the crate `crates/contract`; its version is `contract::VERSION`, raised by a change
 an existing component must react to.
 
 - **The descriptor**: a `pub const COMPONENT: contract::Component` that the crate publishes. Its fields: `id`; `name` (its name in words); `icon` (the kit's `IconName`);
-  `written_for` (write the number, `9` for this version, as the sample does; the conformance module fails on a
+  `written_for` (write the number, `13` for this version, as the sample does; the conformance module fails on a
   difference, and MC-11 refuses the constant `VERSION` in the sample); `keeps` (the
   version of what the component keeps alive across an update, so that the manifest can name it: `None` unless it has
-  such a thing; Terminal names its host's protocol); `requires` and `replaces` (section 4); `contributes` (section 5); `start`.
+  such a thing; Terminal and Background terminals name the host's protocol); `requires` and `replaces` (section 4); `contributes` (section 5); `start`.
 - **Launch check**: set `can_run` to `None` if there is no launch prerequisite. Otherwise provide a query using
   `&dyn contract::LaunchFacts` before GPUI starts. It may inspect file metadata. It starts no process, opens no connection, reads no file
   contents, writes nothing and uses no GPUI. Ask the launch facts for an ordinary helper filename. An empty path
@@ -48,6 +48,8 @@ an existing component must react to.
   Conformance calls the check before `start` with the test frame's injected absolute helper directory. Supply any
   helpers the query expects in that test directory. A failed check reports its reason and fix without calling
   `start`.
+  A part is not asked while a part it needs is off. `not_on_this_system` of a part that gives no `TerminalService`
+  brings no notice at all: the page Components of Settings says "Cannot run on this system".
 - **`start`**: `fn(&mut Start)`; it gives the component's contributions with `Start::contribute::<P>(value)` and does
   nothing else at launch. Read injected launch facts through `Start::facts()`
   for the app home, the runtime folder and environment values: `var` gives one, `vars` the whole captured
@@ -90,8 +92,11 @@ an existing component must react to.
   maps it to its own notice. `tone` picks the toast's icon; each of `actions` is a
   button under the text, and a click closes the toast, then runs it (a button is never focused). A component reaches the frame only through the handles the frame gives it: `WindowParts`
   (per-window values, one per type), `ItemEnded` (an item calls it when it ends itself), `Ports` (above) and
-  `WindowRestart` (`facts` answers a task off the UI thread with the folder, the rows `ImpactRow { label, running }`,
-  the unsaved items; `folder` reads the folder at once; `save_all`; `close_for_restart`).
+  `WindowRestart` (`facts` takes what the restart's target keeps and answers a task off the UI thread with the folder,
+  the rows `ImpactRow { label, running }`, the unsaved items and `keeps`; `folder` reads the folder at once; `save_all`; `run`, the whole
+  restart; `begin` takes those facts and answers a `Handing`
+  with `record`, `folder`, `take_input`, `done` and `failed`; `close_window` asks the window's own
+  close).
 - **Look**: colours, the focus rule and the popup frame come from the crate `theme`; GPUI comes
   from the `gpui-kit` re-export only (AR-2).
 - **Prepared launch facts**: `Start::facts()` reads the same owned snapshot used for the prerequisite queries.
@@ -107,6 +112,13 @@ an existing component must react to.
   its host.
 - `replaces: Option<&str>` names the part it stands for. A part and its replacements are one group of which one runs,
   switched like a radio (the switches are not built yet).
+- To replace a part, set `replaces` to its id and depend on its points crate, never on its crate. While the
+  replacement is on, the replaced part is off ("conflicts with") and is not started; requirements on its id and
+  contributions to its points are answered by the replacement. It gives what the frame should still show of that part
+  (for File tree: `SideView`) and reads the part's points from `ports.contributions.of::<P>()`, as the host does
+  (a worked case: `crates/app/tests/app/frame/replaced_tree.rs`). `tools/checks/architecture.sh` (MC-27) does not yet
+  let a crate under `components/` read another part's points: the first such replacement changes that check to allow
+  the points of the id in its `replaces`.
 - Every id in `requires` and `replaces` is in the build, and the two form no cycle.
   A list that names an unknown id fails the build; the conformance test names the
   component and the id.
@@ -118,7 +130,8 @@ an existing component must react to.
 - Pick the point and its crate: the frame's points are in `contract::points`; another component's points are in its
   points crate, which the contributor depends on, never on the host's component crate.
 - Declare each contribution in `contributes: &[Contributes { point: P::ID, what: "..." }]`, `what` being what it adds in
-  words ("Work area: Terminal panels"); give it in `start`. Declared and given must be the same
+  words ("Work area: Terminal panels"), one line the user reads on the page Components of Settings, so say what the
+  part gives them, in the program's words; give it in `start`. Declared and given must be the same
   points.
 - The frame's points today: `ItemKind`, `SideView` (one place; its maker is `fn(&Path, &WindowParts, Ports, &mut App) ->
   SideViewMade { view, focus }`), `SideHeaderElement` (one place; `fn(&WindowParts, &mut App) -> AnyView`, 28 x 28 buttons in the
@@ -197,7 +210,7 @@ an existing component must react to.
 
 ## 6. Offering a point of its own
 
-The File tree hosts the first point, `file_tree_points::FolderMenu` (section 5), and `file_tree_points::FileIcon` (section 5). The Terminal hosts `terminal_points::ShellVariables`: a maker, called once per window, of the variables each new shell gets; every program there reads them, so no secret goes in. The Editor hosts the second, `editor_points::ShownFile`: a maker, called once per window, of a listener that hears a `ShownState`: the file on screen with its selection, a hidden one by its path only, or nothing (contributors: `components/claude-ide`, `components/file-tree`, `components/agent-tools`). It hosts a third, `editor_points::Highlighter` (crate `components/editor/points`, package `editor-points`): `{ name, files: FileTypes { names, extensions }, make: fn() -> Box<dyn LineHighlight> }` colours one line at a
+The File tree hosts the first point, `file_tree_points::FolderMenu` (section 5), and `file_tree_points::FileIcon` (section 5). The Terminal hosts `terminal_points::ShellHost`: a `HostProgram { component, start }`, the program beside the window that runs its shells; the first contribution counts, and with none a shell runs in the window (`components/terminal-host`). It hosts `terminal_points::ShellVariables`: a maker, called once per window, of the variables each new shell gets; every program there reads them, so no secret goes in. The Editor hosts the second, `editor_points::ShownFile`: a maker, called once per window, of a listener that hears a `ShownState`: the file on screen with its selection, a hidden one by its path only, or nothing (contributors: `components/claude-ide`, `components/file-tree`, `components/agent-tools`). It hosts a third, `editor_points::Highlighter` (crate `components/editor/points`, package `editor-points`): `{ name, files: FileTypes { names, extensions }, make: fn() -> Box<dyn LineHighlight> }` colours one line at a
 time (`initial`, `line(text, state, spans) -> state`; the spans ascending, not overlapping, on character boundaries,
 their `class` one of the 16 of `editor_points::class`, an unknown one plain). For a file it names, it replaces the
 Editor's built-in language in the text tab, the large view and Compare; an exact name beats an extension, a longer
@@ -211,9 +224,33 @@ its contributors in the same branch (AR-16).
 
 ## 7. Keeping state across a restart and after a crash
 
-Of the window's points only `WindowClose` serves this; points to keep a window's state (`WindowState`), to offer what a
-crash left (`Leftovers`) and to say what a restart ends (`RestartImpact`) are not built yet. `WorkItem::busy_probe` tells the
-frame what closing an item would end, off the UI thread; an item that holds no program leaves it at `None`.
+Of the window's points `WindowClose` serves this today, and `RestartImpact`: the frame asks each kind that has one what
+a restart does to its items, when it is asked what a restart would end. The frame also asks `WindowState`: before the
+new window starts it calls each part's `save` and writes what the parts answered into the window's record; the old
+window then closes when every part that saved answers `taken`, and calls `over` when the hand-over ends without that.
+`save` is not a plain query: it begins the hand-over for the part, which from then on leaves alone what it named until
+`over` or the window's end (Terminal reads nothing more from its shells). A kind whose `impact` answered `Kept` must get a
+state from `save` as long as it holds a program: if it saves nothing, the restart does not begin.
+
+`impact` and `save` are given the rows of what the next program keeps, without those of the parts that its launch does
+not run: a part that finds no row ends its programs. `RestartImpact`'s `impact` answers `Impact::Kept`, `Ends`,
+`EndsBecause(sentence)`, whose sentence is shown to the user before the rows, or `EndsWithout(id)` when there is no row
+for the component `id`; answer it before comparing versions. The frame names that part to the user if it removed the row
+itself, and reads it as `Ends` if not.
+
+`takes` answers whether this launch can take what the part saved, from the contributions alone. It is asked in the new
+window: a state that no part takes stays recorded, and the old window keeps what it holds. `over` gets `Over::Ended`
+(nothing takes the state any more) or `Over::Waits(TakenLate)`: the new window knows the state, and the part calls `tell` when it is taken after all.
+
+The new window reads the record the restart file names and, once it has removed that file, calls `adopt` for each
+started part that saved and `takes`, before it brings the kept layout back, so that a kind's `restore` finds the state.
+`Adopted` holds the saved text, the recorded processes that may still run and the two deadlines. The `Placement` given to `adopt`
+takes tabs for the part's `kind` as long as the window lives: it has room for every tab, also in a hidden panel, and it
+follows the window into another folder. The record is deleted after `adopt` was called; a restart file that cannot be
+removed, or a folder that does not open, leaves the record and calls nothing. A point to offer what a crash left
+(`Leftovers`) is not built yet.
+`WorkItem::busy_probe` tells the frame what closing an item would end, off the UI thread; an item that holds no program
+leaves it at `None`.
 
 A setting that goes with a project is a file in its `.side`. What stands there is used only when this installation signed
 it or the user accepted it, so a new file takes these steps:
@@ -302,7 +339,7 @@ shows at the next opening does nothing at `Read`.
 `components/sample` is the worked example, built exactly as above:
 
 1. `Cargo.toml` as in section 2.
-2. `COMPONENT` with `written_for: 9`, `can_run: None`, no `requires`, no `replaces`, one `Contributes` for `ItemKind` (section 3).
+2. `COMPONENT` with `written_for: 13`, `can_run: None`, no `requires`, no `replaces`, one `Contributes` for `ItemKind` (section 3).
 3. `start` gives one `ItemKind` (id `sample`, `home`, `NewItem::Open`) whose `open` takes `Ports` and returns a `WorkItem` with a plain view (section 3).
 4. A second contribution is one more `Contributes` and one more `start.contribute::<P>(..)` (section 5).
 5. It is in the conformance `BUILD` and a dev-dependency of `simple-ide`, not in `COMPONENTS` (section 8).
@@ -369,3 +406,22 @@ Its second contribution is one `file_tree_points::FolderMenu` entry (section 5):
 - **Version 9**: write `written_for: 9`. `CannotRun` has `not_on_this_system`; a part with a launch check writes
   `not_on_this_system: false`, unless it is not built for this system (section 3).
 - **Version 9, added**: `Ports.settings` (this section); nothing to change.
+- **Version 10**: write `written_for: 10`. `WindowRestart::facts` takes the target's `&[Keeps]`; `close_for_restart` is
+  gone: call `begin` before the new window is launched, then `done` or `failed` on its `Handing`.
+- **Version 10, added**: `WindowRestart::close_window`, and the points `WindowState` and `RestartImpact` (section 7);
+  nothing to change.
+- **Version 10, added**: `RestartInput`, a value in `WindowParts`: the part that `offer`s what makes the standard input of
+  the program a restart starts `take`s, in the new window, the input itself (a `File`); `Handing::take_input`, for the
+  part that starts that program. Nothing to change.
+- **Version 10, added**: `Tone::Info`, for a notice that reports no failure; nothing to change unless a component matches
+  on `Tone`.
+- **Version 10, added**: the action `CloseItem`; nothing to change. An item's view that has a button of its own to close
+  its tab dispatches it from a focus handle inside the view; the frame closes the tab as its x does.
+- **Version 11**: write `written_for: 11`. `WindowRestart::begin` takes the `&RestartFacts` last asked, not `&[Keeps]`,
+  and `RestartFacts.keeps` holds the rows the hand-over goes by (section 7).
+- **Version 12**: write `written_for: 12`. `WindowStatePart` has `takes` (section 7); a `match` on `Impact` gets an arm for
+  `EndsWithout`; `RestartFacts` has `off`, the name of the part whose going off ends programs.
+- **Version 13**: write `written_for: 13`. `WindowRestart::run` is the whole restart: the caller gives the closure that
+  starts the new program (`NewWindow`) and gets how it ended (`Restarted`); a part that restarts calls it instead of
+  `begin`, `done` and `failed`. `RestartFacts::got_worse` compares the facts shown with those of the press. A part whose
+  `impact` answered `Kept` has to save a state while its kind holds a program, or the restart does not begin (section 7).

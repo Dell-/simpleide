@@ -81,12 +81,6 @@ impl Rule {
         (Self::parse(&rule.to_string()).as_ref() == Ok(&rule)).then_some(rule)
     }
 
-    /// The rule for everything of this name; none for a name that `parse` would not give back.
-    pub fn of_name(name: &str) -> Option<Self> {
-        let rule = Self(Shape::Name(name.to_owned()));
-        (Self::parse(&rule.to_string()).as_ref() == Ok(&rule)).then_some(rule)
-    }
-
     /// The one entry it is about, from the project's folder; none for a name, a pattern, and a path that leaves the folder:
     /// on Windows `C:\x` and `\\server\share` are other places, and looking there would call a server that a project names.
     pub fn path(&self) -> Option<&Path> {
@@ -124,6 +118,11 @@ impl Rule {
             Shape::Path(path) => path.rsplit('/').next(),
             Shape::NamePattern(_) | Shape::PathPattern(_) => None,
         }
+    }
+
+    /// Whether it fits this name in every folder; a pattern is none.
+    pub fn is_name(&self) -> bool {
+        matches!(self.0, Shape::Name(_))
     }
 
     /// Whether both fit the same entries on this system.

@@ -36,6 +36,8 @@ pub(super) enum Offer {
 
 pub(super) struct Popover {
     pub(super) offer: Offer,
+    /// The facts drawn now; empty for an offer that restarts nothing.
+    shown: RestartFacts,
     /// The terminals' marks; none until the first read is back.
     rows: Option<Rows>,
     /// The unsaved files' names, once there was one: empty = unsaved no more, the row stays.
@@ -92,12 +94,13 @@ impl UpdateView {
 
     fn show_popover(&mut self, offer: Offer, facts: Option<RestartFacts>, window: &mut Window, cx: &mut Context<Self>) {
         let restart = matches!(offer, Offer::Restart(_));
+        let primary_is_safe = facts.as_ref().is_none_or(|facts| keeps_all(facts) && all_can_save(facts));
         theme::menu::closes_with_the_menus(cx.weak_entity(), Self::close_for_a_window_key, window, cx);
         let restore = window.focused(cx);
         let (primary, cancel) = (cx.focus_handle(), cx.focus_handle());
-        // Install Update and Open Release Page end nothing, so Enter right after the click does them; Restart ends
-        // programs and is never the default.
-        window.focus(if restart || !self.has_primary(&offer) { &cancel } else { &primary }, cx);
+        // Enter right after the click does what ends nothing: Install Update, Open Release Page and a restart that
+        // keeps every program.
+        window.focus(if primary_is_safe && self.has_primary(&offer) { &primary } else { &cancel }, cx);
         let deactivated = cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.close_popover(cx);
@@ -106,6 +109,7 @@ impl UpdateView {
         let resized = cx.observe_window_bounds(window, |this, _, cx| this.close_popover(cx));
         self.popover = Some(Popover {
             offer,
+            shown: facts.clone().unwrap_or_default(),
             rows: facts.as_ref().map(rows_of),
             unsaved: facts.as_ref().map(unsaved_names).filter(|names| !names.is_empty()),
             can_save: facts.as_ref().is_none_or(all_can_save),
@@ -120,7 +124,7 @@ impl UpdateView {
             _refresh: Task::ready(()),
         });
         if restart {
-            self.start_refresh(cx);
+            self.start_refresh(window, cx);
         }
         cx.notify();
     }
@@ -156,18 +160,18 @@ impl UpdateView {
 
     /// Asks the terminals again once a second: a thread keeps time (a timer of the test executor does not run in
     /// real time) and the answers are read off the UI thread. It ends when the popover goes.
-    fn start_refresh(&mut self, cx: &mut Context<Self>) {
+    fn start_refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (ticks, incoming) = unbounded();
         std::thread::spawn(move || {
             while ticks.try_send(()).is_ok() {
                 std::thread::sleep(REFRESH);
             }
         });
-        let task = cx.spawn(async move |this, cx| {
+        let task = cx.spawn_in(window, async move |this, cx| {
             // The first tick is the answer `open_popover` already waited for.
             let _ = incoming.recv().await;
             while incoming.recv().await.is_ok() {
-                if this.update(cx, |this, cx| this.read_marks(cx)).is_err() {
+                if this.update_in(cx, |this, window, cx| this.read_marks(window, cx)).is_err() {
                     break;
                 }
             }
@@ -177,43 +181,59 @@ impl UpdateView {
         }
     }
 
-    /// Asks the window what a restart would end; counted for the tests.
-    fn ask_facts(&mut self, cx: &mut Context<Self>) -> Task<RestartFacts> {
-        #[cfg(feature = "test-support")]
-        {
-            self.probe_reads += 1;
-        }
-        self.restart.facts(cx)
-    }
-
     /// The same ask for the refresh while the popover stays open: never two in flight, the rows change in place.
-    fn read_marks(&mut self, cx: &mut Context<Self>) {
+    fn read_marks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.asking {
             return;
         }
         self.asking = true;
         let facts = self.ask_facts(cx);
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let facts = facts.await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.asking = false;
+                let kept_all = this.popover.as_ref().is_some_and(|popover| keeps_all(&popover.shown));
                 this.set_facts(&facts, cx);
+                // Enter must not end what the popover has only now begun to name.
+                if kept_all
+                    && !keeps_all(&facts)
+                    && let Some(popover) = &this.popover
+                    && popover.primary.is_focused(window)
+                {
+                    window.focus(&popover.cancel, cx);
+                }
             });
         })
         .detach();
     }
 
-    fn set_facts(&mut self, facts: &RestartFacts, cx: &mut Context<Self>) {
+    pub(super) fn set_facts(&mut self, facts: &RestartFacts, cx: &mut Context<Self>) {
         let Some(popover) = &mut self.popover else { return };
         let (rows, names) = (rows_of(facts), unsaved_names(facts));
         let unsaved = (!names.is_empty() || popover.unsaved.is_some()).then_some(names);
         let can_save = all_can_save(facts);
+        popover.shown = facts.clone();
         if popover.rows.as_ref() != Some(&rows) || popover.unsaved != unsaved || popover.can_save != can_save {
             popover.can_save = can_save;
             popover.rows = Some(rows);
             popover.unsaved = unsaved;
             cx.notify();
         }
+    }
+
+    pub(super) fn restart(&mut self, new: Version, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(popover) = &self.popover else { return };
+        self.restart_unless_worse(new, popover.shown.clone(), window, cx);
+    }
+
+    /// The restart did not go on: the popover shows why, and Enter cancels.
+    pub(super) fn stop_restart(&mut self, now: &RestartFacts, window: &mut Window, cx: &mut Context<Self>) {
+        self.step = Step::Idle;
+        self.set_facts(now, cx);
+        if let Some(popover) = &self.popover {
+            window.focus(&popover.cancel, cx);
+        }
+        cx.notify();
     }
 
     /// Restart once every unsaved file is saved; a refused save keeps the window, and its item has posted why.
@@ -223,6 +243,8 @@ impl UpdateView {
             return;
         }
         popover.saving = true;
+        // What was shown at the press: the refresh goes on while the files are saved.
+        let shown = popover.shown.clone();
         let save = self.restart.save_all(cx);
         // Detached: dropping a save half way would leave the item saving for good.
         cx.spawn_in(window, async move |this, cx| {
@@ -231,7 +253,7 @@ impl UpdateView {
                 let Some(popover) = &mut this.popover else { return };
                 popover.saving = false;
                 match saved {
-                    Saved::Done => this.restart(new, window, cx),
+                    Saved::Done => this.restart_unless_worse(new, shown, window, cx),
                     Saved::Refused => this.drop_popover(cx),
                 }
             });
@@ -490,7 +512,12 @@ fn rows_of(state: &RestartFacts) -> Rows {
     let folder = state.folder.as_deref().and_then(|path| path.file_name()).map(|name| name.to_string_lossy());
     let terminals: Vec<Row> =
         state.rows.iter().map(|row| Row { label: row.label.clone(), running: running(&row.running) }).collect();
-    close_text::restart_rows(folder.as_deref(), &terminals)
+    close_text::restart_block(folder.as_deref(), &terminals, state.kept, &state.because, state.off.as_deref())
+}
+
+/// The restart keeps every program there is, and there is one.
+fn keeps_all(facts: &RestartFacts) -> bool {
+    facts.kept > 0 && facts.rows.is_empty() && facts.because.is_empty()
 }
 
 fn unsaved_names(state: &RestartFacts) -> Vec<String> {
@@ -545,7 +572,7 @@ fn all_can_save(facts: &RestartFacts) -> bool {
     facts.unsaved.iter().all(|file| file.can_save)
 }
 
-/// The warning icon and fg lines when a program runs, else one muted line; the program's name in mono.
+/// The warning icon and fg lines when a program ends, else one muted line; the program's name in mono.
 fn terminal_rows(rows: &Rows, window: &Window) -> AnyElement {
     let lines = v_flex().flex_1().min_w_0().children(rows.lines.iter().map(|line| line_text(line, window)));
     if !rows.warning {
@@ -562,12 +589,5 @@ fn terminal_rows(rows: &Rows, window: &Window) -> AnyElement {
 }
 
 fn line_text(line: &Line, window: &Window) -> impl IntoElement {
-    let Some(mono) = line.mono.clone() else { return StyledText::new(line.text.clone()) };
-    let run = |len, font| TextRun { font, color: rgb(theme::FG).into(), ..window.text_style().to_run(len) };
-    let runs = vec![
-        run(mono.start, window.text_style().font()),
-        run(mono.len(), theme::mono_font(window)),
-        run(line.text.len() - mono.end, window.text_style().font()),
-    ];
-    StyledText::new(line.text.clone()).with_runs(runs)
+    theme::mono_line(line.text.clone(), line.mono.clone(), window)
 }

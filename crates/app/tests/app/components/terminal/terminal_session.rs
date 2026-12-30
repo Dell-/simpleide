@@ -490,7 +490,7 @@ fn a_shell_that_cannot_start_keeps_its_tab_and_shows_a_notice(cx: &mut TestAppCo
 }
 
 /// Runs `script` in the terminal, closes the window and returns how long the program of the script outlived it.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn close_the_window_over(script: &str, cx: &mut TestAppContext) -> Duration {
     let (_guard, folder) = dir();
     std::fs::write(folder.join("go"), script).unwrap();
@@ -511,14 +511,14 @@ fn close_the_window_over(script: &str, cx: &mut TestAppContext) -> Duration {
     closed.elapsed()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[gpui_kit::test]
 fn closing_the_window_ends_the_shell_and_its_program_within_two_seconds(cx: &mut TestAppContext) {
     let took = close_the_window_over("echo $$ > pid\nexec sleep 1000\n", cx);
     assert!(took < Duration::from_secs(2), "took {took:?}");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[gpui_kit::test]
 fn closing_the_window_kills_a_program_that_ignores_the_hangup_two_seconds_after_the_close(cx: &mut TestAppContext) {
     let took = close_the_window_over("trap '' HUP\necho $$ > pid\nexec sleep 1000\n", cx);

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use terminal::protocol::{Message, PROTOCOL, Role, SessionInfo, decode, encode};
 
-use super::{Control, Host, LIMIT, find, spawn_message};
+use super::{Control, Host, LIMIT, find, read_limit, spawn_message, state};
 use crate::temp_home::temp_home_env;
 
 /// A test's own folder, which is also the HOME of its shells.
@@ -66,16 +66,14 @@ pub fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 
 /// The host has reaped the process, so it has seen the shell's end (a zombie still counts as not reaped).
 pub fn wait_reaped(pid: u32) {
-    wait_until("the shell to be reaped", || !Path::new(&format!("/proc/{pid}")).exists());
+    wait_until("the shell to be reaped", || state(pid).is_none());
 }
 
 /// The process sleeps for 300 ms on end: a flooding program is then blocked on a terminal nobody takes from.
 pub fn wait_blocked(pid: u32) {
     let mut since = Instant::now();
     wait_until("the program to block", || {
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-        let state = stat.rsplit(')').next().and_then(|rest| rest.trim().chars().next());
-        if state != Some('S') {
+        if state(pid) != Some('S') {
             since = Instant::now();
         }
         since.elapsed() > Duration::from_millis(300)
@@ -119,7 +117,7 @@ pub fn raw_data(host: &Host, session: u32, owner: u64) -> UnixStream {
 
 /// Reads exactly the `Attached` frame of `session` and leaves every byte after it unread.
 pub fn read_attached(stream: &mut UnixStream, session: u32) {
-    stream.set_read_timeout(Some(LIMIT)).unwrap();
+    read_limit(stream, LIMIT);
     let mut frame = vec![0; 4];
     stream.read_exact(&mut frame).expect("an Attached frame");
     let length = u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]) as usize;
@@ -131,7 +129,7 @@ pub fn read_attached(stream: &mut UnixStream, session: u32) {
 
 /// Everything the host sends until it closes the connection or `marker` is there; panics after `LIMIT`.
 pub fn read_to(stream: &mut UnixStream, marker: Option<&str>) -> Vec<u8> {
-    stream.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+    read_limit(stream, Duration::from_millis(50));
     let started = Instant::now();
     let mut seen = Vec::new();
     loop {

@@ -70,7 +70,8 @@ impl AppWindow {
 
     /// What Settings needs of this window.
     pub(crate) fn under_settings(&self, cx: &Context<Self>) -> settings::Over {
-        settings::Over::new(cx.weak_entity(), &self.parts, &self.ports, &self.registry)
+        let own_restart = self.own_restart.clone();
+        settings::Over::new(cx.weak_entity(), &self.parts, &self.ports, &self.registry, own_restart)
     }
 
     /// The gear at the title bar's left end, in every state of the window.

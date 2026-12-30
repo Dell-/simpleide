@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 use component_set::Choices;
 use layout::KindState;
-use ::frame::test_support::{AppWindow, ListRow, PanelSummary, ProjectsSetup, StartInstance, WindowSetup};
+use ::frame::test_support::{hang_saved_choices, AppWindow, ListRow, PanelSummary, ProjectsSetup, StartInstance, WindowSetup};
 use terminal_component::test_support::{TerminalTab, TerminalView};
 
 mod components;

@@ -1,7 +1,7 @@
 //! The terminal host in-process with real `/bin/sh` shells (idle is `host_idle_unix.rs`).
 //! Every test starts its own host in a temporary runtime folder and waits only for states that exist after the
 //! action (an output-only marker such as `$((1+1))`, a pid gone, a connection closed), each bounded.
-#![cfg(target_os = "linux")]
+#![cfg(unix)]
 
 mod host_common;
 mod temp_home;

@@ -410,6 +410,26 @@ fn a_read_only_state_folder_gives_write_keeps_the_list_and_leaves_no_temporary_f
     assert_eq!(names(place.state()), set(&[LIST, LOCK]));
 }
 
+// Break (bug): the list of the user's folders is readable by others where the state folder is open to them; or the
+// mode of a temporary file that was left behind stays on the new list.
+#[cfg(unix)]
+#[test]
+fn the_list_and_its_lock_are_the_users_alone_in_an_open_state_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, place) = scratch();
+    let open = fs::Permissions::from_mode(0o755);
+    fs::create_dir(place.state()).unwrap();
+    fs::set_permissions(place.state(), open.clone()).unwrap();
+    let left = list_file(&place).with_extension("tmp");
+    fs::write(&left, b"left").unwrap();
+    fs::set_permissions(&left, open).unwrap();
+    update(&place, Op::Opened(p("/p/a"), 1), soon()).unwrap();
+    for name in [LIST, LOCK] {
+        let mode = fs::metadata(place.state().join(name)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{name}");
+    }
+}
+
 // Break (bug): stray files (temporary, backup, extra locks) pile up in the user's state folder.
 #[test]
 fn after_a_run_the_lock_file_and_the_list_are_the_only_files() {

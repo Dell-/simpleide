@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -266,8 +266,8 @@ fn move_aside(file: &Path) -> Result<PathBuf, RecentError> {
 /// A temporary file in the same folder, `sync_all`, then a rename: a reader never sees half a list.
 fn write_atomically(file: &Path, bytes: &[u8]) -> Result<(), RecentError> {
     let temporary = file.with_extension("tmp");
-    let written = fs::write(&temporary, bytes)
-        .and_then(|()| File::open(&temporary)?.sync_all())
+    let written = private_file::create_new(&temporary)
+        .and_then(|mut new| new.write_all(bytes).and_then(|()| new.sync_all()))
         .and_then(|()| fs::rename(&temporary, file));
     written.map_err(|error| {
         let _ = fs::remove_file(&temporary);

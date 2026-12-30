@@ -47,12 +47,16 @@ impl Places {
         Some(Places { config: crate::os::config_dir(env), runtime: crate::os::runtime_dir(env, &state), state })
     }
 
+    /// Where `prepare_app_home` makes the folder; `None` without a home.
+    pub fn app_home_path(env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+        crate::os::absolute_var(env, crate::os::HOME_VARIABLE).map(|home| home.join(".simple-ide"))
+    }
+
     /// Prepares the app's own folder `.simple-ide` in the user's home (`HOME`, on Windows `USERPROFILE`): what belongs to
     /// no single project.
     pub fn prepare_app_home(env: &dyn Fn(&str) -> Option<OsString>) -> Result<PathBuf, String> {
-        let home = crate::os::absolute_var(env, crate::os::HOME_VARIABLE)
+        let path = Self::app_home_path(env)
             .ok_or_else(|| format!("app home unavailable: {} must be absolute", crate::os::HOME_VARIABLE))?;
-        let path = home.join(".simple-ide");
         crate::os::ensure_private_dir(&path)
             .map_err(|source| RuntimeDirError::Io { path: path.clone(), source }.to_string())?;
         Ok(path)
@@ -161,7 +165,7 @@ mod tests {
     }
 
     // Break (bug): a build that reports a folder it never made.
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(unix))]
     #[test]
     fn other_systems_report_not_built() {
         let scratch = tempfile::tempdir().unwrap();

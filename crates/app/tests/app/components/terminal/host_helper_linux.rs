@@ -11,6 +11,7 @@ use tempfile::TempDir;
 use terminal::protocol::PROTOCOL;
 use terminal::{HostLink, Palette, Rgb, Session, SessionConfig, Size};
 
+use crate::frame::process_gone;
 use crate::temp_home::temp_home_env;
 
 const HELPER: &str = env!("CARGO_BIN_EXE_simple-ide-terminal-host");
@@ -33,12 +34,6 @@ fn folder(root: &Path, name: &str, mode: u32) -> PathBuf {
     std::fs::create_dir(&path).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
     path
-}
-
-/// Alive = in `/proc` and not a zombie.
-fn alive(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .is_ok_and(|stat| stat.rsplit(')').next().is_some_and(|rest| !rest.trim_start().starts_with('Z')))
 }
 
 fn signal(pid: u32, name: &str) {
@@ -170,7 +165,7 @@ impl Helper {
         assert!(status.unwrap().success(), "{status:?} {errors}");
         assert!(!self.socket().exists(), "the socket file is left");
         for pid in &self.pids {
-            wait_until(limit, "the end of a process of the shell", || !alive(*pid));
+            wait_until(limit, "the end of a process of the shell", || process_gone(*pid));
         }
     }
 }
@@ -179,7 +174,7 @@ impl Drop for Helper {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        for pid in self.pids.iter().filter(|pid| alive(**pid)) {
+        for pid in self.pids.iter().filter(|pid| !process_gone(**pid)) {
             let _ = Command::new("kill").args(["-KILL", &pid.to_string()]).status();
         }
     }
@@ -209,8 +204,10 @@ fn the_client_starts_the_real_helper_and_a_session_over_it_echoes() {
     let runtime = folder(root.path(), "rt", 0o700);
     let deadline = Instant::now() + LIMIT;
     let env = temp_home_env(root.path());
-    let link =
-        HostLink::start(Path::new(HELPER), &runtime, &env, &|| Instant::now() < deadline).expect("the helper starts");
+    let link = HostLink::start(&runtime, || ::terminal::host::spawn(Path::new(HELPER), &runtime, &env), &|| {
+        Instant::now() < deadline
+    })
+    .expect("the helper starts");
     let link = Arc::new(link);
     let session = session(&link, root.path());
     run(&session, "echo EC''HO=$((1+1))");
@@ -226,10 +223,9 @@ fn a_descriptor_the_helper_inherits_reaches_no_shell() {
     let mut leaking = Command::new("/bin/sh");
     leaking.args(["-c", r#"exec 7</dev/null; exec "$0" "$@""#, HELPER]);
     let mut helper = Helper::start_by(leaking);
-    let open = |pid: u32| std::fs::symlink_metadata(format!("/proc/{pid}/fd/7")).is_ok();
     let (_link, session) = helper.open();
-    let shell = shell_pid(&session);
-    assert!(!open(shell), "the shell has the descriptor");
+    run(&session, "test -e /dev/fd/7; echo FD''7=$?");
+    assert_eq!(answer(&session, "FD7="), "1", "the shell has the descriptor");
 }
 
 // Breaks: the helper dies at once on a signal and leaves the user's programs running with no window.
@@ -265,6 +261,8 @@ fn a_signal_as_soon_as_the_socket_appears_and_a_second_one_during_the_stop_end_c
 }
 
 // Breaks: the helper blocks or ignores the signals its shells inherit, so a hang-up no longer ends them.
+// Linux alone: the masks are read from `/proc`, and `ps` of macOS is not known to tell them.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_shell_of_the_helper_has_the_hang_up_and_end_signals_neither_blocked_nor_ignored() {
     let mut helper = Helper::start();
@@ -294,7 +292,7 @@ fn keeps_names_the_protocol_of_the_terminals_and_starts_nothing() {
     let root = tempfile::tempdir().unwrap();
     let out = run_to_end(APP, &["--keeps"], root.path());
     assert_eq!(out.status.code(), Some(0), "{out:?}");
-    assert_eq!(String::from_utf8_lossy(&out.stdout), format!("terminal {PROTOCOL}\n"));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), format!("terminal {PROTOCOL}\nterminal-host {PROTOCOL}\n"));
     assert!(!root.path().join("home").exists(), "--keeps wrote into the HOME");
 }
 

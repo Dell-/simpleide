@@ -9,7 +9,6 @@ use gpui_kit::App;
 use terminal::{LinkError, StartError, StartFault};
 use workbench::{HostFault, RuntimeFault, TerminalStartFault};
 
-use crate::launch_check::runtime_fault;
 
 pub(crate) enum Failure {
     FolderGone(PathBuf),
@@ -20,6 +19,14 @@ pub(crate) enum Failure {
     NoHost(NoHost),
     /// It did not start in time.
     NotStarted,
+    /// The shell the tab waited for ended with its host.
+    HostGone,
+    /// The take did not move the shell the tab waited for.
+    InOldWindow,
+    /// The other window's host no longer has the shell.
+    NotKept,
+    /// Another program took the window's shells before the tab had its screen.
+    Taken,
 }
 
 /// A failure of the window's link to its host as a whole.
@@ -84,7 +91,7 @@ impl StartFailed {
         if retry {
             let title = title.clone();
             let run = NoticeRun::new(move |cx| try_again(&title, cx));
-            notice.actions.push(NoticeAction { label: "Try Again".into(), primary: true, run });
+            notice.actions.push(try_again_action(run));
         }
         let key = notices.post(notice, cx);
         let mut reasons = self.reasons.borrow_mut();
@@ -121,16 +128,52 @@ impl StartFailed {
     }
 }
 
-/// The notice and whether trying again can help.
-fn notice(failure: &Failure) -> (Notice, bool) {
-    let words = |notice: workbench::Notice| Notice {
+/// The one notice for the kept terminals that are in one state.
+#[derive(Default)]
+pub(crate) struct KeptNotice(RefCell<Option<(String, NoticeKey)>>);
+
+impl KeptNotice {
+    /// `labels` are the titles of their tabs, `said` words them. The notice is replaced when its title changes and
+    /// goes with the last; after its x it stays away while the title is the same.
+    pub(crate) fn tell(
+        &self,
+        labels: &[String],
+        said: fn(&[String]) -> workbench::Notice,
+        try_again: impl Fn(&mut App) + 'static,
+        notices: &PostNotice,
+        cx: &mut App,
+    ) {
+        let notice = (!labels.is_empty()).then(|| Notice { tone: Tone::Info, ..words(said(labels)) });
+        let title = notice.as_ref().map(|notice| notice.title.clone());
+        if self.0.borrow().as_ref().map(|(shown, _)| shown) == title.as_ref() {
+            return;
+        }
+        if let Some((_, key)) = self.0.take() {
+            notices.dismiss(key, cx);
+        }
+        let Some((mut notice, title)) = notice.zip(title) else { return };
+        notice.actions.push(try_again_action(NoticeRun::new(try_again)));
+        self.0.replace(Some((title, notices.post(notice, cx))));
+    }
+}
+
+fn try_again_action(run: NoticeRun) -> NoticeAction {
+    NoticeAction { label: "Try Again".into(), primary: true, run }
+}
+
+fn words(notice: workbench::Notice) -> Notice {
+    Notice {
         title: notice.title,
         detail: notice.detail,
         path: notice.path,
         detail_path: notice.detail_path,
         tone: Tone::Error,
         actions: Vec::new(),
-    };
+    }
+}
+
+/// The notice and whether trying again can help.
+fn notice(failure: &Failure) -> (Notice, bool) {
     let fault = match failure {
         Failure::FolderGone(folder) => {
             return (words(workbench::Notice::cannot_start_terminal_in_gone_folder(folder)), false);
@@ -144,7 +187,12 @@ fn notice(failure: &Failure) -> (Notice, bool) {
         Failure::Start(StartError::Limit) => TerminalStartFault::Limit,
         // `crates/terminal` gets `NotFound` only from the connect to the host's socket.
         Failure::Start(StartError::Host { kind: io::ErrorKind::NotFound }) => TerminalStartFault::NoNewTerminals,
-        Failure::Start(StartError::Host { .. }) | Failure::NotStarted => TerminalStartFault::NotStarted,
+        Failure::Start(StartError::Host { .. })
+        | Failure::NotStarted
+        | Failure::HostGone
+        | Failure::InOldWindow
+        | Failure::NotKept
+        | Failure::Taken => TerminalStartFault::NotStarted,
         Failure::NoHost(fault) => no_host(fault),
     };
     (words(workbench::Notice::cannot_start_terminal(fault)), fault.try_again_helps())
@@ -167,8 +215,20 @@ fn no_host(fault: &NoHost) -> TerminalStartFault<'_> {
         NoHost::Runtime(problem) => TerminalStartFault::Runtime(runtime_fault(problem)),
         NoHost::PathTooLong(folder) => TerminalStartFault::Runtime(RuntimeFault::PathTooLong(folder)),
         // A start is silent only when its closed window gave it up, so nobody reads these words.
-        NoHost::Link { error: LinkError::Start(StartFault::Silent { .. }), .. } | NoHost::Lost | NoHost::Unanswered => {
-            TerminalStartFault::NotStarted
-        }
+        // Only a take says `Gone`, and a take's failure is not told here.
+        NoHost::Link { error: LinkError::Start(StartFault::Silent { .. }) | LinkError::Gone, .. }
+        | NoHost::Lost
+        | NoHost::Unanswered => TerminalStartFault::NotStarted,
+    }
+}
+
+fn runtime_fault(problem: &RuntimeProblem) -> RuntimeFault<'_> {
+    match problem {
+        RuntimeProblem::NoPlace => RuntimeFault::NoHome,
+        RuntimeProblem::Unusable { folder, fault } => match fault {
+            contract::RuntimeFault::NotAFolder => RuntimeFault::NotAFolder(folder),
+            contract::RuntimeFault::AnotherUsers => RuntimeFault::AnotherUsers(folder),
+            contract::RuntimeFault::Refused(text) => RuntimeFault::Refused(folder, text),
+        },
     }
 }

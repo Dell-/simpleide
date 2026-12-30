@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use super::StopHandle;
 use super::shell::Shell;
-use crate::os::{Stream, path_from_bytes, peer_closed};
+use crate::os::{Stream, inheritance_lock, path_from_bytes, peer_closed};
 use crate::protocol::{Message, NotStartedReason, Role, SessionInfo, write_message};
 use crate::values::{Running, Size};
 
@@ -33,8 +33,6 @@ struct DataRecord {
     connection: u64,
     /// `Attached` and its part are out.
     served: bool,
-    /// Set by the `Take` that shut the connection.
-    shut: Arc<AtomicBool>,
 }
 
 struct Entry {
@@ -46,16 +44,19 @@ struct Entry {
     ending: bool,
     /// The exit status of a shell that has ended and is still here.
     ended: Option<i32>,
+    /// From a `Take` until an attach has its replay out: an end with no attach under way is reported, not held. The
+    /// new window would take the replay of a held shell for its success and close the tab at the end that follows.
+    taken: bool,
 }
 
 impl Entry {
     fn is_attached(&self) -> bool {
-        self.data.as_ref().is_some_and(|data| data.served && !data.shut.load(Ordering::SeqCst))
+        self.data.as_ref().is_some_and(|data| data.served)
     }
 
     /// An ended shell of a window that has not seen its output yet is kept for the attach that shows it.
     fn keeps(&self, owned: bool) -> bool {
-        owned && !self.ending && !self.is_attached()
+        owned && !self.ending && !(self.taken && self.data.is_none()) && !self.is_attached()
     }
 }
 
@@ -111,7 +112,6 @@ pub(super) struct Shared {
     /// Every open connection that counts. Locked after `registry`, never before it.
     pub connections: Mutex<HashMap<u64, Connection>>,
     pub next_connection: AtomicU64,
-    pub closing: AtomicBool,
 }
 
 fn write_to(mut stream: &Stream, message: &Message) -> io::Result<()> {
@@ -187,10 +187,13 @@ impl Shared {
         let shared = self.clone();
         let env = env.into_iter().collect();
         let folder = path_from_bytes(folder);
-        match Shell::start(shell, &folder, env, size, move |status| shared.ended(session, status)) {
+        let no_accept = inheritance_lock();
+        let started = Shell::start(shell, &folder, env, size, move |status| shared.ended(session, status));
+        drop(no_accept);
+        match started {
             Ok(shell) => {
                 let shell_pid = shell.info(session).shell_pid;
-                let entry = Entry { shell, data: None, announced: false, ending: false, ended: None };
+                let entry = Entry { shell, data: None, announced: false, ending: false, ended: None, taken: false };
                 registry.shells.insert(session, entry);
                 Message::Spawned { session, shell_pid }
             }
@@ -230,9 +233,10 @@ impl Shared {
 
     /// Frees an ended shell and tells the owner; the host stops if nothing keeps it.
     fn report(&self, mut registry: MutexGuard<'_, Registry>, session: u32, status: i32) {
-        if registry.shells.remove(&session).is_none() {
+        if registry.shells.get(&session).is_none_or(|entry| entry.ended.is_none()) {
             return;
         }
+        registry.shells.remove(&session);
         let done = registry.shells.is_empty() && registry.owner.is_none();
         // With the host itself going, the end of the connection says it: an `Exited` would read as the shell's own end.
         let owner = registry.owner.as_ref().filter(|_| !registry.ending).map(|owner| owner.writer.clone());
@@ -322,6 +326,13 @@ impl Shared {
             registry.former.insert(former.connection);
         }
         registry.had_owner = true;
+        // Held for the former owner, which will not show them now.
+        registry.shells.retain(|_, entry| entry.ended.is_none());
+        for entry in registry.shells.values_mut() {
+            entry.taken = true;
+            // The former owner's connection, shut above, is no attach under way.
+            entry.data = None;
+        }
         let sessions = Registry::infos(registry.shells.iter().filter(|(_, entry)| !entry.ending));
         // Locked before the registry is let go, so that no `Exited` overtakes `Sessions`; nobody else writes to a
         // connection that was not the owner, so this never waits.
@@ -379,7 +390,7 @@ impl Shared {
             return None;
         }
         let entry = registry.shells.get_mut(&session)?;
-        entry.data = Some(DataRecord { connection, served: false, shut: shut.clone() });
+        entry.data = Some(DataRecord { connection, served: false });
         if let Some(open) = self.connections.lock().unwrap().get_mut(&connection) {
             open.data = Some(shut.clone());
         }
@@ -392,15 +403,23 @@ impl Shared {
         let entry = registry.shells.get_mut(&session)?;
         let data = entry.data.as_mut().filter(|data| data.connection == connection)?;
         data.served = true;
+        entry.taken = false;
         entry.ended.filter(|_| entry.announced && entry.is_attached())
     }
 
+    /// The connection is over; an end that was held for its attach is reported if that attach failed.
     pub fn forget_data(&self, connection: u64, session: u32) {
         let mut registry = self.registry();
-        if let Some(entry) = registry.shells.get_mut(&session)
-            && entry.data.as_ref().is_some_and(|data| data.connection == connection)
-        {
-            entry.data = None;
+        let owned = registry.owner.is_some();
+        let Some(entry) = registry.shells.get_mut(&session) else {
+            return;
+        };
+        if entry.data.as_ref().is_none_or(|data| data.connection != connection) {
+            return;
+        }
+        entry.data = None;
+        if let Some(status) = entry.ended.filter(|_| entry.announced && !entry.keeps(owned)) {
+            self.report(registry, session, status);
         }
     }
 

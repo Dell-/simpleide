@@ -4,6 +4,7 @@
 use contract::points::Running;
 
 use super::close_support::*;
+use super::settings_switches::{click, page_of};
 use super::*;
 
 /// The Dialog's box at 1280 x 800: left 420, width 440, the given height exact; the top is 80, or 79.5 when the height is
@@ -258,4 +259,21 @@ fn the_buttons_of_the_window_question_show_the_words_the_text_gives(cx: &mut Tes
     for word in &lines[lines.len() - 2..] {
         assert_eq!(app.drawn_labelled(word, cx), 1, "{word}");
     }
+}
+
+// Breaks (bug, a running program ends unasked): the close decides by what ran before it waited for a switch's write.
+#[gpui_kit::test]
+fn a_program_begun_while_the_close_waits_for_a_switch_is_asked_about(cx: &mut TestAppContext) {
+    let (_guard, folder) = dir();
+    let (_home, app) = page_of(cx, SCRIPT_ONLY, Some(&folder));
+    cx.update(::frame::test_support::hang_saved_choices);
+    click(&app, "script", cx);
+    app.system_close(cx);
+    app.advance(Duration::from_millis(100), cx);
+    script(1).answer(busy("make"));
+
+    // The bound of the wait for the write.
+    app.advance(Duration::from_secs(2), cx);
+
+    assert!(app.wait_window_question(cx).contains(&"make is running in script 1.".to_string()));
 }

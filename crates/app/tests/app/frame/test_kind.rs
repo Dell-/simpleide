@@ -22,7 +22,7 @@ use gpui_kit::base::async_util::{Sender, unbounded};
 use gpui_kit::component::IconName;
 use gpui_kit::{
     AnyView, App, Context, FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Task, TestSupportExt as _, Window, div,
+    SharedString, Styled as _, Task, TestSupportExt as _, Window, div,
 };
 
 use super::*;
@@ -38,11 +38,13 @@ pub(crate) struct ItemPlan {
     pub hang: bool,
     /// `save` answers only when the test calls `ItemState::finish_save`.
     pub held: bool,
+    /// `is_kept` answers yes while there are unsaved changes.
+    pub kept: bool,
 }
 
 impl ItemPlan {
     pub(crate) fn named(name: &str) -> Self {
-        Self { name: name.into(), running: None, unsaved: None, save: Saved::Done, hang: false, held: false }
+        Self { name: name.into(), running: None, unsaved: None, save: Saved::Done, hang: false, held: false, kept: false }
     }
 
     pub(crate) fn running(mut self, running: Running) -> Self {
@@ -58,6 +60,11 @@ impl ItemPlan {
 
     pub(crate) fn held(mut self) -> Self {
         self.held = true;
+        self.unsaved(Saved::Done)
+    }
+
+    pub(crate) fn kept(mut self) -> Self {
+        self.kept = true;
         self.unsaved(Saved::Done)
     }
 
@@ -178,6 +185,10 @@ impl WorkItem for TestItem {
         self.state.unsaved.borrow().clone()
     }
 
+    fn is_kept(&self, _: &App) -> bool {
+        self.plan.kept && self.state.unsaved.borrow().is_some()
+    }
+
     fn save(&mut self, cx: &mut App) -> Task<Saved> {
         self.state.saves.set(self.state.saves.get() + 1);
         let (state, ports) = (self.state.clone(), self.ports.clone());
@@ -264,6 +275,16 @@ pub(crate) fn new_item_calls() -> u32 {
     NEW_CALLS.get()
 }
 
+/// Puts a mark of the test's own among the labels `take_restored` answers, to order a call against `restore`.
+pub(crate) fn note_restored(mark: &str) {
+    RESTORED.with_borrow_mut(|labels| labels.push(mark.to_string()));
+}
+
+/// An item of the test kind made by the test itself, for a `Placement`.
+pub(crate) fn plain_item(name: &str, ports: Ports, cx: &mut App) -> Box<dyn WorkItem> {
+    make_item(ItemPlan::named(name), ports, cx)
+}
+
 /// `restore` of `rkind` answers an error for these labels, until the next call.
 pub(crate) fn refuse_restore(labels: &[&str]) {
     REFUSED.set(labels.iter().map(|label| label.to_string()).collect());
@@ -302,7 +323,7 @@ fn file_open(request: FileRequest, _: &WindowParts, ports: Ports, _: Placement, 
 
 /// The file opener of the Editor-like test kind: makes an item named by the file and puts it through its
 /// `Placement` (preview for `Opening::Preview`, focus as `set_focus_on_add` says); a refusal posts the opener's own toast.
-fn placing_open(request: FileRequest, _: &WindowParts, ports: Ports, placement: Placement, cx: &mut App) {
+pub(crate) fn placing_open(request: FileRequest, _: &WindowParts, ports: Ports, placement: Placement, cx: &mut App) {
     PLACEMENTS.with_borrow_mut(|kept| kept.push(placement.clone()));
     let name = request.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let item = make_item(ItemPlan::named(&name), ports.clone(), cx);
@@ -476,10 +497,15 @@ impl Fixture {
 
     /// Adds `count` items of the test kind (the window has a folder).
     pub(crate) fn add_items(&self, count: usize, cx: &mut TestAppContext) {
+        self.add_items_of("tkind", count, cx);
+    }
+
+    pub(crate) fn add_items_of(&self, kind: &str, count: usize, cx: &mut TestAppContext) {
         for _ in 0..count {
             // The kind icon only makes the first item (the panel is then Focused, and the icon hides it): later items
             // come from the panel's own "+" button.
-            let id = if self.shows("new-tkind", cx) { "new-tkind" } else { "kind-tkind" };
+            let new = SharedString::from(format!("new-{kind}"));
+            let id = if self.shows(new.clone(), cx) { new } else { format!("kind-{kind}").into() };
             self.click(id, cx);
             self.frame(cx);
         }

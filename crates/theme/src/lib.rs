@@ -209,6 +209,7 @@ pub fn init(cx: &mut App) {
         t.colors.muted = rgb(CODE_BLOCK).into();
         t.colors.selection = rgb(SELECTION).into();
         t.colors.caret = rgb(CURSOR).into();
+        t.colors.switch_thumb = rgb(0xffffff).into();
         // An idle window repaints nothing.
         t.cursor_blink = CursorBlink::steady();
     });
@@ -304,4 +305,16 @@ pub fn mono_font(window: &Window) -> Font {
     let installed = window.text_system().all_font_names();
     let family = FONT_FAMILIES.iter().find(|family| installed.iter().any(|name| name == *family));
     font(*family.unwrap_or(&FONT_FAMILIES[0]))
+}
+
+/// A line of text with `mono`, a range of its bytes, in the mono font.
+pub fn mono_line(text: String, mono: Option<std::ops::Range<usize>>, window: &Window) -> StyledText {
+    let Some(mono) = mono else { return StyledText::new(text) };
+    let run = |len, font| TextRun { font, color: rgb(FG).into(), ..window.text_style().to_run(len) };
+    let runs = vec![
+        run(mono.start, window.text_style().font()),
+        run(mono.len(), mono_font(window)),
+        run(text.len() - mono.end, window.text_style().font()),
+    ];
+    StyledText::new(text).with_runs(runs)
 }

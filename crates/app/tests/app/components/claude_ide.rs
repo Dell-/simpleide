@@ -18,6 +18,8 @@ const WITH_TERMINALS: &[contract::Component] =
     &[claude_ide_component::COMPONENT, file_tree_component::COMPONENT, terminal_component::COMPONENT];
 
 mod change;
+#[cfg(unix)]
+mod restart;
 
 fn window_of(home: &Path, folder: &Path, cx: &mut TestAppContext) -> Fixture {
     window_with(COMPONENTS, home, folder, cx)
@@ -29,7 +31,7 @@ fn window_with(
     folder: &Path,
     cx: &mut TestAppContext,
 ) -> Fixture {
-    window_at(components, home, None, folder, cx)
+    window_at(components, home, None, Some(folder), cx)
 }
 
 /// `window_with` that keeps the project's state between launches: it has the app's own folder.
@@ -39,24 +41,36 @@ fn window_keeping(
     folder: &Path,
     cx: &mut TestAppContext,
 ) -> Fixture {
-    window_at(components, home, Some(&home.join(".simple-ide")), folder, cx)
+    window_at(components, home, Some(&home.join(".simple-ide")), Some(folder), cx)
+}
+
+/// A window without a folder, launched as the components `file` in `app_home` has it.
+#[cfg(unix)]
+fn window_from_file(home: &Path, app_home: &Path, file: &str, cx: &mut TestAppContext) -> Fixture {
+    std::fs::write(workbench::components_file::path(app_home), file).unwrap();
+    let launch = Launch::from_file(WITH_TERMINALS, Arc::new(UserFacts::new(Some(home), Some(app_home)))).unwrap();
+    opened(&launch, home, None, cx)
 }
 
 fn window_at(
     components: &'static [contract::Component],
     home: &Path,
     app_home: Option<&Path>,
-    folder: &Path,
+    folder: Option<&Path>,
     cx: &mut TestAppContext,
 ) -> Fixture {
-    cx.executor().allow_parking();
     let launch = Launch::prepare(components, &Choices::all_on(), Arc::new(UserFacts::new(Some(home), app_home))).unwrap();
+    opened(&launch, home, folder, cx)
+}
+
+fn opened(launch: &Launch, home: &Path, folder: Option<&Path>, cx: &mut TestAppContext) -> Fixture {
+    cx.executor().allow_parking();
     cx.update(|cx| {
-        ::frame::test_support::init_prepared(cx, None, &launch);
+        ::frame::test_support::init_prepared(cx, None, launch);
         terminal_component::test_support::use_shell(cx, "/bin/sh");
         terminal_component::test_support::use_env(cx, &crate::temp_home::temp_home_env(home));
     });
-    window_only(cx, Some(folder))
+    window_only(cx, folder)
 }
 
 /// The lock files; none while there is no folder for them.

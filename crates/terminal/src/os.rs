@@ -1,22 +1,81 @@
 //! What differs per operating system: the default shell and ending a shell with its programs.
 
 use std::ffi::OsString;
+use std::time::Duration;
+
+use alacritty_terminal::tty;
 
 mod host;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(any(target_os = "macos", windows, test))]
+mod list;
 mod login;
+#[cfg(target_os = "macos")]
+mod mac;
 mod program;
 mod shell_env;
-pub use host::{MACOS, close_inherited_descriptors, shell_path};
-#[cfg(unix)]
-pub(crate) use host::keep_inherited_descriptors_from_children;
+#[cfg(windows)]
+mod windows;
+mod windows_shell;
+pub use host::{MACOS, close_inherited_descriptors, on_this_system, starts_shells};
+pub use windows_shell::{ShellCommand, shell_command, windows_shell};
+pub(crate) use windows_shell::shell_folder;
 pub(crate) use host::{
-    RuntimeFault, check_runtime, file_identity, helper_problem, is_own_socket, on_stop_signals, path_bytes,
-    path_from_bytes, peer, peer_closed, socket_fits, stop_listening,
+    RuntimeFault, accept_until, check_runtime, file_identity, helper_problem, inheritance_lock, is_own_socket,
+    is_self_or_gone, keep_inherited_descriptors_from_children, on_stop_signals, path_bytes, path_from_bytes, peer,
+    peer_closed, raise_open_files, set_read_limit, set_write_limit, socket_fits,
 };
 
+#[cfg(feature = "test-support")]
+thread_local! {
+    static TEST_JOB_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static TEST_LIBRARY_RULE_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// From now on the system refuses this thread the rule on where libraries are looked for. Only Windows has the rule.
+#[cfg(feature = "test-support")]
+pub fn set_test_library_rule_fails(fails: bool) {
+    TEST_LIBRARY_RULE_FAILS.set(fails);
+}
+
+/// From now on no shell that this thread starts can be put in its job. Only Windows has jobs.
+#[cfg(feature = "test-support")]
+pub fn set_test_job_fails(fails: bool) {
+    TEST_JOB_FAILS.set(fails);
+}
+
+/// How long a shell has to obey the end of its terminal before it is killed.
+const KILL_AFTER: Duration = Duration::from_secs(2);
+
 /// The shell named by `SHELL`, else `/bin/sh`.
+#[cfg(not(windows))]
 pub fn default_shell() -> String {
     shell_or_default(std::env::var_os("SHELL"))
+}
+
+#[cfg(windows)]
+pub fn default_shell() -> String {
+    static KEPT: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    let shell = windows_shell::kept_shell(&KEPT, &|name| std::env::var_os(name), &|file| file.is_file(), &system_folder());
+    shell.to_string_lossy().into_owned()
+}
+
+/// Asked of the system: a variable that names it can be set by whoever started the app.
+#[cfg(windows)]
+fn system_folder() -> std::path::PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+
+    let mut buffer = [0u16; 260];
+    // SAFETY: the call writes at most the length it is given.
+    let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), buffer.len() as u32) } as usize;
+    // An empty folder leaves a shell without a whole path, which the start refuses and names.
+    OsString::from_wide(buffer.get(..length).unwrap_or_default()).into()
 }
 
 pub(crate) fn shell_or_default(shell_var: Option<OsString>) -> String {
@@ -29,13 +88,34 @@ pub(crate) fn shell_or_default(shell_var: Option<OsString>) -> String {
 pub(crate) use login::{missing_lang, shell_arguments};
 pub(crate) use program::running_system;
 pub(crate) use shell_env::ask_path;
+
+/// Only Windows looks for the library that opens a pseudoterminal by its name.
+#[cfg(not(windows))]
+pub(crate) fn restrict_library_search() -> std::io::Result<()> {
+    Ok(())
+}
+
+/// The options of a pseudoterminal that say which program it starts, written as this system reads it.
+pub(crate) fn shell_options(shell: &str, more_arguments: Vec<String>) -> std::io::Result<tty::Options> {
+    let mut arguments = shell_arguments(shell);
+    arguments.extend(more_arguments);
+    let command = shell_command(running_system(), shell, arguments)?;
+    Ok(tty::Options {
+        shell: Some(tty::Shell::new(command.program, command.args)),
+        #[cfg(windows)]
+        escape_args: command.escape_args,
+        ..tty::Options::default()
+    })
+}
+
 #[cfg(unix)]
 pub(crate) use unix::{
     Listener, Process, Stream, exit_status, is_executable, make_blocking, own_uid, spawn_detached,
 };
-#[cfg(not(unix))]
-pub(crate) use unsupported::{
-    Listener, Process, Stream, exit_status, is_executable, make_blocking, own_uid, spawn_detached,
+#[cfg(windows)]
+pub(crate) use windows::{
+    Listener, Process, Stream, exit_status, is_executable, make_blocking, own_uid, restrict_library_search,
+    spawn_detached,
 };
 
 #[cfg(unix)]
@@ -45,8 +125,8 @@ mod unix {
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, ExitStatus, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard};
-    use std::time::Duration;
 
     use alacritty_terminal::tty;
     use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
@@ -56,6 +136,11 @@ mod unix {
     };
     use rustix::termios::{Winsize, tcgetpgrp, tcsetwinsize};
 
+    #[cfg(target_os = "linux")]
+    use super::linux::program_name;
+    use super::KILL_AFTER;
+    #[cfg(target_os = "macos")]
+    use super::mac::{children_running, program_name};
     use crate::{Foreground, Size};
 
     pub(crate) use std::os::unix::net::{UnixListener as Listener, UnixStream as Stream};
@@ -95,27 +180,6 @@ mod unix {
     /// flag belongs to the open file, so every copy of it changes.
     pub(crate) fn make_blocking(pty: &tty::Pty) -> io::Result<()> {
         Ok(fcntl_setfl(pty.file(), fcntl_getfl(pty.file())? - OFlags::NONBLOCK)?)
-    }
-
-    /// The name the system reports for the group's leader, else for another member: the leader may have gone while
-    /// the group runs on (`a | b`). `/proc` is Linux's; elsewhere no name is known.
-    #[cfg(target_os = "linux")]
-    fn program_name(group: Pid) -> Option<String> {
-        let comm = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/comm")).ok();
-        let group = group.as_raw_nonzero().get() as u32;
-        let name = comm(group).or_else(|| {
-            let members =
-                std::fs::read_dir("/proc").ok()?.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok());
-            members.filter(|pid| group_of(*pid) == Some(group)).find_map(comm)
-        })?;
-        Some(name.trim_end_matches('\n').to_string())
-    }
-
-    /// The process group in `/proc/<pid>/stat`: the third field after the name, which may itself hold spaces.
-    #[cfg(target_os = "linux")]
-    fn group_of(pid: u32) -> Option<u32> {
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        stat.rsplit(')').next()?.split_whitespace().nth(2)?.parse().ok()
     }
 
     /// What runs behind a shell that holds its terminal, read in the process folder `root` (`/proc` in production): the
@@ -234,13 +298,10 @@ mod unix {
         Some(Stat { parent, session, started })
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     fn program_name(_: Pid) -> Option<String> {
         None
     }
-
-    /// How long a shell has to obey the hang-up before it is killed.
-    const KILL_AFTER: Duration = Duration::from_secs(2);
 
     /// The shell process of a session, its terminal's master side and the process groups found when it was ended.
     /// Once the shell is gone the terminal has no foreground group any more, so they are asked only once.
@@ -248,13 +309,15 @@ mod unix {
         pid: Pid,
         master: File,
         ending: Arc<Mutex<Vec<Pid>>>,
+        /// The shell is reaped, so its number, and its group's, may be another process's.
+        exited: AtomicBool,
     }
 
     impl Process {
         pub fn capture(pty: &tty::Pty) -> io::Result<Process> {
             let pid =
                 i32::try_from(pty.child().id()).ok().and_then(Pid::from_raw).ok_or(io::ErrorKind::InvalidInput)?;
-            Ok(Process { pid, master: pty.file().try_clone()?, ending: Arc::default() })
+            Ok(Process { pid, master: pty.file().try_clone()?, ending: Arc::default(), exited: AtomicBool::new(false) })
         }
 
         /// The shell leads its own session, so its group is its pid; the foreground group is the program it runs.
@@ -302,8 +365,19 @@ mod unix {
             }
         }
 
+        pub fn shell_exited(&self) {
+            self.exited.store(true, Ordering::Release);
+        }
+
+        fn has_exited(&self) -> bool {
+            self.exited.load(Ordering::Acquire)
+        }
+
         /// Hang-up to the shell's and the foreground process group; the kill signal to both after 2 s if still alive.
         pub fn end(&self) {
+            if self.has_exited() {
+                return;
+            }
             let groups = self.groups();
             // Before the hang-up: a shell that dies of it at once must not be seen with no groups to wait for.
             self.ending.lock().unwrap().clone_from(&groups);
@@ -354,14 +428,16 @@ mod unix {
                 #[cfg(target_os = "linux")]
                 // No pause between the reads: this runs on the UI thread; the next check covers a fork in between.
                 Foreground::Shell => children_running(Path::new("/proc"), self.pid(), &mut || {}),
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(target_os = "macos")]
+                Foreground::Shell => children_running(self.pid),
+                #[cfg(not(any(target_os = "linux", target_os = "macos")))]
                 Foreground::Shell => crate::Running::Unknown,
             }
         }
 
         /// The shell and the groups found by `end` no longer exist.
         pub fn is_gone(&self) -> bool {
-            test_kill_process(self.pid).is_err() && alive(&self.ending).is_empty()
+            (self.has_exited() || test_kill_process(self.pid).is_err()) && alive(&self.ending).is_empty()
         }
     }
 
@@ -376,169 +452,6 @@ mod unix {
         for group in alive(ending).iter() {
             // An error means the group is already gone, which is the goal.
             let _ = kill_process_group(*group, Signal::KILL);
-        }
-    }
-}
-
-/// Ending a shell on this system is written with its builds; starting one reports "not supported" as a
-/// notice, so no value of the type exists.
-#[cfg(not(unix))]
-mod unsupported {
-    use std::fs::File;
-    use std::io::{self, Read, Write};
-    use std::net::Shutdown;
-    use std::path::Path;
-    use std::process::{Child, ExitStatus};
-    use std::time::Duration;
-
-    use alacritty_terminal::tty;
-
-    pub(crate) fn own_uid() -> u32 {
-        0
-    }
-
-    pub(crate) fn is_executable(path: &Path) -> bool {
-        path.is_file()
-    }
-
-    pub(crate) fn spawn_detached(_: &Path, _: &Path, _: &[(String, String)]) -> io::Result<Child> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-
-    pub(crate) fn exit_status(_: i32) -> Option<ExitStatus> {
-        None
-    }
-
-    pub(crate) fn make_blocking(_: &tty::Pty) -> io::Result<()> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-
-    /// The host's transport on this system is written with its build: binding reports "not supported",
-    /// so no value of these types exists.
-    pub(crate) enum Listener {}
-
-    impl Listener {
-        pub fn bind(_: &Path) -> io::Result<Listener> {
-            Err(io::ErrorKind::Unsupported.into())
-        }
-
-        pub fn try_clone(&self) -> io::Result<Listener> {
-            match *self {}
-        }
-
-        pub fn incoming(&self) -> std::iter::Empty<io::Result<Stream>> {
-            match *self {}
-        }
-    }
-
-    pub(crate) enum Stream {}
-
-    impl Stream {
-        pub fn connect(_: &Path) -> io::Result<Stream> {
-            Err(io::ErrorKind::Unsupported.into())
-        }
-
-        pub fn pair() -> io::Result<(Stream, Stream)> {
-            Err(io::ErrorKind::Unsupported.into())
-        }
-
-        pub fn try_clone(&self) -> io::Result<Stream> {
-            match *self {}
-        }
-
-        pub fn set_nonblocking(&self, _: bool) -> io::Result<()> {
-            match *self {}
-        }
-
-        pub fn set_read_timeout(&self, _: Option<Duration>) -> io::Result<()> {
-            match *self {}
-        }
-
-        pub fn set_write_timeout(&self, _: Option<Duration>) -> io::Result<()> {
-            match *self {}
-        }
-
-        pub fn shutdown(&self, _: Shutdown) -> io::Result<()> {
-            match *self {}
-        }
-    }
-
-    #[cfg(windows)]
-    impl std::os::windows::io::AsRawSocket for Stream {
-        fn as_raw_socket(&self) -> std::os::windows::io::RawSocket {
-            match *self {}
-        }
-    }
-
-    // `Poller::modify_with_mode` and `delete` take `AsSource`, which is `AsSocket` on Windows.
-    #[cfg(windows)]
-    impl std::os::windows::io::AsSocket for Stream {
-        fn as_socket(&self) -> std::os::windows::io::BorrowedSocket<'_> {
-            match *self {}
-        }
-    }
-
-    impl Read for Stream {
-        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-            match *self {}
-        }
-    }
-
-    impl Write for Stream {
-        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-            match *self {}
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            match *self {}
-        }
-    }
-
-    pub(crate) enum Process {}
-
-    impl Process {
-        pub fn capture(_: &tty::Pty) -> io::Result<Process> {
-            Err(io::ErrorKind::Unsupported.into())
-        }
-
-        pub fn end(&self) {
-            match *self {}
-        }
-
-        pub fn pid(&self) -> u32 {
-            match *self {}
-        }
-
-        pub fn master(&self) -> &File {
-            match *self {}
-        }
-
-        pub fn resize(&self, _: crate::Size) -> io::Result<()> {
-            match *self {}
-        }
-
-        pub fn wait_exit(&self) -> i32 {
-            match *self {}
-        }
-
-        pub fn kill(&self) {
-            match *self {}
-        }
-
-        pub fn is_gone(&self) -> bool {
-            match *self {}
-        }
-
-        pub fn foreground(&self) -> crate::Foreground {
-            match *self {}
-        }
-
-        pub fn folders(&self) -> Vec<std::path::PathBuf> {
-            match *self {}
-        }
-
-        pub fn running(&self) -> crate::Running {
-            match *self {}
         }
     }
 }
@@ -738,5 +651,42 @@ mod running_tests {
         assert_eq!(children_running(&gone, SHELL, &mut || {}), Running::Unknown);
         let empty = Proc::new();
         assert_eq!(read(&empty), Running::Unknown, "the shell's own folder is not there");
+    }
+}
+
+#[cfg(all(test, unix))]
+mod ending_tests {
+    use std::time::{Duration, Instant};
+
+    use alacritty_terminal::event::WindowSize;
+    use alacritty_terminal::tty;
+
+    use super::unix::Process;
+
+    // Bug: a shell reported ended hides a program of its groups that ignored the hang-up, and the window's close
+    // neither waits for it nor kills it.
+    #[test]
+    fn a_shell_reported_ended_is_not_gone_while_a_group_it_was_ended_with_lives() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        let script = format!("trap '' HUP; echo > '{}'; exec sleep 30", ready.display());
+        let shell = tty::Shell::new("/bin/sh".into(), vec!["-c".into(), script]);
+        let options = tty::Options { shell: Some(shell), ..Default::default() };
+        let size = WindowSize { num_lines: 24, num_cols: 80, cell_width: 8, cell_height: 17 };
+        let pty = tty::new(&options, size, 0).unwrap();
+        let process = Process::capture(&pty).unwrap();
+        let started = Instant::now();
+        while !ready.exists() {
+            assert!(started.elapsed() < Duration::from_secs(5), "the program never started");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        process.end();
+        process.shell_exited();
+        let gone = process.is_gone();
+        process.kill();
+        // Dropping the terminal reaps the program.
+        drop(pty);
+        assert!(!gone, "gone while its program ran");
+        assert!(process.is_gone());
     }
 }

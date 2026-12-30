@@ -10,18 +10,20 @@ use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use terminal::{
-    CursorShape, Frame, HostLink, Key, Modifiers, Palette, Rgb, Session, SessionConfig, SessionEvent, Size, StartError,
-};
+use terminal::{HostLink, Key, Modifiers, Palette, Rgb, Session, SessionConfig, SessionEvent, Size, StartError};
 
 mod files;
 mod ime;
 mod input;
 mod menu;
 mod mouse;
+mod paint;
 
 pub(crate) use files::Files;
 pub(crate) use input::typed;
+use paint::paint;
+#[cfg(feature = "test-support")]
+pub use paint::{CursorLook, cursor_look};
 
 use crate::held::{Held, Input};
 use crate::window_state::LET_GO_AFTER;
@@ -38,9 +40,8 @@ fn terminal_palette() -> Palette {
 }
 
 const FONT_SIZE: f32 = 14.0;
-/// The width of a beam cursor and the height of an underline one.
-const CURSOR_THICKNESS: f32 = 2.;
 const LINE_HEIGHT: f32 = 17.0;
+const CUT_LINE_FONT_SIZE: f32 = 13.0;
 const FIRST_OUTPUT: Duration = Duration::from_secs(1);
 
 /// Where a key to paint measurement is.
@@ -124,16 +125,22 @@ pub struct TerminalView {
 pub(crate) struct Started {
     session: Session,
     hosted: bool,
+    /// The shell ran before: it is not to be waited for.
+    attached: bool,
     events: UnboundedReceiver<SessionEvent>,
 }
 
 impl Started {
+    /// The bytes of kept output that were replayed, and whether the host had dropped older ones.
+    pub(crate) fn replayed(&self) -> (usize, bool) {
+        (self.session.replayed_bytes(), self.session.log_cut())
+    }
+
     /// Ends a shell that no tab will show; the answer asks whether it is gone.
     pub(crate) fn end(self) -> terminal::Gone {
         let let_go_at = self.hosted.then(|| Instant::now() + LET_GO_AFTER);
-        self.session.end();
-        let session = self.session;
-        Box::new(move || session.is_gone() || let_go_at.is_some_and(|at| Instant::now() >= at))
+        let gone = self.session.into_gone();
+        Box::new(move || gone() || let_go_at.is_some_and(|at| Instant::now() >= at))
     }
 }
 
@@ -160,15 +167,31 @@ pub(crate) fn start(
         // The receiver is gone only when the view is.
         let _ = tx.unbounded_send(event);
     })?;
-    Ok(Started { session, hosted, events })
+    Ok(Started { session, hosted, attached: false, events })
+}
+
+/// The shell that `link` lists as `session`, with its screen and its titles, by `deadline`.
+pub(crate) fn attach(link: &Arc<HostLink>, session: u32, deadline: Instant) -> std::io::Result<Started> {
+    let (tx, events) = unbounded();
+    let session = Session::attach(link, session, terminal_palette(), deadline, move |event| {
+        // The receiver is gone only when the view is.
+        let _ = tx.unbounded_send(event);
+    })?;
+    Ok(Started { session, hosted: true, attached: true, events })
 }
 
 impl TerminalView {
-    /// `held` is sent once the shell has written something, or after `FIRST_OUTPUT` without it: typed before the
-    /// prompt, it would be shown twice.
+    /// `held` is sent to an attached shell at once. A new one gets it once it has written something, or after
+    /// `FIRST_OUTPUT` without it: typed before the prompt, it would be shown twice.
     pub(crate) fn new(started: Started, files: Files, focus: FocusHandle, held: Held, cx: &mut Context<Self>) -> Self {
-        let Started { session, hosted, events: mut rx } = started;
+        let Started { session, hosted, attached, events: mut rx } = started;
+        // The kept output's name makes no event. Read before the task runs, so that a newer one from the shell wins.
+        let kept_title = attached.then(|| SessionEvent::Title(session.title().to_owned()));
         let task = cx.spawn(async move |this, cx| {
+            if let Some(kept) = kept_title {
+                // The view may be gone.
+                let _ = this.update(cx, |this, cx| this.on_events(&[kept], cx));
+            }
             while let Some(first) = rx.next().await {
                 // Everything queued so far is one update, one repaint.
                 let mut batch = vec![first];
@@ -181,7 +204,7 @@ impl TerminalView {
                 }
             }
         });
-        if held.holds() {
+        if held.holds() && !attached {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(FIRST_OUTPUT).await;
                 // The view may be gone.
@@ -189,7 +212,7 @@ impl TerminalView {
             })
             .detach();
         }
-        Self {
+        let mut view = Self {
             session: Rc::new(session),
             hosted,
             told_to_end: Cell::new(false),
@@ -212,7 +235,11 @@ impl TerminalView {
             typeahead: held,
             _deactivation: None,
             _events: task,
+        };
+        if attached {
+            view.send_held();
         }
+        view
     }
 
     #[cfg(feature = "test-support")]
@@ -231,6 +258,10 @@ impl TerminalView {
     pub fn text(&self) -> String {
         let frame = self.session.frame();
         frame.text.iter().map(|run| run.text.as_str()).collect::<Vec<_>>().join("\n")
+    }
+
+    pub(crate) fn session(&self) -> &Session {
+        &self.session
     }
 
     /// Ends the shell and its programs without waiting.
@@ -277,6 +308,7 @@ impl TerminalView {
 
     fn on_events(&mut self, events: &[SessionEvent], cx: &mut Context<Self>) {
         if events.contains(&SessionEvent::Output) {
+            self.session.follow_scrollback();
             self.send_held();
         }
         // Only the last of a batch is still true.
@@ -374,129 +406,22 @@ fn to_key(keystroke: &Keystroke) -> Option<Key> {
     Some(key)
 }
 
-/// How the cursor is painted: a block that has no focus is a 1 px outline, every other look is filled.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum CursorLook {
-    Filled(Bounds<Pixels>),
-    Outline(Bounds<Pixels>),
-}
-
-/// The look of a cursor of `shape` over `cell`.
-pub fn cursor_look(shape: CursorShape, focused: bool, cell: Bounds<Pixels>) -> CursorLook {
-    match shape {
-        CursorShape::Block if focused => CursorLook::Filled(cell),
-        CursorShape::Block => CursorLook::Outline(cell),
-        CursorShape::Beam => CursorLook::Filled(Bounds::new(cell.origin, size(px(CURSOR_THICKNESS), cell.size.height))),
-        CursorShape::Underline => CursorLook::Filled(Bounds::new(
-            point(cell.origin.x, cell.origin.y + cell.size.height - px(CURSOR_THICKNESS)),
-            size(cell.size.width, px(CURSOR_THICKNESS)),
-        )),
-    }
-}
-
-fn color(rgb: Rgb) -> Hsla {
-    gpui_kit::rgb((u32::from(rgb.0) << 16) | (u32::from(rgb.1) << 8) | u32::from(rgb.2)).into()
-}
-
-/// Resizes the session to the bounds, copies the frame (lock released), then paints it.
-fn paint(
-    bounds: Bounds<Pixels>,
-    session: &Session,
-    grid: &Cell<Grid>,
-    font_cache: &OnceCell<Font>,
-    focused: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let base_font = font_cache.get_or_init(|| theme::mono_font(window)).clone();
-    let font_size = px(FONT_SIZE);
-    let text_system = window.text_system().clone();
-    let font_id = text_system.resolve_font(&base_font);
-    let cell_w = text_system.advance(font_id, font_size, 'm').map(|s| s.width).unwrap_or(px(8.));
-    // Before the first layout the view has no area: no size to tell the shell yet.
-    let Some(fit) =
-        Size::fitting(f32::from(bounds.size.width), f32::from(bounds.size.height), f32::from(cell_w), LINE_HEIGHT)
-    else {
-        return;
-    };
-    let (cols, lines) = (usize::from(fit.cols), usize::from(fit.lines));
-    let known = grid.get();
-    if (known.cols, known.lines) != (cols, lines) {
-        session.resize(fit);
-    }
-    let frame = session.frame();
-    let now = Grid { origin: bounds.origin, cell_width: cell_w, cols, lines, caret: frame.caret };
-    grid.set(now);
-    if focused && (known.origin, known.caret) != (now.origin, now.caret) {
-        window.invalidate_character_coordinates();
-    }
-    paint_frame(&frame, bounds.origin, cell_w, &base_font, focused, window, cx);
-}
-
-fn paint_frame(
-    frame: &Frame,
-    origin: Point<Pixels>,
-    cell_w: Pixels,
-    base_font: &Font,
-    focused: bool,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let text_system = window.text_system().clone();
-    let line_h = px(LINE_HEIGHT);
-    let cell_at = |row: usize, col: usize| point(origin.x + cell_w * col as f32, origin.y + line_h * row as f32);
-    let cells = |row, col, n: usize| Bounds::new(cell_at(row, col), size(cell_w * n as f32, line_h));
-    for run in &frame.background {
-        window.paint_quad(fill(cells(run.row, run.col, run.cells), color(run.color)));
-    }
-    let selection_colour = rgba(if focused { theme::TERM_SEL } else { theme::TERM_SEL_INACTIVE });
-    for span in &frame.selection {
-        window.paint_quad(fill(cells(span.row, span.col, span.cells), selection_colour));
-    }
-    let cursor = frame.cursor.map(|cursor| {
-        let cell = cells(cursor.row, cursor.col, cursor.cells);
-        (cursor, cursor_look(cursor.shape, focused, cell))
-    });
-    match cursor.map(|(_, look)| look) {
-        Some(CursorLook::Filled(bounds)) => {
-            let colour = if focused { theme::FG } else { theme::TERM_CURSOR_INACTIVE };
-            window.paint_quad(fill(bounds, rgb(colour)));
-        }
-        Some(CursorLook::Outline(bounds)) => window.paint_quad(outline(bounds, rgb(theme::FG), BorderStyle::Solid)),
-        None => {}
-    }
-    for run in &frame.text {
-        let mut run_font = base_font.clone();
-        if run.style.bold {
-            run_font.weight = FontWeight::BOLD;
-        }
-        if run.style.italic {
-            run_font.style = FontStyle::Italic;
-        }
-        // An outline leaves the character under it as it is; a block would have inverted it (screen.rs).
-        let uncovered = cursor
-            .filter(|(cursor, look)| {
-                matches!(look, CursorLook::Outline(_)) && (cursor.row, cursor.col) == (run.row, run.col)
-            })
-            .map(|(cursor, _)| color(cursor.text));
-        let foreground = uncovered.unwrap_or_else(|| color(run.style.foreground));
-        let text_run = TextRun {
-            len: run.text.len(),
-            font: run_font,
-            color: foreground,
-            background_color: None,
-            underline: run.style.underline.then(|| UnderlineStyle {
-                thickness: px(1.),
-                color: Some(foreground),
-                wavy: false,
-            }),
-            strikethrough: None,
-        };
-        // A forced width lays every glyph on the cell grid, whatever font it falls back to.
-        let shaped = text_system.shape_line(run.text.clone().into(), px(FONT_SIZE), &[text_run], Some(cell_w));
-        // A glyph that cannot be drawn is skipped; the rest of the screen still paints.
-        let _ = shaped.paint(cell_at(run.row, run.col), line_h, TextAlign::Left, None, window, cx);
-    }
+/// The row above the first kept line of a scrollback that lost older output.
+fn cut_line() -> impl IntoElement {
+    div()
+        .id("terminal-cut-line")
+        .test_support()
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h(px(LINE_HEIGHT))
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .text_size(px(CUT_LINE_FONT_SIZE))
+        .line_height(px(LINE_HEIGHT))
+        .text_color(rgb(theme::FG_MUTED))
+        .child("Earlier output was not kept.")
 }
 
 impl EventEmitter<Ended> for TerminalView {}
@@ -518,6 +443,8 @@ impl Render for TerminalView {
         let focused = self.focus.is_focused(window);
         let font = self.font.clone();
         let (view, focus, composed) = (cx.entity(), self.focus.clone(), self.composed.clone());
+        // Painted by an element of its own: the canvas moves its rows down by it.
+        let cut_line = self.session.cut_line_shown().then(cut_line);
         let held = (self.reported_press.is_some() || self.held.is_some()).then(|| cx.entity().downgrade());
         let terminal = div()
             .id("terminal")
@@ -573,7 +500,8 @@ impl Render for TerminalView {
                     },
                 )
                 .size_full(),
-            );
+            )
+            .children(cut_line);
         // The menu stands beside the terminal, not inside it: its keys and clicks never pass the terminal's handlers.
         div().size_full().child(terminal).children(self.menu.as_ref().map(|open| open.menu.clone()))
     }

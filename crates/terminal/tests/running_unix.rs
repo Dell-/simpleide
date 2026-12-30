@@ -1,8 +1,8 @@
 //! What runs in a terminal (`ForegroundProbe::running`) with a real `/bin/sh` in a PTY, direct and over an
 //! in-process host. A job in the background must not read as an idle terminal. The
-//! reads of a made-up process folder are unit tests of `os.rs` (`running_tests`). Linux (`/proc`). The shell's HOME and
-//! the four `XDG_*_HOME` are the test's own temporary folders.
-#![cfg(target_os = "linux")]
+//! reads of a made-up process folder are unit tests of `os.rs` (`running_tests`), the reading of macOS's lists those of
+//! `os/list.rs`. The shell's HOME and the four `XDG_*_HOME` are the test's own temporary folders.
+#![cfg(unix)]
 
 mod host_common;
 mod temp_home;
@@ -131,6 +131,16 @@ fn the_answer_for_an_idle_shell_is_given_without_a_pause() {
         assert_eq!(probe.running(), Running::Idle);
     }
     assert!(started.elapsed() < Duration::from_millis(100), "ten answers took {:?}", started.elapsed());
+}
+
+// Break: a pipeline whose leader has ended answers without a name, or reads as idle. A bug.
+#[test]
+fn a_pipeline_whose_leader_has_ended_is_in_front_with_a_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = start(dir.path());
+    run(&rig.session, "true | sleep 30");
+    let probe = rig.session.foreground_probe();
+    wait_until("a named program in front", LIMIT, || matches!(probe.running(), Running::Front(Some(_))));
 }
 
 // Break: the wrong row when both exist: a program in front and another behind the shell answer `Background`. A bug.

@@ -4,6 +4,8 @@
 use std::io::ErrorKind;
 use std::ops::Range;
 
+use crate::RestartCause;
+
 /// One message: the title, the detail and the part of the title that is a path. The update messages have no path
 /// in the detail.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +24,16 @@ pub enum RestartReason<'a> {
     Exited(&'a str),
     /// It gave no answer in time.
     Timeout,
+}
+
+impl<'a> From<&'a RestartCause> for RestartReason<'a> {
+    fn from(cause: &'a RestartCause) -> Self {
+        match cause {
+            RestartCause::Spawn(reason) => RestartReason::Spawn(reason),
+            RestartCause::Exited(status) => RestartReason::Exited(status),
+            RestartCause::Timeout => RestartReason::Timeout,
+        }
+    }
 }
 
 impl RestartReason<'_> {
@@ -163,9 +175,9 @@ pub fn install_facts(current: &str, published: Option<&str>, commit: Option<&str
 
 const SHORT_COMMIT: usize = 7;
 
-/// "Your terminals keep running. {new} starts after Restart to Update or the next time you open simple-ide."
+/// "Installing ends no terminal. {new} starts after Restart to Update or the next time you open simple-ide."
 pub fn install_keeps_running(new: &str) -> String {
-    format!("Your terminals keep running. {new} starts after Restart to Update or the next time you open simple-ide.")
+    format!("Installing ends no terminal. {new} starts after Restart to Update or the next time you open simple-ide.")
 }
 
 /// What the user does where the app does not install updates.

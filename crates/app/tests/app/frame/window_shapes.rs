@@ -3,10 +3,26 @@
 
 use super::projects_popup::{Work, tree_off};
 use super::*;
+#[cfg(not(feature = "file-tree"))]
+use ::frame::registry::Launch;
 use component_set::Choices;
 
 fn button_focused(w: &Work, cx: &mut TestAppContext) -> bool {
     w.app.button(cx).focused
+}
+
+// Breaks: File tree left out of the build still reaches the window. It runs only in a build without the feature.
+#[cfg(not(feature = "file-tree"))]
+#[gpui_kit::test]
+fn a_build_without_file_tree_has_no_row_of_it_and_the_shape_without_a_side_view(cx: &mut TestAppContext) {
+    let (_guard, folder) = dir();
+    let app = open_chosen(cx, simple_ide::COMPONENTS, &Choices::all_on(), Some(&folder));
+    let rows = cx.update(|cx| cx.global::<Launch>().rows(&Choices::all_on()));
+    assert!(!rows.is_empty() && rows.iter().all(|row| row.id != "file-tree"), "no row of File tree");
+    assert!(!app.has_tree(cx) && !app.shows("header-name", cx), "no side bar");
+    assert_edges("the field", app.edges_of("field", cx), (0., 30., 1280., 770.));
+    assert_eq!(app.all_edges("open-project", cx).len(), 1, "Open Project… stands in the title bar");
+    assert!(app.notices(cx).is_empty(), "{:?}", app.notices(cx));
 }
 
 // Breaks: the sentence is cut or runs out of the smallest field.

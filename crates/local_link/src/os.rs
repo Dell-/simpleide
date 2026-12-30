@@ -2,7 +2,20 @@
 
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io;
+#[cfg(unix)]
+use std::io::{IoSlice, IoSliceMut};
+#[cfg(unix)]
+use std::mem::MaybeUninit;
+#[cfg(unix)]
+use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
 use std::path::Path;
+
+#[cfg(unix)]
+use rustix::net::{
+    RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags,
+};
 
 /// Whether the lock file says that the program runs on Windows.
 pub const WINDOWS: bool = cfg!(windows);
@@ -28,6 +41,59 @@ pub fn private_file(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     options.open(path)
+}
+
+/// A pair of connected streams with `message` and a copy of `descriptor` already waiting in the second one.
+#[cfg(unix)]
+pub fn pair_with(message: &[u8], descriptor: BorrowedFd<'_>) -> io::Result<(UnixStream, OwnedFd)> {
+    let (first, second) = UnixStream::pair()?;
+    let descriptors = [descriptor];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    control.push(SendAncillaryMessage::ScmRights(&descriptors));
+    let sent = rustix::net::sendmsg(&first, &[IoSlice::new(message)], &mut control, SendFlags::empty())?;
+    if sent != message.len() {
+        return Err(io::Error::other("the message was cut"));
+    }
+    Ok((first, second.into()))
+}
+
+/// What waits in `stream`, without waiting for more: how much of `message` it filled, and the descriptors that came.
+#[cfg(unix)]
+pub fn receive(stream: &UnixStream, message: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)> {
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = RecvAncillaryBuffer::new(&mut space);
+    let flags = RecvFlags::DONTWAIT;
+    // macOS has no flag for it; there the descriptors are marked after the call.
+    #[cfg(not(target_vendor = "apple"))]
+    let flags = flags | RecvFlags::CMSG_CLOEXEC;
+    let received = rustix::net::recvmsg(stream, &mut [IoSliceMut::new(message)], &mut control, flags)?;
+    let mut descriptors = Vec::new();
+    for part in control.drain() {
+        if let RecvAncillaryMessage::ScmRights(came) = part {
+            descriptors.extend(came);
+        }
+    }
+    #[cfg(target_vendor = "apple")]
+    for descriptor in &descriptors {
+        rustix::io::fcntl_setfd(descriptor, rustix::io::FdFlags::CLOEXEC)?;
+    }
+    Ok((received.bytes, descriptors))
+}
+
+/// The standard input, moved to a descriptor that no program started later gets; reading the standard input finds
+/// nothing from then on.
+#[cfg(unix)]
+pub fn take_standard_input() -> io::Result<Option<File>> {
+    let taken = io::stdin().as_fd().try_clone_to_owned()?;
+    // Not closed: a file opened later would become the standard input.
+    rustix::stdio::dup2_stdin(File::open("/dev/null")?)?;
+    Ok(Some(taken.into()))
+}
+
+#[cfg(not(unix))]
+pub fn take_standard_input() -> io::Result<Option<File>> {
+    Ok(None)
 }
 
 /// The variable as the program has it from whose terminal this one was started, however little that program passes on:

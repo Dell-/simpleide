@@ -15,11 +15,11 @@ fn a_manifest_without_keeps_and_helpers_reads_with_both_lists_empty() {
 #[test]
 fn keeps_and_helpers_are_read_and_written_back() {
     let text = format!(
-        "{PUBLISHED}keeps = terminal 1\nkeeps = claude-ide 12\nhelper = simple-ide-terminal-host 42\n\
+        "{PUBLISHED}keeps = terminal 1\nkeeps = terminal-host 1\nhelper = simple-ide-terminal-host 42\n\
          helper = simple-ide-second 7\nnote = New\n"
     );
     let manifest = Manifest::parse(&text).unwrap();
-    assert_eq!(manifest.keeps, [("terminal".to_string(), 1), ("claude-ide".to_string(), 12)]);
+    assert_eq!(manifest.keeps, [("terminal".to_string(), 1), ("terminal-host".to_string(), 1)]);
     let helpers = [
         Helper { name: "simple-ide-terminal-host".into(), size: 42 },
         Helper { name: "simple-ide-second".into(), size: 7 },
@@ -30,7 +30,7 @@ fn keeps_and_helpers_are_read_and_written_back() {
     let at = |line: &str| written.find(&format!("\n{line}\n")).unwrap_or_else(|| panic!("no `{line}` in {written}"));
     for line in [
         "keeps = terminal 1",
-        "keeps = claude-ide 12",
+        "keeps = terminal-host 1",
         "helper = simple-ide-terminal-host 42",
         "helper = simple-ide-second 7",
     ] {

@@ -252,19 +252,20 @@ fn the_paths_of_a_list_go_along_with_a_rename() {
     assert_eq!(before.renamed(Path::new("docs/old/a/x/y"), Path::new("z")), None, "below the row's own path");
 }
 
-// Breaks (bug): what the user picks for every project stays as it was, for a row about its path goes before the name, or a
-// second click leaves a row behind.
+// Breaks (bug): a pick for every project is a rule of the name alone, which hides it in every folder; or a click on what a
+// name or a pattern hides does not show it at that place, or a second click leaves a row behind.
 #[test]
-fn a_pick_for_every_project_is_a_name_and_a_second_one_takes_it_back() {
+fn a_pick_for_every_project_is_the_path_and_a_second_one_takes_it_back() {
     let old = Path::new("docs/old");
     let rules = |global: HideList| HideRules::new(global, HideList::default());
-    let hidden = rules(list(&[], &["/docs/old"], &[])).everywhere(old, false, false).unwrap();
-    assert_eq!(hidden.lines(), list(&["old"], &[], &[]).lines());
-    let shown = rules(hidden).everywhere(old, false, true).unwrap();
-    assert_eq!(shown.lines(), HideList::default().lines());
+    let hidden = rules(HideList::default()).everywhere(old, false, false).unwrap();
+    assert_eq!(hidden.lines(), list(&["/docs/old"], &[], &[]).lines());
+    assert!(!rules(hidden.clone()).hides(Path::new("old"), false), "that path alone");
+    assert_eq!(rules(hidden).everywhere(old, false, true).unwrap().lines(), HideList::default().lines());
 
-    let shown = rules(list(&["*.log"], &[], &[])).everywhere(Path::new("a.log"), false, true).unwrap();
-    assert_eq!(shown.lines(), list(&["*.log"], &["a.log"], &[]).lines(), "the pattern hides it still");
+    let shown = rules(list(&["old"], &[], &[])).everywhere(old, false, true).unwrap();
+    assert_eq!(shown.lines(), list(&["old"], &["/docs/old"], &[]).lines(), "the name hides it elsewhere");
+    assert_eq!(rules(shown).everywhere(old, false, false).unwrap().lines(), list(&["old"], &[], &[]).lines());
     let own = HideRules::new(HideList::default(), list(&["old"], &[], &[]));
     assert!(!own.global_alone().hides(old, false));
 }

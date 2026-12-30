@@ -12,6 +12,10 @@ pub const TERMINAL_NOT_BUILT: NotBuilt<'static> = NotBuilt {
     kept: "The rest of simple-ide works without them.",
 };
 
+/// Terminal's own launch check: the reason and the fix where the system cannot start a shell.
+pub const TERMINAL_CANNOT_RUN: (&str, &str) =
+    ("terminals do not work on this system yet", "Terminal is off in this window. Everything else works as usual.");
+
 /// Why the runtime folder, where the terminal host's socket goes, cannot be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeFault<'a> {
@@ -25,7 +29,7 @@ pub enum RuntimeFault<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TerminalLaunchFault<'a> {
+pub enum HostLaunchFault<'a> {
     HelperMissing,
     /// Not a file, or not executable.
     HelperUnusable,
@@ -69,23 +73,56 @@ impl TerminalStartFault<'_> {
 }
 
 /// The reason and the fix that `Notice::cannot_run_component` takes, the folder with `~` below `home`.
-pub fn terminal_cannot_run(fault: TerminalLaunchFault, home: Option<&Path>) -> (String, String) {
+pub fn host_cannot_run(fault: HostLaunchFault, home: Option<&Path>) -> (String, String) {
     const INSTALL: &str = "Install simple-ide again, then restart it.";
+    let restart_ends_them = |fix: &str| format!("The terminals work, but a restart or an update ends them. {fix}");
     let (reason, fix): (String, String) = match fault {
-        TerminalLaunchFault::HelperMissing => ("the terminal host is missing".into(), INSTALL.into()),
-        TerminalLaunchFault::HelperUnusable => ("the terminal host cannot be started".into(), INSTALL.into()),
-        TerminalLaunchFault::NotOnThisSystem => {
-            ("terminals do not work on this system yet".into(), "Everything else works as usual.".into())
+        HostLaunchFault::HelperMissing => ("the terminal host is missing".into(), restart_ends_them(INSTALL)),
+        HostLaunchFault::HelperUnusable => ("the terminal host cannot be started".into(), restart_ends_them(INSTALL)),
+        HostLaunchFault::NotOnThisSystem => {
+            ("this system has no terminal host yet".into(), "The terminals work, but a restart or an update ends them.".into())
         }
-        TerminalLaunchFault::Runtime(fault) => {
+        HostLaunchFault::Runtime(fault) => {
             let words = runtime_words(fault, |folder| display_path(folder, home));
-            (words.reason.text, format!("{}, then restart simple-ide.", words.action.text))
+            (words.reason.text, restart_ends_them(&format!("{}, then restart simple-ide.", words.action.text)))
         }
     };
-    (reason, format!("Terminal is off in this window. {fix}"))
+    (reason, fix)
 }
 
 impl Notice {
+    /// For the kept terminals that a restart has not brought back yet; `labels` are their titles, at least one.
+    pub fn terminals_not_back(labels: &[String]) -> Notice {
+        let which = match labels {
+            [label] => format!("{label} is"),
+            _ => format!("{} terminals are", labels.len()),
+        };
+        Notice {
+            id: 0,
+            title: format!("{which} not back yet: the terminals' background process does not answer."),
+            detail: "The computer may be overloaded, or that process may be stuck. Try Again tries now.".into(),
+            path: None,
+            detail_path: None,
+        }
+    }
+
+    /// For the kept terminals that a take left with the window that restarted; `labels` are their titles, at least one.
+    pub fn terminals_in_old_window(labels: &[String]) -> Notice {
+        let which = match labels {
+            [label] => format!("{label} is"),
+            _ => format!("{} terminals are", labels.len()),
+        };
+        Notice {
+            id: 0,
+            title: format!("{which} still in the old window: the terminals' background process did not answer."),
+            detail: "The computer may be overloaded, or that process may be stuck. Try Again moves them here, and the \
+                     old window closes."
+                .into(),
+            path: None,
+            detail_path: None,
+        }
+    }
+
     pub fn cannot_start_terminal(fault: TerminalStartFault) -> Notice {
         const CANNOT: &str = "Cannot start a terminal: ";
         let (title, detail) = match fault {
@@ -209,57 +246,74 @@ mod tests {
     #[test]
     fn every_case_of_the_launch_has_its_two_lines() {
         use RuntimeFault as R;
-        use TerminalLaunchFault as L;
+        use HostLaunchFault as L;
         let run = Path::new(RUN);
-        let install = "Terminal is off in this window. Install simple-ide again, then restart it.";
-        let delete = "Terminal is off in this window. Delete or rename /run/user/1000/simple-ide, then restart \
+        let install =
+            "The terminals work, but a restart or an update ends them. Install simple-ide again, then restart it.";
+        let delete = "The terminals work, but a restart or an update ends them. Delete or rename /run/user/1000/simple-ide, then restart \
                       simple-ide.";
         let rows = [
-            (L::HelperMissing, "Terminal cannot run: the terminal host is missing.", install),
-            (L::HelperUnusable, "Terminal cannot run: the terminal host cannot be started.", install),
-            (L::Runtime(R::NotAFolder(run)), "Terminal cannot run: /run/user/1000/simple-ide is not a folder.", delete),
+            (L::HelperMissing, "Background terminals cannot run: the terminal host is missing.", install),
+            (L::HelperUnusable, "Background terminals cannot run: the terminal host cannot be started.", install),
+            (L::Runtime(R::NotAFolder(run)), "Background terminals cannot run: /run/user/1000/simple-ide is not a folder.", delete),
             (
                 L::Runtime(R::AnotherUsers(run)),
-                "Terminal cannot run: /run/user/1000/simple-ide belongs to another user.",
+                "Background terminals cannot run: /run/user/1000/simple-ide belongs to another user.",
                 delete,
             ),
             (
                 L::Runtime(R::Refused(run, "Permission denied (os error 13)")),
-                "Terminal cannot run: cannot use /run/user/1000/simple-ide (permission denied).",
-                "Terminal is off in this window. Check that you can write to /run/user/1000/simple-ide, then restart \
-                 simple-ide.",
+                "Background terminals cannot run: cannot use /run/user/1000/simple-ide (permission denied).",
+                "The terminals work, but a restart or an update ends them. Check that you can write to \
+                 /run/user/1000/simple-ide, then restart simple-ide.",
             ),
             (
                 L::Runtime(R::PathTooLong(run)),
-                "Terminal cannot run: the path /run/user/1000/simple-ide is too long.",
-                "Terminal is off in this window. Set XDG_RUNTIME_DIR to a folder with a shorter path, then restart \
+                "Background terminals cannot run: the path /run/user/1000/simple-ide is too long.",
+                "The terminals work, but a restart or an update ends them. Set XDG_RUNTIME_DIR to a folder with a shorter path, then restart \
                  simple-ide.",
             ),
             (
                 L::NotOnThisSystem,
-                "Terminal cannot run: terminals do not work on this system yet.",
-                "Terminal is off in this window. Everything else works as usual.",
+                "Background terminals cannot run: this system has no terminal host yet.",
+                "The terminals work, but a restart or an update ends them.",
             ),
             (
                 L::Runtime(R::NoHome),
-                "Terminal cannot run: the home folder is unknown.",
-                "Terminal is off in this window. Set the HOME variable to your home folder, then restart simple-ide.",
+                "Background terminals cannot run: the home folder is unknown.",
+                "The terminals work, but a restart or an update ends them. Set the HOME variable to your home folder, then restart simple-ide.",
             ),
         ];
         for (fault, first, second) in rows {
-            let (reason, fix) = terminal_cannot_run(fault, Some(Path::new("/home/ann")));
-            let notice = Notice::cannot_run_component("Terminal", &reason, &fix);
+            let (reason, fix) = host_cannot_run(fault, Some(Path::new("/home/ann")));
+            let notice = Notice::cannot_run_component("Background terminals", &reason, &fix);
             assert_eq!((notice.title.as_str(), notice.detail.as_str()), (first, second), "{fault:?}");
             assert!(!reason.ends_with('.'), "{fault:?}");
         }
     }
 
     #[test]
+    fn a_system_without_terminals_has_terminals_own_two_lines() {
+        let (reason, fix) = TERMINAL_CANNOT_RUN;
+        let notice = Notice::cannot_run_component("Terminal", reason, fix);
+        assert_eq!(
+            (notice.title.as_str(), notice.detail.as_str()),
+            (
+                "Terminal cannot run: terminals do not work on this system yet.",
+                "Terminal is off in this window. Everything else works as usual.",
+            )
+        );
+    }
+
+    #[test]
     fn a_folder_below_home_is_shown_with_a_tilde_at_the_launch() {
-        let fault = TerminalLaunchFault::Runtime(RuntimeFault::NotAFolder(Path::new("/home/ann/.local/run")));
-        let (reason, fix) = terminal_cannot_run(fault, Some(Path::new("/home/ann")));
+        let fault = HostLaunchFault::Runtime(RuntimeFault::NotAFolder(Path::new("/home/ann/.local/run")));
+        let (reason, fix) = host_cannot_run(fault, Some(Path::new("/home/ann")));
         assert_eq!(reason, "~/.local/run is not a folder");
-        assert_eq!(fix, "Terminal is off in this window. Delete or rename ~/.local/run, then restart simple-ide.");
+        assert_eq!(
+            fix,
+            "The terminals work, but a restart or an update ends them. Delete or rename ~/.local/run, then restart simple-ide."
+        );
     }
 
     // Breaks: a word of the accepted start texts changed, or a case given another case's words.

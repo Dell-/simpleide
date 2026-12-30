@@ -12,14 +12,23 @@ use contract::{
     ItemEnded, ItemKey, LaunchFacts, OpenFile, Ports, PostNotice, TerminalFacts, TerminalScope, TerminalTarget,
     WINDOW_VARIABLE, WindowParts,
 };
-use gpui_kit::{App, Entity};
-use terminal::{Gone, Opener, ShellPath, StartError, TerminalNames};
-use terminal_points::{ShellVariables, Variables};
+use futures::FutureExt as _;
+use futures::channel::mpsc::unbounded;
+use gpui_kit::{App, Entity, Task};
+use terminal::{Gone, HostLink, Opener, StartError, TerminalNames, Ticket};
+use terminal_points::{HostProgram, ShellHost, ShellVariables, Variables};
 
-use crate::start_failed::{Failure, StartFailed};
-use crate::tab::{Asked, TerminalTab};
+mod kept;
+mod late;
+mod waiting;
+
+use crate::handover::{KeptSession, OtherWindow};
+use crate::quiet::QuietTries;
+use crate::restore::{GivingUp, Restore, Restored, Take, restorer, until_attached};
+use crate::start_failed::{Failure, KeptNotice, StartFailed};
+use crate::tab::{Asked, EndKept, Kept, Restores, TerminalTab};
 use crate::view::{self, Files, Started, TerminalView};
-use crate::window_host::WindowHost;
+use crate::window_host::{StartHost, WindowHost};
 
 /// The window close waits this long for the shells to go before it kills them.
 const CLOSE_WAIT: Duration = Duration::from_millis(1500);
@@ -33,7 +42,6 @@ struct Request {
     shell: String,
     folder: PathBuf,
     env: Vec<(String, String)>,
-    shells: ShellPath,
     host_env: Vec<(String, String)>,
     pressed: Instant,
 }
@@ -42,7 +50,16 @@ struct Request {
 pub(crate) struct TerminalWindow {
     /// Made at the first request.
     opener: OnceCell<Opener<Request, Result<Started, Failure>>>,
-    /// Shared with the opener's thread.
+    /// A thread of its own for what restores another window's shells: no start waits behind it in a queue.
+    restorer: OnceCell<Opener<Restore, Restored>>,
+    /// Another window's sessions that no tab has asked for, in the order of its line.
+    kept: RefCell<Vec<KeptSession>>,
+    /// Another folder was opened: none of its tabs asks for a session of `kept`.
+    other_folder: Cell<bool>,
+    folder: RefCell<Option<PathBuf>>,
+    /// The window whose host was asked for, for as long as the folder it handed over is open.
+    other: RefCell<Option<Rc<OtherWindow>>>,
+    /// Shared with both threads.
     host: Arc<WindowHost>,
     names: RefCell<TerminalNames>,
     /// Every shell started and not yet gone: a closed terminal's shell may run until the kill after 2 s, so the window
@@ -50,14 +67,31 @@ pub(crate) struct TerminalWindow {
     shells: RefCell<Vec<Entity<TerminalView>>>,
     releasing: Cell<bool>,
     launch: OnceCell<Arc<dyn LaunchFacts>>,
+    /// None without a part that runs a host: a shell is then the window's own child.
+    host_program: OnceCell<Option<HostProgram>>,
     /// The open terminals, in the order they were opened.
     rows: RefCell<Vec<Row>>,
     last_row: Cell<u64>,
     scope: TerminalScope,
     pub(crate) failed: StartFailed,
+    not_back: KeptNotice,
+    in_old_window: KeptNotice,
+    quiet: Rc<QuietTries>,
+    /// Some while a tab waits for the old window.
+    look: RefCell<Option<Task<()>>>,
+    notices: OnceCell<PostNotice>,
+    /// When a session whose take has no answer is given up.
+    take_by: Cell<Option<Instant>>,
     /// What other parts give its shells.
     variables: OnceCell<Vec<Variables>>,
+    /// The window's shells are being handed to another program: a tab says nothing of the one that was taken.
+    silent: Rc<Cell<bool>>,
+    pub(crate) late: late::LateTake,
 }
+
+/// A tab that waits for the old window, the session and the shell's pid it waits for, its folder and where a file
+/// clicked in it goes.
+pub(crate) type InOldWindow = (Entity<TerminalTab>, (u32, u32), PathBuf, OpenFile);
 
 /// Whose a terminal is that the user gave to the agents, as they read it.
 const THE_USER: &str = "the user";
@@ -89,6 +123,21 @@ impl TerminalWindow {
         TerminalNames::is_own(label, &shell(cx)) && self.names.borrow_mut().claim(label)
     }
 
+    pub(crate) fn silent(&self) -> Rc<Cell<bool>> {
+        self.silent.clone()
+    }
+
+    pub(crate) fn fall_silent(&self) {
+        self.silent.set(true);
+    }
+
+    pub(crate) fn end_silence(&self, cx: &mut App) {
+        self.silent.set(false);
+        for (tab, _) in self.tabs_and_openers() {
+            tab.update(cx, |tab, cx| tab.tell_taken(cx));
+        }
+    }
+
     pub(crate) fn release_name(&self, name: &str) {
         self.names.borrow_mut().release(name);
     }
@@ -96,8 +145,19 @@ impl TerminalWindow {
     /// Before the window's first shell.
     pub(crate) fn hear(&self, parts: &WindowParts, ports: &Ports) {
         self.launch.get_or_init(|| ports.launch.clone());
+        self.host_program.get_or_init(|| ports.contributions.of::<ShellHost>().first().copied());
+        self.notices.get_or_init(|| ports.notices.clone());
         self.variables
             .get_or_init(|| ports.contributions.of::<ShellVariables>().iter().map(|make| make(parts)).collect());
+    }
+
+    pub(crate) fn has_host(&self) -> bool {
+        self.host_component().is_some()
+    }
+
+    /// The part whose program runs this window's shells.
+    pub(crate) fn host_component(&self) -> Option<&'static str> {
+        self.host_program.get().copied().flatten().map(|program| program.component)
     }
 
     /// Asks for a new shell in `folder`; a file clicked in it goes to `open_file`.
@@ -108,17 +168,95 @@ impl TerminalWindow {
             shell: shell(cx),
             folder: folder.into(),
             env,
-            shells: shell_path(cx),
             host_env: host_env(cx),
             pressed: Instant::now(),
         };
-        let limit = (request.shells == ShellPath::Host).then(|| self.host.starts());
+        let limit = Some(self.host.starts());
         let opener = self.opener.get_or_init(|| {
             let launch = self.launch.get().expect("the window hears its ports before its first shell");
-            opener(launch.clone(), self.host.clone(), cx)
+            let program = self.host_program.get().expect("heard with the launch");
+            let start_host = program.map(|program| program.start);
+            opener(launch.clone(), start_host, self.host.clone(), cx)
         });
         let answer = opener.ask(request);
-        Asked { answer, limit, files: Files { open: open_file, folder: folder.into() } }
+        let files = Files { open: open_file, folder: folder.into() };
+        Asked { answer: answer.boxed_local(), limit, restores: None, files }
+    }
+
+    /// Asks for the other window's host, whose sessions `kept` the tabs may ask for from now on; the starts asked
+    /// from now on wait for the answer.
+    pub(crate) fn take_host(&self, take: Take, take_by: Instant, kept: Vec<KeptSession>) -> Ticket<Restored> {
+        self.take_by.set(Some(take_by));
+        self.kept.replace(kept);
+        self.other_folder.set(false);
+        self.host.take_asked(take.until);
+        self.restore(Restore::Take(take))
+    }
+
+    pub(crate) fn hand_over_of(&self, other: OtherWindow) {
+        self.other.replace(Some(Rc::new(other)));
+    }
+
+    pub(crate) fn other_window(&self) -> Option<Rc<OtherWindow>> {
+        self.other.borrow().clone()
+    }
+
+    pub(crate) fn tabs_in_old_window(&self, cx: &App) -> Vec<InOldWindow> {
+        let rows = self.rows.borrow();
+        let waits = rows.iter().filter_map(|row| {
+            let session = row.tab.read(cx).in_old_window()?;
+            Some((row.tab.clone(), session, row.folder.clone(), row.open_file.clone()))
+        });
+        waits.collect()
+    }
+
+    pub(crate) fn restore(&self, request: Restore) -> Ticket<Restored> {
+        let restorer = self.restorer.get_or_init(|| {
+            let launch = self.launch.get().expect("the window hears its ports before it takes a host");
+            restorer(launch.clone(), self.host.clone())
+        });
+        restorer.ask(request)
+    }
+
+    pub(crate) fn folder(&self) -> Option<PathBuf> {
+        self.folder.borrow().clone()
+    }
+
+    pub(crate) fn listed(&self) -> Option<Vec<(u32, u32)>> {
+        self.host.listed()
+    }
+
+    /// The taken link, while a listed session has no `Session` on it.
+    pub(crate) fn adopted(&self) -> Option<Arc<HostLink>> {
+        self.host.adopted()
+    }
+
+    pub(crate) fn has_had_no_terminal(&self) -> bool {
+        self.last_row.get() == 0
+    }
+
+    /// Asks for the shell of `session`; no limit of the tab's own, as the take before it may last.
+    pub(crate) fn ask_attach(
+        self: &Rc<Self>,
+        session: u32,
+        shell_pid: u32,
+        folder: &Path,
+        open_file: OpenFile,
+        cx: &App,
+    ) -> Asked {
+        let ticket = self.restore(Restore::Attach { session, shell_pid });
+        let executor = cx.background_executor().clone();
+        let (told, given_up) = unbounded();
+        let (again, pressed) = unbounded();
+        let tab = GivingUp { told, again: pressed };
+        let take_by = self.take_by.get();
+        let quiet = self.quiet.clone();
+        let answer = until_attached(Rc::downgrade(self), session, shell_pid, ticket, take_by, tab, quiet, executor);
+        let host = self.host.clone();
+        let end: EndKept = Box::new(move || host.end_kept(session, shell_pid));
+        let restores = Some(Restores { kept: Kept { session, shell_pid, end, again }, given_up });
+        let files = Files { open: open_file, folder: folder.into() };
+        Asked { answer: answer.boxed_local(), limit: None, restores, files }
     }
 
     /// The window close waits for this shell from now on.
@@ -174,6 +312,11 @@ impl TerminalWindow {
         self.releasing.get()
     }
 
+    #[cfg(feature = "test-support")]
+    pub(crate) fn looking(&self) -> bool {
+        self.look.borrow().is_some()
+    }
+
     pub(crate) fn enlist(
         &self,
         name: &str,
@@ -200,7 +343,7 @@ impl TerminalWindow {
     }
 
     /// The terminal's shell is replaced, gone or did not start: who held the old target holds nothing.
-    fn retire(&self, id: u64) {
+    pub(crate) fn retire(&self, id: u64) {
         let mut rows = self.rows.borrow_mut();
         let Some(row) = rows.iter_mut().find(|row| row.id == id) else { return };
         if let Some(old) = row.target.take() {
@@ -236,6 +379,7 @@ impl TerminalWindow {
         let Some((folder, open_file, tab)) = row else { return };
         let asked = self.ask(&folder, open_file, cx);
         tab.update(cx, |tab, cx| tab.restart(asked, cx));
+        self.tell_not_back(cx);
         self.release_closed(cx);
     }
 
@@ -277,6 +421,10 @@ impl TerminalWindow {
         if let Some(old) = rows.remove(at).target.get() {
             self.scope.retire(old);
         }
+    }
+
+    pub(crate) fn tabs_and_openers(&self) -> Vec<(Entity<TerminalTab>, Option<String>)> {
+        self.rows.borrow().iter().map(|row| (row.tab.clone(), row.opened_by.clone())).collect()
     }
 
     /// The terminals that have or wait for a shell.
@@ -333,6 +481,7 @@ impl TerminalWindow {
     /// does not grow with their number and a stalled start does not take the running shells' time. It waits less
     /// than the frame's bound: what is left of the shells is killed at the 2 s of `Session::end`.
     pub(crate) fn end_all(&self, bound: Duration, cx: &App) {
+        self.look.take();
         let views = self.running(cx);
         for view in &views {
             view.read(cx).end();
@@ -340,6 +489,9 @@ impl TerminalWindow {
         let deadline = Instant::now() + bound.min(CLOSE_WAIT);
         if let Some(opener) = self.opener.get() {
             opener.close(deadline);
+        }
+        if let Some(restorer) = self.restorer.get() {
+            restorer.close(deadline);
         }
         for view in &views {
             view.read(cx).end_blocking(deadline.saturating_duration_since(Instant::now()));
@@ -352,6 +504,7 @@ impl TerminalWindow {
 #[cfg_attr(not(feature = "test-support"), allow(unused_variables))]
 fn opener(
     launch: Arc<dyn LaunchFacts>,
+    start_host: Option<StartHost>,
     window_host: Arc<WindowHost>,
     cx: &App,
 ) -> Opener<Request, Result<Started, Failure>> {
@@ -372,12 +525,10 @@ fn opener(
                     kind => Failure::FolderClosed(request.folder, kind),
                 });
             }
-            let host = match request.shells {
-                ShellPath::Host => Some(window_host.for_request(&*launch, &request.host_env, request.pressed, open)?),
-                ShellPath::Direct => None,
-                // Terminal is off on such a system.
-                ShellPath::None => return Err(Failure::NotStarted),
+            let for_request = |start_host| {
+                window_host.for_request(&*launch, start_host, &request.host_env, request.pressed, open)
             };
+            let host = start_host.map(for_request).transpose()?;
             let (link, deadline) = host.unzip();
             let started = view::start(request.shell, request.folder, request.env, link.clone(), deadline);
             if let (Err(error), Some((link, deadline))) = (&started, link.zip(deadline)) {
@@ -407,16 +558,6 @@ fn shell(cx: &App) -> String {
         return chosen.0.clone();
     }
     terminal::default_shell()
-}
-
-/// How this system starts a shell; a test answers for another one.
-#[cfg_attr(not(feature = "test-support"), allow(unused_variables))]
-fn shell_path(cx: &App) -> ShellPath {
-    #[cfg(feature = "test-support")]
-    if let Some(chosen) = cx.try_global::<crate::test_support::ChosenShellPath>() {
-        return chosen.0;
-    }
-    terminal::shell_path()
 }
 
 /// More variables for the host: a test starts its host in the shells' temporary HOME.

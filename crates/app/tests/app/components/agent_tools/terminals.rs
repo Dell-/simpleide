@@ -493,7 +493,7 @@ fn an_agents_terminal_the_user_works_in(cx: &mut TestAppContext) {
 }
 
 /// The terminal's own row in the menu of its tab.
-fn use_menu_row(tab: &str, row: &'static str, app: &Fixture, cx: &mut TestAppContext) {
+pub(crate) fn use_menu_row(tab: &str, row: &'static str, app: &Fixture, cx: &mut TestAppContext) {
     let panel = app.panel_numbers(cx)[0];
     app.right_click_in(panel, app.numbered("tab", tab, cx), cx);
     cx.update_window(app.window.into(), |_, window, cx| window.within("split-menu").click(row, cx)).unwrap();

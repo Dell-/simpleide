@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use super::{CONTROL_WRITE_LIMIT, HostLink, LinkError, Shared, Slot, StartFault, remove_socket_of_gone_host};
 use crate::deadline::{ASK_EVERY, Until, While};
 use crate::host::{remove_dead_socket, socket_prefix};
-use crate::os::{RuntimeFault, Stream, check_runtime, is_own_socket, own_uid, peer, spawn_detached};
+use crate::os::{RuntimeFault, Stream, check_runtime, is_own_socket, own_uid, peer, set_read_limit, set_write_limit};
 use crate::protocol::{Message, PROTOCOL, Role, SessionInfo, read_message, write_message};
 
 const START_POLL: Duration = Duration::from_millis(2);
@@ -29,6 +29,20 @@ pub(super) fn reach(socket: &Path, host_pid: u32) -> io::Result<Option<Stream>> 
     let stream = Stream::connect(socket)?;
     let expected = peer(&stream)? == (own_uid(), host_pid);
     Ok(expected.then_some(stream))
+}
+
+/// What a failed connect to a running host, or look at who is behind it, says of it.
+fn unreached(error: io::Error) -> LinkError {
+    match error.kind() {
+        // `NotConnected`: macOS answers that when the peer's pid is asked after the host has gone.
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused | io::ErrorKind::NotConnected => LinkError::Gone,
+        _ => io_error(error),
+    }
+}
+
+/// A host that ends closes the connection; past `deadline` the failure says only that it did not answer.
+fn cut_off(deadline: Instant) -> LinkError {
+    if Instant::now() < deadline { LinkError::Gone } else { silent() }
 }
 
 fn reach_host(socket: &Path, host_pid: u32) -> Result<Stream, LinkError> {
@@ -98,16 +112,11 @@ fn wait_for_host(child: &mut Child, runtime: &Path, goes_on: &dyn Fn() -> bool) 
 }
 
 impl HostLink {
-    /// Starts `helper` detached (its own session, standard input, output and error to null), waits until its
-    /// host listens in `runtime`, and attaches to it, for as long as `goes_on` says. The helper
-    /// is called as `helper --runtime <runtime>` and runs the host there, so its socket is
-    /// `terminal-host-<helper pid>-<n>`.
-    ///
-    /// `env` is added to the helper's inherited environment; production passes none.
+    /// Starts the helper that `spawn` gives (`host::spawn`), waits until its host listens in `runtime`, and attaches
+    /// to it, for as long as `goes_on` says. Nothing is spawned for a folder no host may listen in.
     pub fn start(
-        helper: &Path,
         runtime: &Path,
-        env: &[(String, String)],
+        spawn: impl FnOnce() -> io::Result<Child>,
         goes_on: &dyn Fn() -> bool,
     ) -> Result<HostLink, LinkError> {
         // The helper's standard error is closed: only here can the folder's fault be named.
@@ -118,8 +127,7 @@ impl HostLink {
             };
             LinkError::Runtime { reason }
         })?;
-        let mut child = spawn_detached(helper, runtime, env)
-            .map_err(|error| LinkError::Start(StartFault::System(error.to_string())))?;
+        let mut child = spawn().map_err(|error| LinkError::Start(StartFault::System(error.to_string())))?;
         let link = wait_for_host(&mut child, runtime, goes_on);
         if link.is_err() {
             // The helper is ours: nothing is left running or lying behind a failed start.
@@ -154,6 +162,13 @@ impl HostLink {
         HostLink::new(socket.into(), host_pid, stream, reader, connection, &[])
     }
 
+    /// Whether `name` is the file name of a socket of the host that is the process `host_pid`: the number alone may
+    /// follow the prefix, so the name holds no separator and leaves its folder for no other.
+    pub fn is_socket_name(name: &str, host_pid: u32) -> bool {
+        name.strip_prefix(&socket_prefix(host_pid))
+            .is_some_and(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+    }
+
     /// Takes over the running host of the process `host_pid`, whose socket in `runtime` is named `socket_name`, and
     /// returns the link with the sessions the host holds. Until its `Take` it changes nothing in the host and gives up
     /// at `deadline`.
@@ -170,32 +185,36 @@ impl HostLink {
         host_pid: u32,
         deadline: Instant,
     ) -> Result<(Arc<HostLink>, Vec<SessionInfo>), LinkError> {
-        // The number alone may follow the prefix, so the name holds no separator and leaves `runtime` for no other
-        // folder.
-        let numbered = socket_name
-            .strip_prefix(&socket_prefix(host_pid))
-            .is_some_and(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()));
         let socket = runtime.join(socket_name);
-        if !numbered || !is_own_socket(&socket) {
-            return Err(LinkError::Io(format!("{socket_name} is not the socket of a terminal host")));
+        let named = HostLink::is_socket_name(socket_name, host_pid);
+        if !named || !is_own_socket(&socket) {
+            let missing = socket.symlink_metadata().is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+            return Err(if named && missing {
+                LinkError::Gone
+            } else {
+                LinkError::Io(format!("{socket_name} is not the socket of a terminal host"))
+            });
         }
-        let stream = reach_host(&socket, host_pid)?;
+        let stream = reach(&socket, host_pid).map_err(unreached)?.ok_or(LinkError::Peer)?;
         let hello = |stream: &Stream| read_message(&mut Until { stream, deadline });
-        let (mut stream, connection) = greet(stream, Role::Attach, hello)?;
-        write_message(&mut stream, &Message::AskSessions).map_err(io_error)?;
+        let (mut stream, connection) = greet(stream, Role::Attach, hello).map_err(|error| match error {
+            LinkError::Io(_) => cut_off(deadline),
+            other => other,
+        })?;
+        write_message(&mut stream, &Message::AskSessions).map_err(|_| cut_off(deadline))?;
         let Some(Message::Sessions(_)) = read_message(&mut Until { stream: &stream, deadline }) else {
-            return Err(silent());
+            return Err(cut_off(deadline));
         };
         // Cloned before `Take`: a failure after it would close the owner's connection, and end every shell.
         let reader = stream.try_clone().map_err(io_error)?;
         // No deadline from here: closing a connection the host has made the owner would end every shell.
-        stream.set_read_timeout(None).map_err(io_error)?;
-        write_message(&mut stream, &Message::Take).map_err(io_error)?;
+        set_read_limit(&stream, None).map_err(io_error)?;
+        write_message(&mut stream, &Message::Take).map_err(|_| LinkError::Gone)?;
         let sessions = loop {
             match read_message(&mut stream) {
                 Some(Message::Sessions(sessions)) => break sessions,
                 Some(_) => {}
-                None => return Err(silent()),
+                None => return Err(LinkError::Gone),
             }
         };
         let link = HostLink::new(socket, host_pid, stream, reader, connection, &sessions)?;
@@ -211,8 +230,8 @@ impl HostLink {
         connection: u64,
         held: &[SessionInfo],
     ) -> Result<HostLink, LinkError> {
-        stream.set_read_timeout(None).map_err(io_error)?;
-        stream.set_write_timeout(Some(CONTROL_WRITE_LIMIT)).map_err(io_error)?;
+        set_read_limit(&stream, None).map_err(io_error)?;
+        set_write_limit(&stream, Some(CONTROL_WRITE_LIMIT)).map_err(io_error)?;
         let shared = Arc::new(Shared::default());
         // Filled before the reader runs, so that an `Exited` at once finds its session.
         shared.sessions().slots.extend(held.iter().map(|info| {
@@ -227,6 +246,7 @@ impl HostLink {
                 reading.handle(message);
             }
             if !reading.sessions().taken {
+                reading.ended.store(true, Ordering::SeqCst);
                 // Before the sessions hear of the loss, so that the socket is gone when they do.
                 if !reading.closed.load(Ordering::SeqCst) {
                     remove_socket_of_gone_host(&gone);

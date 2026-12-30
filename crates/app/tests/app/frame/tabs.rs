@@ -203,7 +203,7 @@ fn restart_gives_the_same_tab_a_fresh_shell_in_the_open_folder_and_leaves_the_ot
     assert!(app.terminal_text(cx).contains("other"), "the other tab is unchanged");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[gpui_kit::test]
 fn restart_ends_the_old_shells_program_within_two_seconds(cx: &mut TestAppContext) {
     let (_guard, folder) = dir();
@@ -280,7 +280,7 @@ fn plus_and_restart_do_nothing_while_the_open_folder_is_gone(cx: &mut TestAppCon
     assert_eq!(app.restart_confirm(cx), None, "and asks nothing");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[gpui_kit::test]
 fn closing_the_window_ends_every_tab_first_and_waits_once(cx: &mut TestAppContext) {
     let (_guard, folder) = dir();

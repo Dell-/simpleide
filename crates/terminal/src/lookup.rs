@@ -58,14 +58,14 @@ pub fn shell_start(shell: &str, env: &[(String, String)]) -> ShellStart {
     ShellStart { shell: shell.to_string(), env: variables }
 }
 
-fn path_variable(system: System, var: &dyn Fn(&str) -> Option<OsString>) -> OsString {
+pub(crate) fn path_variable(system: System, var: &dyn Fn(&str) -> Option<OsString>) -> OsString {
     // The environment given here is looked up by the exact name, and Windows writes it in more than one way.
     let names: &[&str] = if system == System::Windows { &["Path", "PATH", "path"] } else { &["PATH"] };
     names.iter().find_map(|name| var(name)).unwrap_or_default()
 }
 
 /// The folders of a path value. A relative one would be taken below the working folder, which can be a project.
-fn folders_of(system: System, path: &OsStr) -> Vec<PathBuf> {
+pub(crate) fn folders_of(system: System, path: &OsStr) -> Vec<PathBuf> {
     let mut folders: Vec<PathBuf> = match system {
         System::Windows => windows_split(&path.to_string_lossy()),
         System::Linux | System::Macos => std::env::split_paths(path).collect(),

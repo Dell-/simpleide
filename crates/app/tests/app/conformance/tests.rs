@@ -8,11 +8,12 @@ use component_set::Choices;
 use contract::points::{ItemKind, NoFolderPhrase, SettingsPages, Shortcuts, SideView};
 use contract::settings::{Levels, SettingsPageKind};
 use contract::shortcuts::{self, Act, Keys, PerSystem, Row, ShortcutSet, WindowAct};
-use contract::{Component, Contributes, Lucide, Point, Start, VERSION};
+use contract::{Component, Contributes, Contributions, Lucide, Point, Start, VERSION};
 use editor_points::Highlighter;
 use file_tree_points::{FileIcon, FolderMenu};
 use gpui_kit::TestAppContext;
 use gpui_kit::component::IconName;
+use terminal_points::ShellHost;
 
 use super::check;
 use crate::frame::assert_edges;
@@ -148,11 +149,12 @@ fn every_planted_fault_fails_and_names_the_component_and_its_repair_passes() {
     assert!(message.contains("Zeta Twin"), "{message:?}");
 }
 
-/// The test build's eight components: the product's seven and the sample.
+/// The test build's nine components: the product's eight and the sample.
 const BUILD: &[Component] = &[
     editor_component::COMPONENT,
     file_tree_component::COMPONENT,
     terminal_component::COMPONENT,
+    terminal_host_component::COMPONENT,
     updates_component::COMPONENT,
     sample_component::COMPONENT,
     claude_ide_component::COMPONENT,
@@ -164,7 +166,7 @@ const BUILD: &[Component] = &[
 // declared and not given (or given and not declared), or a check so strict (digits, hyphens, several declared points)
 // that it refuses what the product ships. A bug in the component, or in the check. Names the failing component.
 #[test]
-fn all_eight_components_of_the_test_build_pass_the_module() {
+fn all_nine_components_of_the_test_build_pass_the_module() {
     let failures: Vec<String> =
         BUILD.iter().filter_map(|component| check(component, BUILD).err().map(|message| format!("{}: {message}", component.id))).collect();
     assert!(failures.is_empty(), "{failures:#?}");
@@ -201,10 +203,11 @@ fn the_shortcuts_of_the_whole_build_have_no_fault_and_leave_no_row_out() {
     assert_eq!(sample, Some(("sample", vec!["new-sample"])));
 }
 
-// The eight, counted: the same descriptors with a `start` that counts its calls and then runs the real one. The
+// The nine of the product and the sample, counted: the same descriptors with a `start` that counts its calls and then runs the real one. The
 // order is `IDS`.
-const IDS: [&str; 8] = ["editor", "file-tree", "terminal", "updates", "sample", "claude-ide", "agent-tools", "git"];
-static STARTS: [AtomicUsize; 8] = [const { AtomicUsize::new(0) }; 8];
+const IDS: [&str; 9] =
+    ["editor", "file-tree", "terminal", "updates", "sample", "claude-ide", "agent-tools", "git", "terminal-host"];
+static STARTS: [AtomicUsize; 9] = [const { AtomicUsize::new(0) }; 9];
 
 fn counted_editor(start: &mut Start) {
     STARTS[0].fetch_add(1, Ordering::SeqCst);
@@ -238,6 +241,10 @@ fn counted_git(start: &mut Start) {
     STARTS[7].fetch_add(1, Ordering::SeqCst);
     (git_component::COMPONENT.start)(start);
 }
+fn counted_terminal_host(start: &mut Start) {
+    STARTS[8].fetch_add(1, Ordering::SeqCst);
+    (terminal_host_component::COMPONENT.start)(start);
+}
 
 const COUNTED: &[Component] = &[
     Component { start: counted_editor, ..editor_component::COMPONENT },
@@ -248,6 +255,7 @@ const COUNTED: &[Component] = &[
     Component { start: counted_claude_ide, ..claude_ide_component::COMPONENT },
     Component { start: counted_agent_tools, ..agent_tools_component::COMPONENT },
     Component { start: counted_git, ..git_component::COMPONENT },
+    Component { start: counted_terminal_host, ..terminal_host_component::COMPONENT },
 ];
 
 // Breaks: a part assumes another is on. In one of the 256 sets the window has no first frame (a panic, no
@@ -257,12 +265,16 @@ const COUNTED: &[Component] = &[
 // opened with a folder, so the work area, the strip and the side bar are all in play. Also caught: a
 // window without the tree that cannot open another project, two Open Project… buttons, the field pushed right by a side
 // bar that is not there, or "Nothing is open." and a hint to icons where no part can open anything.
+// The host doubles the sets, so it is on in a few chosen ones only: all on, without the Editor and the tree, with
+// Terminal alone, and without the Terminal it needs.
 #[gpui_kit::test]
 fn every_subset_of_the_eight_starts_in_the_test_frame(cx: &mut TestAppContext) {
     let (_guard, folder) = dir();
-    for set in 0..256u32 {
-        let on = |part: usize| set & (1 << part) != 0;
-        let off: Vec<&str> = (0..8).filter(|&part| !on(part)).map(|part| IDS[part]).collect();
+    let with_the_host = [0b1_1111_1111, 0b1_1111_1100, 0b1_0000_0100, 0b1_1111_1011];
+    for set in (0..256u32).chain(with_the_host) {
+        let chosen = |part: usize| set & (1 << part) != 0;
+        let on = |part: usize| chosen(part) && (IDS[part] != "terminal-host" || chosen(2));
+        let off: Vec<&str> = (0..IDS.len()).filter(|&part| !chosen(part)).map(|part| IDS[part]).collect();
         let which = format!("set {set}: off {off:?}");
         for counter in &STARTS {
             counter.store(0, Ordering::SeqCst);
@@ -275,7 +287,7 @@ fn every_subset_of_the_eight_starts_in_the_test_frame(cx: &mut TestAppContext) {
         // No notice: nothing failed to start, nothing is missing.
         assert!(app.notices(cx).is_empty(), "{which}: a notice was posted: {:?}", app.notices(cx));
         // `start` once in the init and once in the window for a part that is on, never for one that is off.
-        for part in 0..8 {
+        for part in 0..IDS.len() {
             let calls = STARTS[part].load(Ordering::SeqCst);
             // The process init builds the registry a window builds (one call), and the window builds its own (one call).
             assert_eq!(calls, 2 * usize::from(on(part)), "{which}: `start` of {} was called {calls} times", IDS[part]);
@@ -331,9 +343,34 @@ fn every_component_of_the_product_list_is_in_the_conformance_build() {
 
 // Breaks: a component's feature leaves `default`, so the released program silently comes without it. A bug.
 #[test]
-fn the_default_build_has_the_seven_components() {
+fn the_default_build_has_the_eight_components() {
     let ids: Vec<&str> = simple_ide::COMPONENTS.iter().map(|component| component.id).collect();
-    assert_eq!(ids, ["agent-tools", "claude-ide", "editor", "file-tree", "git", "terminal", "updates"]);
+    assert_eq!(ids, ["agent-tools", "claude-ide", "editor", "file-tree", "git", "terminal", "terminal-host", "updates"]);
+}
+
+// Breaks (bug): every restart ends the shells, because the host's row is looked for under another name; or a second
+// part takes the point in silence.
+#[test]
+fn one_part_of_the_product_gives_the_shell_host_and_under_its_own_id() {
+    let declaring: Vec<&Component> = simple_ide::COMPONENTS
+        .iter()
+        .filter(|component| component.contributes.iter().any(|contributes| contributes.point == ShellHost::ID))
+        .collect();
+    let [component] = declaring.as_slice() else { panic!("{} parts declare the point", declaring.len()) };
+    let mut given = Start::new();
+    (component.start)(&mut given);
+    let given = Contributions::new(given.into_contributions());
+    let named: Vec<&str> = given.of::<ShellHost>().iter().map(|program| program.component).collect();
+    assert_eq!(named, [component.id]);
+}
+
+// Breaks (bug): a build that ships the host's part without Terminal.
+#[test]
+fn a_list_with_the_terminals_host_and_without_terminal_is_refused() {
+    assert_eq!(
+        contract::check_composition(&[terminal_host_component::COMPONENT]),
+        Err(contract::Fault::UnknownRequired { component: "terminal-host", required: "terminal" })
+    );
 }
 
 // Break (bug): conformance ignores the prerequisite, calls start before checking, or checks again before returning.

@@ -1,7 +1,7 @@
 //! One data client that stops reading must not freeze the host, and a stop must still
 //! return. Each test builds the same stall: session 1's client never reads while its shell floods, then the
 //! window asks `Sessions` (the restart popover's question). Every wait is bounded, so a hang fails and never blocks.
-#![cfg(target_os = "linux")]
+#![cfg(unix)]
 
 mod host_common;
 mod temp_home;

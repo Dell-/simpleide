@@ -181,6 +181,51 @@ fn launch_checks_find_an_ordinary_helper_beside_the_captured_executable() {
     assert!(need_helper(&facts, "render-helper").is_ok());
 }
 
+// Break (bug): the helper is looked for beside the link, where it is not, or beside a name that leads nowhere.
+#[test]
+fn launch_facts_of_a_linked_program_find_the_helper_beside_the_program() {
+    use ::frame::registry::ExecutableLaunchFacts;
+
+    let root = tempfile::tempdir().unwrap();
+    let installed = root.path().canonicalize().unwrap().join("installed");
+    std::fs::create_dir(&installed).unwrap();
+    std::fs::write(installed.join("ide"), "").unwrap();
+    let link = root.path().join("ide-link");
+    std::os::unix::fs::symlink(installed.join("ide"), &link).unwrap();
+    let facts = ExecutableLaunchFacts::resolved(Some(&link));
+    assert_eq!(facts.helper("render-helper"), installed.join("render-helper"));
+
+    let gone = root.path().join("gone/ide");
+    assert_eq!(ExecutableLaunchFacts::resolved(Some(&gone)).helper("render-helper"), PathBuf::new());
+}
+
+// Break (bug): an open window that `brew upgrade` leaves without the folder of its version starts no terminal.
+#[test]
+fn launch_facts_through_homebrew_find_the_helper_after_an_upgrade() {
+    use std::os::unix::fs::symlink;
+    use ::frame::registry::ExecutableLaunchFacts;
+
+    let root = tempfile::tempdir().unwrap();
+    let prefix = root.path().canonicalize().unwrap();
+    let opt = prefix.join("opt/simple-ide");
+    std::fs::create_dir(prefix.join("opt")).unwrap();
+    let install = |version: &str| {
+        let version = prefix.join("Cellar/simple-ide").join(version);
+        std::fs::create_dir_all(version.join("bin")).unwrap();
+        for file in ["simple-ide", "render-helper"] {
+            std::fs::write(version.join("bin").join(file), "").unwrap();
+        }
+        let _ = std::fs::remove_file(&opt);
+        symlink(&version, &opt).unwrap();
+        version
+    };
+    let old = install("0.9.0");
+    let facts = ExecutableLaunchFacts::resolved(Some(&opt.join("bin/simple-ide")));
+    install("0.9.1");
+    std::fs::remove_dir_all(old).unwrap();
+    assert!(need_helper(&facts, "render-helper").is_ok(), "{:?}", facts.helper("render-helper"));
+}
+
 // Break (bug): the empty or relative executable path allows a lookup of a same-named file in CWD.
 #[test]
 fn launch_checks_refuse_unavailable_and_relative_executable_bases() {

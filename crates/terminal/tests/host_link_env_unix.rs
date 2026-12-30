@@ -1,6 +1,6 @@
-//! `HostLink::start(helper, runtime, env, deadline)`: the pairs are added to the helper's inherited
+//! `host::spawn(helper, runtime, env)`: the pairs are added to the helper's inherited
 //! environment, so the shells the helper's host starts get the test's temporary HOME. The helper is a stand-in script
-//! that records its environment. Linux.
+//! that records its environment.
 #![cfg(unix)]
 
 mod temp_home;
@@ -56,7 +56,12 @@ fn recorded_environment(env: &[(String, String)]) -> HashMap<String, String> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let deadline = Instant::now() + LIMIT;
-        let _ = tx.send(HostLink::start(&helper, &runtime, &pairs, &|| Instant::now() < deadline).map(|_| ()));
+        let _ = tx.send(
+            HostLink::start(&runtime, || terminal::host::spawn(&helper, &runtime, &pairs), &|| {
+                Instant::now() < deadline
+            })
+            .map(|_| ()),
+        );
     });
     let started = Instant::now();
     while !record.exists() {

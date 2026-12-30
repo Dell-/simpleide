@@ -274,6 +274,13 @@ impl Fixture {
         cx.update_window(self.window.into(), |_, window, _| focus.is_focused(window)).unwrap()
     }
 
+    /// The item asks for its own tab to be closed, from inside its view.
+    pub(crate) fn item_asks_close(&self, number: usize, cx: &mut TestAppContext) {
+        let focus = FOCUS.with_borrow(|all| all.iter().find(|(n, _)| *n == number).map(|(_, f)| f.clone()).expect("the item was opened"));
+        cx.update_window(self.window.into(), |_, window, cx| focus.dispatch_action(&contract::CloseItem, window, cx)).unwrap();
+        cx.run_until_parked();
+    }
+
     /// The window question's lines while it is open.
     pub(crate) fn window_lines(&self, cx: &mut TestAppContext) -> Option<Vec<String>> {
         cx.update(|cx| self.app.read(cx).window_question_lines(cx))

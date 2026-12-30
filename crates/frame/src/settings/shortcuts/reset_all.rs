@@ -1,26 +1,15 @@
 //! The question before every change goes back, in a `Dialog` of its own over Settings.
 
-use std::cell::Cell as Once;
-
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::{DialogEntrance, DialogFooter};
-use gpui_kit::component::{WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use workbench::shortcuts::{Edit, Level};
 
 use super::super::is_low;
+use super::super::question::{self, Words};
 use super::model::{self, Cell};
 use super::view::muted;
 use super::{Page, words};
 use crate::shortcuts::Shortcuts;
-
-const CANCEL: &str = "Cancel";
-
-/// Held by the question's `Dialog` alone, so it is gone once that closes.
-pub(super) struct Question {
-    accept: FocusHandle,
-    cancel: FocusHandle,
-}
 
 struct Asked {
     title: String,
@@ -67,60 +56,21 @@ impl Page {
     pub(super) fn ask_reset_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The closing question gives the focus back to where it was at the opening.
         window.focus(&self.reset_all, cx);
-        let question = cx
-            .new(|cx| Question { accept: cx.focus_handle().tab_stop(true), cancel: cx.focus_handle().tab_stop(true) });
-        self.question = question.downgrade();
-        // The frame already drawn still dims Settings.
-        window.observe_release(&question, cx, |_, window, _| window.refresh()).detach();
         let page = cx.weak_entity();
-        let first = Once::new(true);
-        let dialog = window.open_dialog(cx, move |dialog, window, cx| {
-            let (accept, cancel) = {
-                let question = question.read(cx);
-                (question.accept.clone(), question.cancel.clone())
-            };
-            if first.replace(false) {
-                cancel.focus(window, cx);
+        let words = {
+            let page = page.clone();
+            move |window: &mut Window, cx: &mut App| {
+                let asked = page.upgrade()?.read(cx).asked(window, cx);
+                let body = body(asked.changes, asked.more.into_iter().chain(asked.stays));
+                Some(Words { title: asked.title, body, accept: asked.accept, refused: None, second: None })
             }
-            let Some(asked) = page.upgrade().map(|page| page.read(cx).asked(window, cx)) else { return dialog };
-            let yes = {
-                let page = page.clone();
-                move |window: &mut Window, cx: &mut App| {
-                    window.close_dialog(cx);
-                    page.update(cx, |page, cx| page.reset_every_row(window, cx)).ok();
-                }
-            };
-            let enter = {
-                let (accept, yes) = (accept.clone(), yes.clone());
-                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    if accept.is_focused(window) {
-                        yes(window, cx);
-                    } else {
-                        window.close_dialog(cx);
-                    }
-                    false
-                }
-            };
-            let button = |id: &'static str, label: String, focus: &FocusHandle| {
-                Button::new(id).label(label).track_focus(focus).h(px(28.))
-            };
-            let accept_button = button("settings-reset-yes", asked.accept, &accept)
-                .primary()
-                .on_click(move |_, window, cx| yes(window, cx));
-            let cancel_button = button("settings-reset-cancel", CANCEL.to_owned(), &cancel)
-                .on_click(|_, window, cx| window.close_dialog(cx));
-            let width = px(460.).min(window.viewport_size().width - px(32.));
-            dialog
-                .title(asked.title)
-                .w(width)
-                // 130 under the window's top: the kit moves a second dialog 16 down.
-                .margin_top(px(114.))
-                .entrance(DialogEntrance::None)
-                .close_button(false)
-                .on_ok(enter)
-                .child(body(asked.changes, asked.more.into_iter().chain(asked.stays)))
-                .footer(DialogFooter::new().child(accept_button).child(cancel_button))
-        });
+        };
+        let yes = move |window: &mut Window, cx: &mut App| {
+            page.update(cx, |page, cx| page.reset_every_row(window, cx)).ok();
+        };
+        let (question, dialog) =
+            question::open(["settings-reset-yes", "settings-reset-cancel"], words, yes, window, cx);
+        self.question = question;
         self.question_dialog = Some(dialog);
         cx.notify();
     }
@@ -152,17 +102,13 @@ impl Page {
         let asked = self.asked(window, cx);
         let changes = asked.changes.iter().map(|[name, now, after]| format!("{name} | {now} → {after}"));
         let lines = std::iter::once(asked.title).chain(changes).chain(asked.more).chain(asked.stays);
-        Some(lines.chain([asked.accept, CANCEL.to_owned()]).collect())
+        Some(lines.chain([asked.accept, question::CANCEL.to_owned()]).collect())
     }
 
     #[cfg(feature = "test-support")]
     pub(super) fn question_focus(&self, window: &Window, cx: &App) -> Option<String> {
         let question = self.question.upgrade()?;
-        let question = question.read(cx);
-        if question.cancel.is_focused(window) {
-            return Some(CANCEL.to_owned());
-        }
-        question.accept.is_focused(window).then(|| self.asked(window, cx).accept)
+        question.read(cx).focus_name(self.asked(window, cx).accept, None, window)
     }
 }
 

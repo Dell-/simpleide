@@ -2,13 +2,17 @@
 //! through a channel to a foreground task; a failure is a notice and the pill shows what can still
 //! be done.
 
+use std::cell::Cell;
+use std::ffi::OsString;
+use std::path::Path;
 use std::time::Instant;
 
+use contract::{NewWindow, Notice, NoticeAction, NoticeRun, RestartFacts, Restarted, Tone};
 use gpui_kit::base::async_util::unbounded;
 use gpui_kit::*;
 use update::text::{self, Message, RestartReason};
-use update::{Build, InstallError, PutBack, RestartCause, RestartError, RestartRequest, UpdateState, Version};
-use workbench::display_path;
+use update::{Build, InstallError, PutBack, RestartError, RestartRequest, UpdateState, Version};
+use workbench::{close_text, display_path};
 
 use super::popover::Offer;
 use super::{Step, UpdateView};
@@ -86,47 +90,81 @@ impl UpdateView {
         }
     }
 
-    pub(super) fn restart(&mut self, new: Version, window: &mut Window, cx: &mut Context<Self>) {
+    /// The restart itself, once the press was looked at again; the step is `Restarting` already.
+    pub(super) fn hand_over(&mut self, new: Version, facts: &RestartFacts, window: &mut Window, cx: &mut Context<Self>) {
         let Some(install) = self.install.clone() else { return };
-        if self.step != Step::Idle {
-            return;
-        }
-        self.step = Step::Restarting;
-        cx.notify();
-        let (bounds, maximized) = match window.window_bounds() {
-            WindowBounds::Maximized(bounds) => (bounds, true),
-            WindowBounds::Windowed(bounds) | WindowBounds::Fullscreen(bounds) => (bounds, false),
-        };
-        let size = Some((f32::from(bounds.size.width), f32::from(bounds.size.height)));
-        let request = RestartRequest { size, maximized };
-        let folder = self.restart.folder(cx);
         let own = self.own_version;
-        let deadline = Instant::now() + self.step_limit;
-        let (done, answer) = unbounded();
-        std::thread::spawn(move || {
-            let restarted = update::restart(&install, &request, folder.as_deref(), &own, &update::start_detached, deadline);
-            let _ = done.try_send(restarted);
-        });
+        let step_limit = self.step_limit;
+        let start = move |new_window: NewWindow| {
+            let NewWindow { record, folder, input, size, maximized } = new_window;
+            let request = RestartRequest { size, maximized, record: None };
+            // `restart` starts one program.
+            let input = Cell::new(input);
+            let spawn = |exe: &Path, args: &[OsString]| update::start_with_input(exe, args, input.take());
+            let deadline = Instant::now() + step_limit;
+            update::restart(&install, &request, record.as_deref(), folder.as_deref(), &own, &spawn, deadline)
+        };
+        let restarted = self.restart.run(facts, start, window, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(result) = answer.recv().await else { return };
-            let _ = this.update(cx, |this, cx| this.restarted(&new, result, cx));
+            let restarted = restarted.await;
+            let _ = this.update(cx, |this, cx| this.restarted(&new, restarted, cx));
         })
         .detach();
     }
 
-    /// `Ok`: the new window is up and this one goes (the frame closes it). `Err`: by what was put back.
-    fn restarted(&mut self, new: &Version, result: Result<(), RestartError>, cx: &mut Context<Self>) {
-        let Err(error) = result else {
-            self.restart.close_for_restart(cx);
-            return;
+    fn restarted(&mut self, new: &Version, restarted: Restarted<RestartError>, cx: &mut Context<Self>) {
+        match restarted {
+            Restarted::Closed => {}
+            Restarted::Stayed { knows } => self.stayed(knows, cx),
+            Restarted::Ended(status) => {
+                self.restart_over(cx);
+                let status = status.to_string();
+                let message = text::cannot_restart(RestartReason::Exited(&status), &self.own_version.to_string());
+                self.post_message(message, cx);
+            }
+            Restarted::NotBegun(reason) => self.restart_not_begun(&reason, cx),
+            Restarted::Failed(error) => {
+                self.restart_over(cx);
+                if matches!(error.put_back, PutBack::Failed(_)) {
+                    // Both actions would fail again until the installed program changes.
+                    self.broken = Some(*new);
+                }
+                self.post_message(restart_failed(&error, new, &self.own_version), cx);
+            }
+        }
+    }
+
+    /// The new window came up and did not take in time: says what this window keeps.
+    fn stayed(&mut self, knows: bool, cx: &mut Context<Self>) {
+        self.restart_over(cx);
+        let [title, detail] = close_text::old_window_notice(knows);
+        let restart = self.restart.clone();
+        let close = NoticeAction {
+            label: close_text::CLOSE_WINDOW.into(),
+            primary: false,
+            run: NoticeRun::new(move |cx| restart.close_window(cx)),
         };
+        let notice = Notice {
+            title: title.into(),
+            detail: detail.into(),
+            path: None,
+            detail_path: None,
+            tone: Tone::Info,
+            actions: vec![close],
+        };
+        self.post.post(notice, cx);
+    }
+
+    fn restart_not_begun(&mut self, reason: &str, cx: &mut Context<Self>) {
+        self.restart_over(cx);
+        let message = text::cannot_restart(RestartReason::Spawn(reason), &self.own_version.to_string());
+        self.post_message(message, cx);
+    }
+
+    /// This window goes on: the pill can be used again.
+    fn restart_over(&mut self, cx: &mut Context<Self>) {
         self.step = Step::Idle;
         self.drop_popover(cx);
-        if matches!(error.put_back, PutBack::Failed(_)) {
-            // Both actions would fail again until the installed program changes.
-            self.broken = Some(*new);
-        }
-        self.post_message(restart_failed(&error, new, &self.own_version), cx);
         cx.notify();
     }
 
@@ -142,11 +180,7 @@ impl UpdateView {
 
 fn restart_failed(error: &RestartError, new: &Version, current: &Version) -> Message {
     let (new, current) = (new.to_string(), current.to_string());
-    let reason = match &error.cause {
-        RestartCause::Spawn(reason) => RestartReason::Spawn(reason),
-        RestartCause::Exited(status) => RestartReason::Exited(status),
-        RestartCause::Timeout => RestartReason::Timeout,
-    };
+    let reason = RestartReason::from(&error.cause);
     match &error.put_back {
         PutBack::Done => text::cannot_start_new(&new, reason, &current),
         PutBack::NotNeeded => text::cannot_restart(reason, &current),

@@ -1,9 +1,12 @@
 //! Test utilities of the in-process host tests: a host on a thread with its own runtime folder, a control and a
-//! data client built on `terminal::protocol`, and the guard that leaves no process behind. Linux (`/proc`).
+//! data client built on `terminal::protocol`, and the guard that leaves no process behind.
 #![allow(dead_code)]
 
 pub mod owner;
+mod process;
 pub mod replay;
+
+pub use process::{pid_alive, state};
 
 use std::cell::{Cell, RefCell};
 use std::fmt::Debug;
@@ -44,6 +47,8 @@ impl Host {
     }
 
     pub fn start_with(adjust: impl FnOnce(&mut HostConfig)) -> Host {
+        // This host runs in the test process, and macOS starts one with too few files for the tests with many shells.
+        host::raise_open_files();
         // The host listens only in a folder nobody else can enter; a plain temporary folder follows the umask.
         let runtime = tempfile::Builder::new().permissions(std::fs::Permissions::from_mode(0o700)).tempdir().unwrap();
         let mut config = HostConfig::new(runtime.path());
@@ -161,14 +166,6 @@ impl Drop for Host {
     }
 }
 
-/// Alive = in `/proc` and not a zombie.
-pub fn pid_alive(pid: u32) -> bool {
-    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Ok(stat) => stat.rsplit(')').next().and_then(|rest| rest.trim().chars().next()) != Some('Z'),
-        Err(_) => false,
-    }
-}
-
 pub fn wait_dead(pid: u32, within: Duration) -> bool {
     let started = Instant::now();
     while pid_alive(pid) {
@@ -178,6 +175,14 @@ pub fn wait_dead(pid: u32, within: Duration) -> bool {
         std::thread::sleep(Duration::from_millis(20));
     }
     true
+}
+
+/// `set_read_timeout`, but for the `EINVAL` macOS answers once the peer has closed: such a socket never blocks.
+pub fn read_limit(stream: &UnixStream, limit: Duration) {
+    if let Err(error) = stream.set_read_timeout(Some(limit)) {
+        let closed = cfg!(target_os = "macos") && error.raw_os_error() == Some(rustix::io::Errno::INVAL.raw_os_error());
+        assert!(closed, "no read limit: {error}");
+    }
 }
 
 /// A control connection (one per window).
@@ -192,7 +197,7 @@ pub struct Control {
 
 impl Control {
     pub fn raw(stream: UnixStream) -> Control {
-        stream.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+        read_limit(&stream, Duration::from_millis(50));
         Control { stream, buf: Vec::new(), last: [None, None], connection: 0 }
     }
 

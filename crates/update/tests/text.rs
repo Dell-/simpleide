@@ -27,7 +27,7 @@ fn the_install_and_restart_sentences_are_worded_so() {
     assert_eq!(install_facts("0.3.0", None, None), "You have 0.3.0.");
     assert_eq!(
         install_keeps_running("0.3.1"),
-        "Your terminals keep running. 0.3.1 starts after Restart to Update or the next time you open simple-ide."
+        "Installing ends no terminal. 0.3.1 starts after Restart to Update or the next time you open simple-ide."
     );
     assert_eq!(restart_facts("0.3.1", "0.3.0"), "0.3.1 is installed; this window still runs 0.3.0.");
 }

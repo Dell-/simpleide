@@ -8,12 +8,6 @@ use super::hosted::{User, written};
 use super::*;
 use crate::frame::process_init::window_only;
 
-/// The variables of the process `pid`, as `NAME=value`.
-fn environ_of(pid: &str) -> Vec<String> {
-    let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap();
-    environ.split(|byte| *byte == 0).map(|entry| String::from_utf8_lossy(entry).into_owned()).collect()
-}
-
 fn use_more_env(user: &User, more: &[(&str, &str)], cx: &mut TestAppContext) {
     let mut env = user.env();
     env.extend(more.iter().map(|(name, value)| (name.to_string(), value.to_string())));
@@ -71,7 +65,7 @@ fn a_hosted_shell_has_no_descriptor_and_no_name_of_the_hosts(cx: &mut TestAppCon
     let (_guard, folder) = dir();
     let app = window_only(cx, Some(&folder));
     // The fourth is the one `ls` reads the folder with.
-    let open = written(&app, &folder, "ls /proc/self/fd", "fds", cx);
+    let open = written(&app, &folder, &format!("ls {OWN_DESCRIPTORS}"), "fds", cx);
     assert_eq!(open.lines().collect::<Vec<_>>(), ["0", "1", "2", "3"]);
 
     let sockets = std::fs::read_dir(user.root.join("run").join("simple-ide")).unwrap();
@@ -93,7 +87,8 @@ fn a_hosted_shell_is_told_the_apps_window_also_when_the_host_has_another(cx: &mu
     let (_guard, folder) = dir();
     let app = window_only(cx, Some(&folder));
     let host = written(&app, &folder, "echo $PPID", "host", cx).trim().to_string();
-    assert!(environ_of(&host).contains(&format!("{WINDOW_VARIABLE}=1")), "the host has no other window");
+    let of_host = process_environment(host.parse().unwrap());
+    assert!(of_host.contains(&format!("{WINDOW_VARIABLE}=1")), "the host has no other window");
     use_more_env(&user, &[], cx);
     app.click("new-terminal", cx);
     let told = written(&app, &folder, &format!("echo ${WINDOW_VARIABLE}"), "window", cx);

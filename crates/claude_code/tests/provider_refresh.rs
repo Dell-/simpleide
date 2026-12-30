@@ -4,9 +4,13 @@ mod common;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 
-use agent_sessions::{ConversationEntry, ProcessStart, SessionKey, SessionProvider, SessionState};
+use agent_sessions::{ConversationEntry, ProcessStart, SessionKey, SessionProvider};
+#[cfg(target_os = "linux")]
+use agent_sessions::SessionState;
 use claude_code::adapter::ClaudeAdapter;
-use common::{FIRST, LAST, World, title_line, tool_call, tool_result, user_line};
+#[cfg(target_os = "linux")]
+use common::title_line;
+use common::{FIRST, LAST, World, tool_call, tool_result, user_line};
 use serde_json::json;
 
 #[cfg(target_os = "linux")]

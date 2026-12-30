@@ -7,11 +7,13 @@ use contract::points::BusyProbe;
 use contract::{ActionState, ItemEnded, Notice, Ports, PostNotice, TabLead, TabLook, TerminalTarget, WorkItem};
 use gpui_kit::assets::IconName;
 use gpui_kit::{AnyView, App, AppContext as _, Entity, FocusHandle, Focusable as _, Subscription, Window};
+use workbench::label_of;
 
+use crate::handover;
 use crate::names::Names;
 use crate::service;
 use crate::tab::control::KEEP;
-use crate::tab::{Label, TabEvent, TerminalTab};
+use crate::tab::{Asked, Label, TabEvent, TerminalTab};
 use crate::window_state::TerminalWindow;
 
 /// The panel action that starts a new shell in the tab.
@@ -30,21 +32,26 @@ pub(crate) struct TerminalItem {
 }
 
 impl TerminalItem {
-    /// The tab stands at once and asks for its shell.
+    /// The tab stands at once and waits for the shell that was `asked` for.
     pub(crate) fn new(
         title: String,
         window: Rc<TerminalWindow>,
         ports: Ports,
         ended: ItemEnded,
         by: Option<String>,
-        folder: &Path,
+        asked: Asked,
         cx: &mut App,
     ) -> Self {
-        let asked = window.ask(folder, ports.open_file.clone(), cx);
+        let folder = asked.files.folder.clone();
+        let kept = asked.restores.is_some();
         let label = Label::new(Names::new(title.clone()).into());
-        let tab = cx.new(|cx| TerminalTab::new(label.clone(), asked, cx));
-        let row = window.enlist(&title, folder, &tab, &ended, by, ports.open_file);
+        let tab = cx.new(|cx| TerminalTab::new(label.clone(), window.silent(), asked, cx));
+        let row = window.enlist(&title, &folder, &tab, &ended, by, ports.open_file);
         let _events = watch(&tab, row, &label, &window, ended, ports.notices, cx);
+        // The count of the kept terminals has one more.
+        if kept {
+            window.tell_not_back(cx);
+        }
         Self { label, tab, window, row, _events }
     }
 
@@ -71,8 +78,17 @@ fn watch(
 ) -> Subscription {
     let (window, label) = (window.clone(), label.clone());
     cx.subscribe(tab, move |_, event: &TabEvent, cx| match event {
-        TabEvent::Started(view) => window.started(row, view, cx),
-        TabEvent::Failed(failure) => window.failed_to_start(row, failure, &notices, cx),
+        TabEvent::Started(view) => {
+            window.started(row, view, cx);
+            window.tell_not_back(cx);
+        }
+        TabEvent::Failed(failure) => {
+            window.failed_to_start(row, failure, &notices, cx);
+            window.tell_not_back(cx);
+        }
+        TabEvent::GivenUp | TabEvent::TriedAgain => window.tell_not_back(cx),
+        TabEvent::TakeAsked => handover::take_again(&window, cx),
+        TabEvent::Restart => window.start_again(row, window.folder().as_deref(), cx),
         TabEvent::Named => window.rename(row, &label.borrow().full()),
         TabEvent::Kept => window.kept_by_user(row),
         // An agent may choose when its shell ends: the next keys of the user must not go to another terminal then.
@@ -81,7 +97,22 @@ fn watch(
                 ended.report(cx);
             }
         }
-        TabEvent::Left(view) => window.let_go(row, view),
+        TabEvent::Left(view) => {
+            // Before the session goes: the link may go with it.
+            let hosted = view.read(cx).session().hosted();
+            if let Some(late) = hosted.and_then(|(_, link)| window.late.heard(link)) {
+                late.tell(cx);
+            }
+            window.let_go(row, view);
+        }
+        TabEvent::NotComing => {
+            // A tab without a session was waiting for its attach on the taken link.
+            if let Some(late) = window.adopted().and_then(|link| window.late.heard(&link)) {
+                late.tell(cx);
+            }
+            window.retire(row);
+            window.tell_not_back(cx);
+        }
     })
 }
 
@@ -96,7 +127,7 @@ impl WorkItem for TerminalItem {
 
     fn rename(&mut self, name: &str) {
         let mut names = self.label.borrow_mut();
-        names.given = (!name.is_empty()).then(|| name.to_string());
+        names.given = (!label_of(name).is_empty()).then(|| name.to_string());
         self.window.rename(self.row, &names.full());
     }
 
@@ -165,11 +196,13 @@ impl WorkItem for TerminalItem {
         self.window.release_closed(cx);
         self.window.release_name(&self.label.borrow().own);
         self.window.strike(self.row, cx);
+        self.window.tell_not_back(cx);
     }
 
     /// The tab gets a new shell in the folder and keeps its name.
     fn act(&mut self, action: &'static str, folder: &Path, cx: &mut App) -> Result<(), Notice> {
-        if action != RESTART || self.tab.read(cx).is_starting() {
+        let tab = self.tab.read(cx);
+        if action != RESTART || tab.is_starting() || tab.in_old_window().is_some() {
             return Ok(());
         }
         self.window.start_again(self.row, Some(folder), cx);
@@ -178,9 +211,11 @@ impl WorkItem for TerminalItem {
 
     fn action_state(&self, action: &'static str, cx: &App) -> ActionState {
         // From the spinner on, not from the press: the button would dim for one frame at every open.
-        let starting = action == RESTART && self.tab.read(cx).spins();
-        let reason = starting.then_some("Restart Terminal: the terminal is starting");
-        ActionState { enabled: !starting, reason }
+        let tab = self.tab.read(cx);
+        let starting = action == RESTART && tab.spins();
+        let elsewhere = action == RESTART && tab.in_old_window().is_some();
+        let reason = (starting || elsewhere).then_some("Restart Terminal: the terminal is starting");
+        ActionState { enabled: !starting && !elsewhere, reason }
     }
 
     fn busy_probe(&self, cx: &App) -> Option<BusyProbe> {

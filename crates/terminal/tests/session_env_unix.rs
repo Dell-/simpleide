@@ -1,6 +1,6 @@
 //! `SessionConfig.env`: more variables for the shell, applied after the terminal's own, on both paths
 //! (direct, and over an in-process host through a `HostLink`). The shell's HOME and the four `XDG_*_HOME` are the test's
-//! own temporary folders: nothing a test starts touches the user's HOME. Linux.
+//! own temporary folders: nothing a test starts touches the user's HOME.
 #![cfg(unix)]
 
 mod host_common;

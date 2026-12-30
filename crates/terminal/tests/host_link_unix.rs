@@ -1,5 +1,5 @@
 //! `HostLink::connect` and `HostLink::start`: errors are values, never hangs; the helper starts
-//! detached - tested with a stand-in script. Linux (`/proc`).
+//! detached - tested with a stand-in script.
 #![cfg(unix)]
 
 mod host_common;
@@ -14,6 +14,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use host_common::wait_dead;
+use rustix::process::{Pid, getsid};
 use temp_home::temp_home_env;
 use terminal::protocol::{Message, PROTOCOL, ProtocolError, decode, encode};
 use terminal::{HostLink, LinkError, StartFault};
@@ -124,7 +125,9 @@ fn a_helper_that_does_not_exist_is_a_start_error_with_a_reason() {
     let (helper, runtime) = (dir.path().join("no-such-helper"), dir.path().to_path_buf());
     let env = temp_home_env(&runtime);
     let deadline = Instant::now() + LIMIT;
-    let verdict = bounded(move || HostLink::start(&helper, &runtime, &env, &|| Instant::now() < deadline));
+    let verdict = bounded(move || {
+        HostLink::start(&runtime, || terminal::host::spawn(&helper, &runtime, &env), &|| Instant::now() < deadline)
+    });
     match verdict.recv_timeout(LIMIT) {
         Ok(Err(LinkError::Start(StartFault::System(reason)))) => assert!(!reason.is_empty()),
         got => panic!("expected a start error, got {got:?}"),
@@ -140,18 +143,13 @@ fn a_helper_that_exits_at_once_is_a_start_error_with_a_reason() {
     let runtime = dir.path().to_path_buf();
     let env = temp_home_env(&runtime);
     let deadline = Instant::now() + LIMIT;
-    let verdict = bounded(move || HostLink::start(&helper, &runtime, &env, &|| Instant::now() < deadline));
+    let verdict = bounded(move || {
+        HostLink::start(&runtime, || terminal::host::spawn(&helper, &runtime, &env), &|| Instant::now() < deadline)
+    });
     match verdict.recv_timeout(LIMIT) {
         Ok(Err(LinkError::Start(StartFault::Ended { status }))) => assert!(status.contains('3'), "{status}"),
         got => panic!("expected a start error, got {got:?}"),
     }
-}
-
-/// Field 6 (the session id) of `/proc/<pid>/stat`; the name field may hold spaces, so it is cut after the last `)`.
-fn session_of(pid: &str) -> u32 {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-    let rest = stat.rsplit(')').next().unwrap();
-    rest.split_whitespace().nth(3).unwrap().parse().unwrap()
 }
 
 fn kill(pid: u32) {
@@ -168,7 +166,7 @@ impl Drop for Killer {
 }
 
 // Bug: the helper dies with the window's terminal (same session) or holds the app's pipes (standard streams not on
-// null). The stand-in records its own pid, session id and standard streams, then stays alive; the test ends it by
+// null). The stand-in records its own pid and standard streams, then stays alive; the test ends it by
 // that pid, and `start` (which never gets a host from it) then returns a start error.
 #[test]
 fn the_helper_starts_in_its_own_session_with_its_standard_streams_on_null() {
@@ -176,8 +174,8 @@ fn the_helper_starts_in_its_own_session_with_its_standard_streams_on_null() {
     let dir = private_dir();
     let record = dir.path().join("record");
     let body = format!(
-        "sid=$(awk '{{print $6}}' /proc/$$/stat); i=$(readlink /proc/$$/fd/0); o=$(readlink /proc/$$/fd/1); \
-         e=$(readlink /proc/$$/fd/2); {{ echo \"pid=$$\"; echo \"sid=$sid\"; echo \"in=$i\"; echo \"out=$o\"; \
+        "[ /dev/fd/0 -ef /dev/null ] && i=/dev/null; [ /dev/fd/1 -ef /dev/null ] && o=/dev/null; \
+         [ /dev/fd/2 -ef /dev/null ] && e=/dev/null; {{ echo \"pid=$$\"; echo \"in=$i\"; echo \"out=$o\"; \
          echo \"err=$e\"; }} > {tmp}; mv {tmp} {record}; exec sleep 60",
         tmp = dir.path().join("record.tmp").display(),
         record = record.display()
@@ -186,7 +184,9 @@ fn the_helper_starts_in_its_own_session_with_its_standard_streams_on_null() {
     let runtime = dir.path().to_path_buf();
     let env = temp_home_env(&runtime);
     let deadline = Instant::now() + LIMIT;
-    let verdict = bounded(move || HostLink::start(&helper, &runtime, &env, &|| Instant::now() < deadline));
+    let verdict = bounded(move || {
+        HostLink::start(&runtime, || terminal::host::spawn(&helper, &runtime, &env), &|| Instant::now() < deadline)
+    });
     let started = Instant::now();
     while !record.exists() {
         assert!(started.elapsed() < LIMIT, "the stand-in never ran (start returned {:?})", verdict.try_recv());
@@ -196,8 +196,9 @@ fn the_helper_starts_in_its_own_session_with_its_standard_streams_on_null() {
     let field = |name: &str| text.lines().find_map(|l| l.strip_prefix(&format!("{name}="))).unwrap().to_string();
     let pid: u32 = field("pid").parse().unwrap();
     let _ends = Killer(pid);
-    assert_eq!(field("sid"), pid.to_string(), "the helper leads its own session");
-    assert_ne!(field("sid").parse::<u32>().unwrap(), session_of("self"), "not the caller's session");
+    let session = getsid(Pid::from_raw(pid as i32)).unwrap();
+    assert_eq!(session.as_raw_nonzero().get() as u32, pid, "the helper leads its own session");
+    assert_ne!(session, getsid(None).unwrap(), "not the caller's session");
     for stream in ["in", "out", "err"] {
         assert_eq!(field(stream), "/dev/null", "standard {stream}");
     }

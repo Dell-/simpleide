@@ -15,18 +15,20 @@ mod shell;
 
 use std::collections::HashMap;
 use std::io;
+use std::net::Shutdown;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::process::Child;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use crate::os::{
-    self, Listener, RuntimeFault, Stream, check_runtime, file_identity, is_own_socket, on_stop_signals, own_uid,
-    stop_listening,
+    self, Listener, RuntimeFault, Stream, check_runtime, file_identity, is_own_socket, is_self_or_gone,
+    on_stop_signals, own_uid,
 };
 use registry::{Registry, Shared};
 
-pub use crate::os::close_inherited_descriptors;
+pub use crate::os::{close_inherited_descriptors, on_this_system};
 pub use crate::values::HelperProblem;
 
 /// The file name of the host's helper.
@@ -34,6 +36,9 @@ pub const HELPER_NAME: &str = "simple-ide-terminal-host";
 
 /// How long a requested stop waits for the shells to go; they are killed after 2 s.
 const STOP_LIMIT: Duration = Duration::from_millis(2500);
+
+/// What the name of every host's socket starts with; the host's process id follows.
+const SOCKET_NAME_START: &str = "terminal-host-";
 
 /// Numbers the sockets of the hosts of one process (`terminal-host-<pid>-<n>`).
 static SOCKETS: AtomicU64 = AtomicU64::new(0);
@@ -118,6 +123,13 @@ pub fn socket_fits(runtime: &Path) -> bool {
     os::socket_fits(runtime)
 }
 
+/// Starts `helper` detached (its own session, standard input, output and error to null) as
+/// `helper --runtime <runtime>`, which runs the host there, so its socket is `terminal-host-<helper pid>-<n>`.
+/// `env` is added to the helper's inherited environment; production passes none. `HostLink::start` waits for it.
+pub fn spawn(helper: &Path, runtime: &Path, env: &[(String, String)]) -> io::Result<Child> {
+    os::spawn_detached(helper, runtime, env)
+}
+
 /// What keeps the helper at `path` (a link is followed) from being run; its metadata alone is read.
 pub fn helper_problem(path: &Path) -> Option<HelperProblem> {
     os::helper_problem(path)
@@ -125,7 +137,13 @@ pub fn helper_problem(path: &Path) -> Option<HelperProblem> {
 
 /// The start of the name of a socket that the process `pid` hosts; a number follows.
 pub(crate) fn socket_prefix(pid: u32) -> String {
-    format!("terminal-host-{pid}-")
+    format!("{SOCKET_NAME_START}{pid}-")
+}
+
+/// The process that hosts the socket at `path`, as its name says.
+fn socket_pid(path: &Path) -> Option<u32> {
+    let numbers = path.file_name()?.to_str()?.strip_prefix(SOCKET_NAME_START)?;
+    numbers.split_once('-')?.0.parse().ok()
 }
 
 impl HostConfig {
@@ -175,10 +193,15 @@ impl From<RuntimeFault> for HostError {
     }
 }
 
-/// Removes the socket a dead host left: a socket of this user that nobody listens on. Anything else stays.
+/// Removes the socket a dead host left: a socket of this user that refuses a connection and whose process, named in
+/// it, is gone or is this one. A refusal alone proves nothing: macOS refuses also when a living host's queue of
+/// waiting connections is full. Anything else stays.
 pub(crate) fn remove_dead_socket(path: &Path) {
     let refused = |error: io::Error| error.kind() == io::ErrorKind::ConnectionRefused;
-    if is_own_socket(path) && Stream::connect(path).err().is_some_and(refused) {
+    if is_own_socket(path)
+        && Stream::connect(path).err().is_some_and(refused)
+        && socket_pid(path).is_some_and(is_self_or_gone)
+    {
         // An error leaves the file, and the next bind says so.
         let _ = std::fs::remove_file(path);
     }
@@ -188,6 +211,11 @@ pub(crate) fn remove_dead_socket(path: &Path) {
 pub fn stop_on_signals(stop: &StopHandle) -> io::Result<()> {
     let stop = stop.clone();
     on_stop_signals(move || stop.request())
+}
+
+/// Lets the process hold the open files of a full host; the helper's `main` asks for it before `run`.
+pub fn raise_open_files() {
+    os::raise_open_files();
 }
 
 /// Serve until the last shell has ended with no window attached, until no window took ownership within
@@ -208,11 +236,13 @@ pub fn run(config: HostConfig) -> Result<(), HostError> {
         orphan: config.orphan,
         connections: Mutex::new(HashMap::new()),
         next_connection: AtomicU64::new(0),
-        closing: AtomicBool::new(false),
     });
-    let waking = listener.try_clone().map_err(io_error)?;
+    listener.set_nonblocking(true).map_err(io_error)?;
+    // Keeps the socket's inode after the accepting thread has ended, until the file is removed.
+    let _held = listener.try_clone().map_err(io_error)?;
+    let (stopped, stop) = Stream::pair().map_err(io_error)?;
     let accepting = shared.clone();
-    let accept = std::thread::spawn(move || accepting.accept(&listener));
+    let accept = std::thread::spawn(move || accepting.accept(&listener, &stopped));
     let woken = shared.stop.wait(Some(config.first_owner_wait));
     let mut registry = shared.registry();
     // The look for an owner and the mark are one step: an `Open` comes before both or finds the host ending.
@@ -228,12 +258,12 @@ pub fn run(config: HostConfig) -> Result<(), HostError> {
     }
     // Longer than the 2 s after which what did not hang up is killed; past it `run` returns all the same.
     drop(shared.emptied.wait_timeout_while(shared.registry(), STOP_LIMIT, |registry| !registry.is_empty()));
-    shared.closing.store(true, Ordering::SeqCst);
     // Not by a connect to `path`: the file may be gone, or another's by now.
-    stop_listening(&waking);
+    // An error means the accepting thread has gone already.
+    let _ = stop.shutdown(Shutdown::Both);
     let _ = accept.join();
     // Before the connections go, so that no link finds a dead socket to remove first.
-    // Only the file this host bound, whose inode `waking` still holds: the name may be another's by now.
+    // Only the file this host bound, whose inode `_held` still holds: the name may be another's by now.
     let removed = if file_identity(&path) == bound { std::fs::remove_file(&path) } else { Ok(()) };
     shared.close_connections();
     match removed {
@@ -241,3 +271,7 @@ pub fn run(config: HostConfig) -> Result<(), HostError> {
         _ => Ok(()),
     }
 }
+
+#[cfg(test)]
+#[path = "host_tests.rs"]
+mod tests;

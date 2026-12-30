@@ -2,8 +2,8 @@
 //! written here by hand; nothing is computed by the code under test.
 
 use workbench::close_text::{
-    Act, ROW_LIMIT, Row, Running, UnsavedFile, restart_rows, tab_question, unsaved_line, unsaved_tab_question,
-    unsaved_window_question, window_question,
+    Act, ROW_LIMIT, Row, Running, TERMINALS_KEPT, UnsavedFile, restart_block, restart_rows, tab_question, unsaved_line,
+    unsaved_tab_question, unsaved_window_question, window_question,
 };
 
 fn row(label: &str, running: Running) -> Row {
@@ -167,6 +167,40 @@ fn the_restart_rows_say_each_state_in_fixed_words() {
     );
     let (_, lines) = lines_of(Some("p"), &[row("bash 1", Running::Front(None))]);
     assert_eq!(lines[0], "a program is running in bash 1.");
+}
+
+// Breaks: "keep running" said when something ends or nothing is kept, a kind's sentence not shown or shown under the
+// rows, or a sentence over idle terminals without the warning.
+#[test]
+fn what_the_kinds_answered_goes_before_or_instead_of_the_rows() {
+    let block = |rows: &[Row], kept, because: &[&str]| {
+        let because: Vec<String> = because.iter().map(|sentence| sentence.to_string()).collect();
+        let shown = restart_block(Some("p"), rows, kept, &because, None);
+        (shown.warning, shown.lines.into_iter().map(|line| line.text).collect::<Vec<_>>())
+    };
+    assert_eq!(TERMINALS_KEPT, "Your terminals keep running; their panels and tabs come back.");
+    assert_eq!(block(&[], 2, &[]), (false, vec![TERMINALS_KEPT.to_string()]));
+    let idle = [row("bash 1", Running::Idle)];
+    let (_, rows) = lines_of(Some("p"), &idle);
+    assert_eq!(block(&idle, 1, &[]), (false, rows.clone()), "a row ends, so no kept line");
+    assert_eq!(block(&idle, 0, &["It ends."]), (true, vec!["It ends.".to_string(), rows[0].clone()]));
+    assert_eq!(block(&[], 0, &[]), (false, lines_of(Some("p"), &[]).1));
+}
+
+// Breaks: the part that goes off not named, or named for one terminal in the words of several.
+#[test]
+fn a_part_that_goes_off_is_the_reason_in_the_last_line() {
+    let last = |part: &str, rows: &[Row]| {
+        let shown = restart_block(Some("p"), rows, 0, &[], Some(part));
+        (shown.warning, shown.lines.last().unwrap().text.clone())
+    };
+    let busy = [row("bash 1", Running::Front(None))];
+    let ends = "Restart ends it, because Background terminals goes off.";
+    assert_eq!(last("Background terminals", &busy), (true, ends.to_string()));
+    assert_eq!(last("Terminal", &busy), (true, "Restart ends it, because Terminal goes off.".to_string()));
+    let idle = [row("bash 1", Running::Idle), row("bash 2", Running::Idle)];
+    let ends = "Restart ends bash 1 and bash 2, because Background terminals goes off.";
+    assert_eq!(last("Background terminals", &idle), (false, ends.to_string()));
 }
 
 // Breaks: the program's name not marked for the mono font, the mark on the wrong range (the label, the whole line), or

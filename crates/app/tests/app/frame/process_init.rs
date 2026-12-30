@@ -8,6 +8,8 @@ use contract::points::ItemKind;
 use contract::{Component, Contributes, Point, Start, VERSION};
 use gpui_kit::App;
 use gpui_kit::component::IconName;
+#[cfg(unix)]
+use workbench::record::{self, WindowRecord};
 use workbench::shortcuts::System;
 
 use super::*;
@@ -116,6 +118,19 @@ pub(crate) fn window_only(cx: &mut TestAppContext, folder_arg: Option<&Path>) ->
 pub(crate) fn window_with(cx: &mut TestAppContext, folder_arg: Option<&Path>, projects: ProjectsSetup) -> Fixture {
     make_window(cx, folder_arg, |arg, start, setup, window, cx| {
         AppWindow::from_prepared_launch(arg, start, setup, projects, window, cx)
+    })
+}
+
+/// A window that a restart launched: `record` is what the old one left, `restart_file` what it waits to see removed.
+pub(crate) fn window_restarted(cx: &mut TestAppContext, folder: &Path, record: &Path, restart_file: &Path) -> Fixture {
+    // The test clock stood still while the old window was made, and the limits after the commit are looked at by the
+    // real one: without this the take would begin with its time already gone.
+    let executor = cx.executor();
+    executor.advance_clock(std::time::Instant::now().saturating_duration_since(executor.now()));
+    make_window(cx, Some(folder), |arg, start, mut setup, window, cx| {
+        setup.restart_file = Some(restart_file.into());
+        setup.record = Some((record.into(), workbench::record::read(record).unwrap()));
+        AppWindow::from_prepared_launch(arg, start, setup, ProjectsSetup::none(), window, cx)
     })
 }
 
@@ -228,8 +243,8 @@ fn launch_checks_run_once_and_only_resolved_components_start(cx: &mut TestAppCon
     clear_log();
     let (_root, folder) = dir();
     prepare_launch(cx, &folder);
-    let expected = ["check:a-comp", "check:m-dependent", "check:z-survivor", "start:z-survivor"];
-    assert_eq!(logged(), expected, "checks by id, explicit off skipped, only the survivor started");
+    let expected = ["check:a-comp", "check:z-survivor", "start:z-survivor"];
+    assert_eq!(logged(), expected, "checks by id; a part off or needing a failed one is not asked; only the survivor started");
 
     let first = prepared_window(cx, Some(&folder));
     assert_eq!(logged(), [expected.as_slice(), &["start:z-survivor"]].concat());
@@ -269,6 +284,42 @@ fn launch_checks_show_one_dismissible_notice_in_the_first_window_only(cx: &mut T
     fresh_first.wait_until("fresh launch notice", cx, |window, cx| !window.notices(cx).is_empty());
     assert_eq!(fresh_first.notices(cx), ["Renderer cannot run: its helper is missing."]);
     assert_eq!(logged().iter().filter(|entry| *entry == "check:a-comp").count(), 2);
+}
+
+// Breaks (bug): records of dead windows piling up, with folders in them; a living window's removed, or the one this
+// launch reads; a first frame that waits for the disk.
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_launch_removes_the_records_of_gone_windows(cx: &mut TestAppContext) {
+    let state = tempfile::tempdir().unwrap();
+    let windows = state.path().join("simple-ide/windows");
+    let pid = std::process::id();
+    let start = record::process_start(pid).unwrap();
+    // A start time this process did not have stands for a process that is gone.
+    let write = |start| {
+        let record = WindowRecord { folder: None, head: Vec::new(), layout: None };
+        record::write(&windows, pid, start, &record).unwrap()
+    };
+    let (living, gone, read) = (write(start), write(start + 1), write(start + 2));
+    let unfinished = windows.join(format!("{pid}-{}.tmp", start + 3));
+    std::fs::write(&unfinished, "").unwrap();
+    let mut setup = no_updates().apply(cx);
+    setup.record = Some((read.clone(), record::read(&read).unwrap()));
+    cx.executor().allow_parking();
+    let variables = [("XDG_STATE_HOME", state.path().as_os_str())];
+    cx.update(|cx| init_launched(cx, &[TKIND], &Choices::all_on(), &variables));
+
+    cx.open_window(size(px(1280.), px(800.)), |window, cx| {
+        let start: StartInstance = Rc::new(|_| Ok(()));
+        let none = ProjectsSetup::none();
+        let app = cx.new(|cx| AppWindow::from_prepared_launch(None, start, setup, none, window, cx));
+        assert!(gone.exists(), "not on the UI thread");
+        Root::new(app, window, cx)
+    });
+    cx.run_until_parked();
+
+    assert_eq!([gone.exists(), unfinished.exists()], [false, false]);
+    assert_eq!([living.exists(), read.exists()], [true, true]);
 }
 
 struct ObservedLaunch;

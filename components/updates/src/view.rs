@@ -3,6 +3,7 @@
 
 mod pill;
 mod popover;
+mod recheck;
 mod steps;
 
 use std::cell::Cell;
@@ -34,6 +35,7 @@ enum Step {
 
 pub struct UpdateView {
     install: Option<Install>,
+    own_exe: PathBuf,
     homebrew: bool,
     own_version: Version,
     home: Option<PathBuf>,
@@ -48,7 +50,7 @@ pub struct UpdateView {
     restart: WindowRestart,
     post: PostNotice,
     popover: Option<popover::Popover>,
-    /// An ask of `restart.facts` is in flight: at most one (the click, then the refresh).
+    /// An ask of the facts for the popover is in flight: at most one (the click, then the refresh).
     asking: bool,
     step: Step,
     /// The installed version that did not start and could not be replaced: no pill for it.
@@ -69,12 +71,13 @@ impl UpdateView {
     pub fn new(setup: UpdateSetup, restart: WindowRestart, post: PostNotice, cx: &mut Context<Self>) -> Self {
         let UpdateSetup { install, latest, homebrew, own_version, own_exe, step_limit } = setup;
         if let Some(install) = install.clone() {
-            Self::start(install, own_exe, cx);
+            Self::start(install, own_exe.clone(), cx);
         } else if let Some(latest) = latest {
             Self::ask_for_releases(latest, cx);
         }
         Self {
             install,
+            own_exe,
             homebrew,
             own_version,
             home: std::env::var_os("HOME").map(PathBuf::from),

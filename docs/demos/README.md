@@ -232,7 +232,7 @@ Open with Agent in the menu of the file tree starts Claude Code, Codex or anothe
 ![The menu of a folder lists two installed agents; the chosen one starts in a new terminal of the folder](open-with-agent.gif)
 
 ### Agents see what you see
-*Since 0.5.45, changed in 0.5.52, changed in 0.5.57, changed in 0.5.72, changed in 0.5.85, changed in 0.5.86, changed in 0.5.89*
+*Since 0.5.45, changed in 0.5.52, changed in 0.5.57, changed in 0.5.72, changed in 0.5.85, changed in 0.5.86, changed in 0.5.89, changed in 0.6.7*
 
 An AI agent connected through MCP reads what you selected and shows you files in the window.
 
@@ -269,7 +269,7 @@ The tabs stay and say what happened; Restart Terminal starts a new shell in the 
 ![Two terminals; the program that runs them is stopped, both tabs stay, Restart Terminal starts a new shell](terminal-host-stopped.gif)
 
 ### Change the keyboard shortcuts
-*Since 0.5.86, changed in 0.5.87, changed in 0.5.89, changed in 0.5.92*
+*Since 0.5.86, changed in 0.5.87, changed in 0.5.89, changed in 0.5.92, changed in 0.6.4*
 
 The gear opens Settings, which lists the keyboard shortcuts with a search. Click a key, press the new one, then Enter: it
 acts at once. Project sets a key for this project alone, and Undo takes the last change back.
@@ -277,7 +277,7 @@ acts at once. Project sets a key for this project alone, and Undo takes the last
 ![A shortcut is found, changed and used, then another is set for this project alone and undone](settings-shortcuts.gif)
 
 ### Choose what the file tree hides
-*Since 0.5.87, changed in 0.5.89, changed in 0.5.92, changed in 0.5.93*
+*Since 0.5.87, changed in 0.5.89, changed in 0.5.92, changed in 0.5.93, changed in 0.6.3, changed in 0.6.4, changed in 0.6.7*
 
 The page File Tree of Settings has the list: names, paths and patterns, for every project or for the open one. A project can
 show what the others hide.
@@ -285,7 +285,7 @@ show what the others hide.
 ![A project hides a pattern of its own and shows a name that the global list hides](settings-file-tree.gif)
 
 ### Pick what to hide in the tree itself
-*Since 0.5.93*
+*Since 0.5.93, changed in 0.6.3, changed in 0.6.4, changed in 0.6.7*
 
 "Pick in Tree" on the page File Tree of Settings: a click on a file or a folder hides it, another shows it again, and Done
 brings Settings back.
@@ -293,9 +293,32 @@ brings Settings back.
 ![Two folders are hidden by a click each in the tree, one is shown again, and Settings lists the other](pick-in-tree.gif)
 
 ### See which agents are found, and give your own path
-*Since 0.5.92, changed in 0.5.94, changed in 0.5.95*
+*Since 0.5.92, changed in 0.5.94, changed in 0.5.95, changed in 0.6.4*
 
 Settings has a page Agents: the program that Open with Agent starts for each coding agent, and where it was found. Click a
 path to give another program; the arrow brings the default back.
 
 ![An agent gets a path of its own after a wrong one is refused, then its default again](settings-agents.gif)
+
+### Switch parts of the program off
+*Since 0.6.7*
+
+The page Components of Settings has a switch for every part; a change is saved at once and acts at the next start, and a part
+that others need asks first.
+
+![A part is switched off, one that others need asks first and marks two rows, and a click takes the first change back](settings-components.gif)
+
+### Restart to make a switch act
+*Since 0.6.9*
+
+Restart Now on the page Components starts the window again with the switches as you left them. When that would end a running
+program or lose an unsaved file, it names them and asks first.
+
+![With a program running in a terminal, a part is switched off, Restart Now asks and the new window comes up](settings-restart.gif)
+
+### Restart to Update keeps the terminals
+*Since 0.6.2*
+
+The programs in the terminals run on through Restart to Update, and the new window shows the same shells.
+
+![A counter prints once a second, the update is installed and the window restarts, and the counter goes on in the new window](restart-update.gif)

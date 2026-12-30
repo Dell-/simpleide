@@ -41,6 +41,8 @@ desktop=$data/applications/simple-ide.desktop
 icon=$data/icons/hicolor/scalable/apps/simple-ide.svg
 # shellcheck source=read-helpers.sh
 source "$root/tools/install/read-helpers.sh"
+# shellcheck source=../build/components.sh
+source "$root/tools/build/components.sh"
 
 # Calls a program of the build or of the install, which must not hang the script or read its input.
 ask() {
@@ -116,15 +118,17 @@ write_icon() {
 SVG
 }
 
-# Builds (unless --no-build) and sets `source` to the release binary.
+# Builds (unless --no-build) the chosen set of components and sets `source` to the release binary.
 build_release() {
+  # With --no-build the binary may come from any command, which the list says nothing about.
+  [[ $build != 1 ]] || read_components "$root"
   source=${CARGO_TARGET_DIR:-$root/target}/release/simple-ide
   if [[ $build == 1 ]]; then
     # rustup puts cargo in ~/.cargo/bin, which a non-login shell may not have on PATH.
     if ! command -v cargo >/dev/null 2>&1 && [[ -x "$HOME/.cargo/bin/cargo" ]]; then
       PATH="$HOME/.cargo/bin:$PATH"
     fi
-    (cd "$root" && cargo build --release --locked -p simple-ide)
+    (cd "$root" && cargo build --release --locked -p simple-ide ${component_args[@]+"${component_args[@]}"})
     echo "built $source"
   fi
   [[ -x "$source" ]] || { echo "no binary at $source (build first or drop --no-build)" >&2; exit 1; }
@@ -142,7 +146,12 @@ read_version() {
 check_build() {
   local name file line
   read_helpers
+  # The helper `simple-ide-<id>` is built only with the component <id>.
+  built_helpers=()
   for name in "${helpers[@]}"; do
+    ! builds_component "${name#simple-ide-}" || built_helpers+=("$name")
+  done
+  for name in ${built_helpers[@]+"${built_helpers[@]}"}; do
     file=$(dirname "$source")/$name
     [[ -x "$file" ]] || { echo "no helper at $file (build first or drop --no-build)" >&2; exit 1; }
     line=$(ask "$file" --version) || line=
@@ -167,7 +176,7 @@ manifest_text() {
   echo "binary = $1"
   echo "size = $(stat -c %s "$source")"
   if [[ -n "$keeps" ]]; then sed 's/^/keeps = /' <<<"$keeps"; fi
-  for helper in "${helpers[@]}"; do
+  for helper in ${built_helpers[@]+"${built_helpers[@]}"}; do
     echo "helper = $helper $(stat -c %s "$(dirname "$source")/$helper")"
   done
   if [[ -n "${2:-}" ]]; then
@@ -193,7 +202,7 @@ stage_build() {
   local name
   staged=()
   targets=()
-  for name in "${helpers[@]}" simple-ide; do
+  for name in ${built_helpers[@]+"${built_helpers[@]}"} simple-ide; do
     stage "$1/$name$2"
     cp "$(dirname "$source")/$name" "$staged_file"
     chmod 755 "$staged_file"

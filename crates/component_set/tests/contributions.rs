@@ -23,3 +23,11 @@ fn a_contribution_is_idle_while_its_host_is_off_and_live_when_it_is_on() {
     let r = resolved(&cat, &["base"]);
     assert_eq!(r.contribution("hook", "tree"), Some(&Contribution::Idle("tree".into())));
 }
+
+// Break: the frame, which is no part of the catalogue, counts as a host that is off. A bug.
+#[test]
+fn a_contribution_to_the_frame_is_never_idle() {
+    let cat = Catalogue::new(vec![part("kind").contributes_to(&["frame"])]);
+    let r = resolved(&cat, &[]);
+    assert_eq!(r.contribution("kind", "frame"), Some(&Contribution::Live));
+}

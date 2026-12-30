@@ -1,8 +1,9 @@
 //! What one terminal tab shows: the wait for its shell, the shell's view, or why it has none.
 
 pub(crate) mod control;
+mod without;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -12,8 +13,11 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::prelude::FluentBuilder as _;
+use futures::StreamExt as _;
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
+use futures::future::LocalBoxFuture;
 use gpui_kit::*;
-use terminal::{Key, Modifiers, Ticket};
+use terminal::{Key, Modifiers, Session};
 
 use crate::held::{Held, Input};
 use crate::names::Names;
@@ -22,18 +26,41 @@ use crate::view::{
     self, CopySelection, Ended, Files, PasteClipboard, Pressed, SendBackTab, SendTab, Started, TerminalView, Titled,
 };
 use crate::window_host::HostStarts;
+use without::Without;
 
 /// A shell that is there sooner than this shows no spinner.
 const SPINNER_AFTER: Duration = Duration::from_millis(200);
+/// A kept shell that is back sooner than this shows no words.
+const LINES_AFTER: Duration = Duration::from_secs(1);
 const SPINNER_SIZE: f32 = 24.;
 
 pub(crate) type Label = Rc<RefCell<Names>>;
-pub(crate) type Answer = Ticket<Result<Started, Failure>>;
+/// Dropping it cancels the request.
+pub(crate) type Answer = LocalBoxFuture<'static, Result<Started, Failure>>;
+/// Ends another window's shell that the tab still waits for.
+pub(crate) type EndKept = Box<dyn FnOnce()>;
+
+/// Another window's shell that the tab waits for.
+pub(crate) struct Kept {
+    pub(crate) session: u32,
+    pub(crate) shell_pid: u32,
+    pub(crate) end: EndKept,
+    pub(crate) again: UnboundedSender<()>,
+}
+
+/// The tab's side of the wait for another window's shell.
+pub(crate) struct Restores {
+    pub(crate) kept: Kept,
+    /// The wait has lasted too long.
+    pub(crate) given_up: UnboundedReceiver<()>,
+}
 
 pub(crate) struct Asked {
     pub(crate) answer: Answer,
     /// What bounds the tab's wait; none for a shell that needs no host.
     pub(crate) limit: Option<HostStarts>,
+    /// Set for a shell that is another window's and may run a program already.
+    pub(crate) restores: Option<Restores>,
     pub(crate) files: Files,
 }
 
@@ -48,6 +75,16 @@ pub(crate) enum TabEvent {
     Ended,
     /// The shell went with its host or was taken over: the tab stays without it.
     Left(Entity<TerminalView>),
+    /// The shell it waited for does not come: its host ended, or the old window keeps it.
+    NotComing,
+    /// The shell it waits for is told of as not back.
+    GivenUp,
+    /// The user pressed the tab's Try Again: it waits again.
+    TriedAgain,
+    /// The user pressed the Try Again of a tab that waits for the old window.
+    TakeAsked,
+    /// The user pressed the tab's Restart Terminal.
+    Restart,
 }
 
 pub struct TerminalTab {
@@ -60,24 +97,30 @@ pub struct TerminalTab {
     control: Option<control::Control>,
     /// Has the focus after the user gave the terminal back to the agent: keys go nowhere.
     beside: FocusHandle,
+    /// While set, a tab whose shell was taken keeps its last frame.
+    silent: Rc<Cell<bool>>,
 }
 
 enum State {
     Starting(Starting),
-    Shell { view: Entity<TerminalView>, _events: [Subscription; 3] },
+    /// `brought_back` is set for a shell that was another window's.
+    Shell { view: Entity<TerminalView>, brought_back: bool, _events: [Subscription; 3] },
     NoShell(Without),
-}
-
-#[derive(Clone, Copy)]
-enum Without {
-    NotStarted,
-    HostLost,
-    Taken,
 }
 
 struct Starting {
     held: Held,
+    restores: Option<Kept>,
+    /// The tab says that the shell is not back; it still takes the shell when it comes.
+    given_up: bool,
+    _given_up: Option<Task<()>>,
     spins: bool,
+    /// The wait for a kept shell has lasted long enough for words.
+    says: bool,
+    /// The kept terminals that have their screen, and those that have it or wait for it.
+    back: (usize, usize),
+    /// Another program took the shells while the window was handing them over.
+    taken: bool,
     /// Dropping it drops the ticket, which cancels the request.
     _answer: Task<()>,
     _spinner: Task<()>,
@@ -87,9 +130,9 @@ struct Starting {
 }
 
 impl TerminalTab {
-    pub(crate) fn new(label: Label, asked: Asked, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(label: Label, silent: Rc<Cell<bool>>, asked: Asked, cx: &mut Context<Self>) -> Self {
         let state = Self::starting(asked, cx);
-        Self { label, focus: cx.focus_handle(), state, control: None, beside: cx.focus_handle() }
+        Self { label, focus: cx.focus_handle(), state, control: None, beside: cx.focus_handle(), silent }
     }
 
     /// Ends what the tab has and waits for another shell, which is the user's; what was held is dropped.
@@ -101,17 +144,27 @@ impl TerminalTab {
         cx.notify();
     }
 
-    fn starting(Asked { answer, limit, files }: Asked, cx: &mut Context<Self>) -> State {
+    fn starting(Asked { answer, limit, restores, files }: Asked, cx: &mut Context<Self>) -> State {
         let _answer = cx.spawn(async move |this, cx| {
             let answer = answer.await;
             // The tab may be gone: the answer is dropped, which ends its shell.
             let _ = this.update(cx, |this, cx| this.answered(answer, files, cx));
         });
+        // Both from the press: a later one made after the first would start late on a busy machine.
+        let executor = cx.background_executor();
+        let (spinner, words) = (executor.timer(SPINNER_AFTER), executor.timer(LINES_AFTER));
         let _spinner = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SPINNER_AFTER).await;
+            spinner.await;
             let _ = this.update(cx, |this, cx| {
                 if let State::Starting(starting) = &mut this.state {
                     starting.spins = true;
+                    cx.notify();
+                }
+            });
+            words.await;
+            let _ = this.update(cx, |this, cx| {
+                if let State::Starting(starting) = &mut this.state {
+                    starting.says = true;
                     cx.notify();
                 }
             });
@@ -122,7 +175,64 @@ impl TerminalTab {
                 let _ = this.update(cx, |this, cx| this.failed(Failure::NotStarted, cx));
             })
         });
-        State::Starting(Starting { held: Held::default(), spins: false, _answer, _spinner, _limit })
+        let (restores, told) = restores.map(|Restores { kept, given_up }| (kept, given_up)).unzip();
+        let _given_up = told.map(|mut told| {
+            cx.spawn(async move |this, cx| {
+                while told.next().await.is_some() {
+                    let _ = this.update(cx, |this, cx| this.give_up(cx));
+                }
+            })
+        });
+        State::Starting(Starting {
+            held: Held::default(),
+            restores,
+            given_up: false,
+            _given_up,
+            spins: false,
+            says: false,
+            back: (0, 0),
+            taken: false,
+            _answer,
+            _spinner,
+            _limit,
+        })
+    }
+
+    /// The take is asked for again: the tab waits for its shell.
+    pub(crate) fn wait_again(&mut self, asked: Asked, cx: &mut Context<Self>) {
+        self.state = Self::starting(asked, cx);
+        cx.notify();
+    }
+
+    fn give_up(&mut self, cx: &mut Context<Self>) {
+        if let State::Starting(starting) = &mut self.state {
+            starting.given_up = true;
+            cx.emit(TabEvent::GivenUp);
+            cx.notify();
+        }
+    }
+
+    /// A given-up tab waits again, and its shell is asked for unless that is under way.
+    pub(crate) fn try_again(&mut self, cx: &mut Context<Self>) {
+        let State::Starting(starting) = &mut self.state else { return };
+        if !std::mem::take(&mut starting.given_up) {
+            return;
+        }
+        if let Some(kept) = &starting.restores {
+            // The wait is gone only with an answer, which the tab has next.
+            let _ = kept.again.unbounded_send(());
+        }
+        cx.notify();
+    }
+
+    /// The title of a tab that says that its shell is not back.
+    pub(crate) fn not_back(&self) -> Option<String> {
+        let given_up = matches!(&self.state, State::Starting(starting) if starting.given_up);
+        given_up.then(|| self.title())
+    }
+
+    pub(crate) fn title(&self) -> String {
+        self.label.borrow().shown().into()
     }
 
     fn answered(&mut self, answer: Result<Started, Failure>, files: Files, cx: &mut Context<Self>) {
@@ -138,23 +248,39 @@ impl TerminalTab {
             cx.subscribe(&view, |this, view, ended: &Ended, cx| match ended {
                 Ended::ByItself => cx.emit(TabEvent::Ended),
                 Ended::HostLost => this.left(view, Without::HostLost, cx),
+                Ended::Taken if this.silent.get() => {}
                 Ended::Taken => this.left(view, Without::Taken, cx),
             }),
             cx.subscribe(&view, |this, _, _: &Pressed, cx| this.take(cx)),
             cx.subscribe(&view, |this, _, Titled(title), cx| this.name_session(terminal::session_name(title), cx)),
         ];
         cx.emit(TabEvent::Started(view.clone()));
-        self.state = State::Shell { view, _events };
+        self.state = State::Shell { view, brought_back: starting.restores.is_some(), _events };
         cx.notify();
     }
 
     /// Gives up the wait: the ticket goes with it, so a shell that still comes is ended.
     fn failed(&mut self, failure: Failure, cx: &mut Context<Self>) {
-        if !self.is_starting() {
+        let State::Starting(starting) = &mut self.state else { return };
+        // While the shells are handed over the tab waits on: `tell_taken` ends the wait then.
+        if matches!(failure, Failure::Taken) && self.silent.get() {
+            starting.taken = true;
             return;
         }
-        self.state = State::NoShell(Without::NotStarted);
-        cx.emit(TabEvent::Failed(failure));
+        // No notice for a kept terminal that does not come back: the tab's lines say it.
+        let (why, event) = match failure {
+            Failure::HostGone => (Without::HostLost, TabEvent::NotComing),
+            Failure::InOldWindow => {
+                // Only an attach answers so.
+                let Some(kept) = &starting.restores else { return };
+                (Without::InOldWindow(kept.session, kept.shell_pid), TabEvent::NotComing)
+            }
+            Failure::NotKept => (Without::NotKept, TabEvent::NotComing),
+            Failure::Taken => (Without::Taken, TabEvent::NotComing),
+            failure => (Without::NotStarted, TabEvent::Failed(failure)),
+        };
+        self.state = State::NoShell(why);
+        cx.emit(event);
         cx.notify();
     }
 
@@ -174,25 +300,81 @@ impl TerminalTab {
         cx.notify();
     }
 
+    /// For a tab that waits for the old window.
+    pub(crate) fn old_window_ended(&mut self, cx: &mut Context<Self>) {
+        self.state = State::NoShell(Without::HostLost);
+        cx.notify();
+    }
+
+    pub(crate) fn tell_taken(&mut self, cx: &mut Context<Self>) {
+        match &self.state {
+            State::Shell { view, .. } if view.read(cx).session().taken() => {
+                self.left(view.clone(), Without::Taken, cx);
+            }
+            State::Starting(starting) if starting.taken => self.failed(Failure::Taken, cx),
+            _ => {}
+        }
+    }
+
+    /// Has the screen of a shell that was another window's.
+    pub(crate) fn is_back(&self) -> bool {
+        matches!(self.state, State::Shell { brought_back: true, .. })
+    }
+
+    pub(crate) fn tell_back(&mut self, back: usize, all: usize, cx: &mut Context<Self>) {
+        let State::Starting(starting) = &mut self.state else { return };
+        if std::mem::replace(&mut starting.back, (back, all)) != (back, all) {
+            cx.notify();
+        }
+    }
+
     /// Ends the shell, or gives up the one that is waited for.
     pub(crate) fn close(&mut self, cx: &mut App) {
-        if let State::Shell { view, .. } = &self.state {
-            view.read(cx).end();
+        match std::mem::replace(&mut self.state, State::NoShell(Without::NotStarted)) {
+            State::Shell { view, .. } => view.read(cx).end(),
+            State::Starting(Starting { restores: Some(kept), .. }) => (kept.end)(),
+            _ => {}
         }
-        self.state = State::NoShell(Without::NotStarted);
         self.label.borrow_mut().session = None;
     }
 
+    pub(crate) fn session<'a>(&self, cx: &'a App) -> Option<&'a Session> {
+        match &self.state {
+            State::Shell { view, .. } => Some(view.read(cx).session()),
+            _ => None,
+        }
+    }
+
+    /// The session of another window's shell that the tab still waits for, and that shell's pid.
+    pub(crate) fn waits_for(&self) -> Option<(u32, u32)> {
+        let State::Starting(starting) = &self.state else { return None };
+        starting.restores.as_ref().map(|kept| (kept.session, kept.shell_pid))
+    }
+
+    /// The name the tab comes back under.
+    pub(crate) fn kept_label(&self) -> String {
+        self.label.borrow().kept().into()
+    }
+
+    /// Waits for its shell and says no more than that.
     pub(crate) fn is_starting(&self) -> bool {
-        matches!(self.state, State::Starting(_))
+        matches!(&self.state, State::Starting(starting) if !starting.given_up)
     }
 
     pub(crate) fn has_no_shell(&self) -> bool {
         matches!(self.state, State::NoShell(_))
     }
 
+    /// The session and the shell's pid of a tab that waits for the old window.
+    pub(crate) fn in_old_window(&self) -> Option<(u32, u32)> {
+        match self.state {
+            State::NoShell(Without::InOldWindow(session, shell_pid)) => Some((session, shell_pid)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn spins(&self) -> bool {
-        matches!(&self.state, State::Starting(starting) if starting.spins)
+        matches!(&self.state, State::Starting(starting) if starting.spins && !starting.given_up)
     }
 
     /// `line` and Enter go to the shell that is waited for, before what is typed meanwhile.
@@ -244,8 +426,11 @@ impl TerminalTab {
         view.read(cx).shell_pid()
     }
 
-    /// Only a shell holds programs.
+    /// Only a shell holds programs, and one that is being restored may hold them already.
     pub(crate) fn busy_probe(&self, cx: &App) -> Option<BusyProbe> {
+        if matches!(&self.state, State::Starting(starting) if starting.restores.is_some()) {
+            return Some(Box::new(|| Running::Unknown));
+        }
         let State::Shell { view, .. } = &self.state else { return None };
         let probe = view.read(cx).foreground_probe();
         Some(Box::new(move || running_of(probe.running())))
@@ -274,6 +459,7 @@ impl TerminalTab {
             .size_full()
             .bg(rgb(theme::BG_MAIN))
             .flex()
+            .flex_col()
             .items_center()
             .justify_center()
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
@@ -294,49 +480,7 @@ impl TerminalTab {
                 }
             }))
             .when(spins, |area| area.child(spinner()))
-            .into_any_element()
-    }
-
-    fn lines(&self, why: Without) -> [String; 2] {
-        let names = self.label.borrow();
-        let label = names.shown();
-        let (first, second) = match why {
-            Without::NotStarted => (
-                format!("{label} did not start."),
-                "Restart Terminal tries again and says why if it fails; Close Terminal closes this tab.",
-            ),
-            Without::HostLost => (
-                format!("{label} ended because the terminal host stopped."),
-                "Its programs have ended. Restart Terminal starts a new shell in this tab; Close Terminal closes it.",
-            ),
-            Without::Taken => (
-                format!("{label} was taken over by another program."),
-                "Its programs keep running there. Restart Terminal starts a new shell in this tab; Close Terminal \
-                 closes it.",
-            ),
-        };
-        [first, second.into()]
-    }
-
-    fn without_shell(&self, why: Without) -> AnyElement {
-        let [first, second] = self.lines(why);
-        let line = |id: &'static str, color: u32, text: String| {
-            div().id(id).test_support().mx(px(20.)).text_color(rgb(color)).child(text)
-        };
-        div()
-            .id("terminal-not-started")
-            .test_support()
-            .track_focus(&self.focus)
-            .size_full()
-            .bg(rgb(theme::BG_MAIN))
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .text_size(px(13.))
-            .text_center()
-            .child(line("terminal-not-started-state", theme::FG, first))
-            .child(line("terminal-not-started-ways", theme::FG_MUTED, second))
+            .children(self.waiting_words())
             .into_any_element()
     }
 }
@@ -359,9 +503,14 @@ impl TerminalTab {
         }
     }
 
+    pub fn bringing_back(&self) -> Option<[String; 2]> {
+        self.waiting_lines()
+    }
+
     pub fn lines_shown(&self) -> Option<[String; 2]> {
         match self.state {
             State::NoShell(why) => Some(self.lines(why)),
+            State::Starting(Starting { given_up: true, .. }) => Some(self.lines(Without::NotBack)),
             _ => None,
         }
     }
@@ -381,9 +530,10 @@ impl Render for TerminalTab {
             self.take(cx);
         }
         let shown = match &self.state {
+            State::Starting(starting) if starting.given_up => self.without_shell(Without::NotBack, window, cx),
             State::Starting(starting) => self.waiting(starting.spins, cx),
             State::Shell { view, .. } => view.clone().into_any_element(),
-            State::NoShell(why) => self.without_shell(*why),
+            State::NoShell(why) => self.without_shell(*why, window, cx),
         };
         // The badge stands beside the terminal, not inside it: its clicks never pass the terminal's handlers.
         let badge = self.badge(window, cx);

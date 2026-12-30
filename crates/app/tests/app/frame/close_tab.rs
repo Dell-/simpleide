@@ -55,6 +55,26 @@ fn an_idle_tab_and_a_tab_without_a_probe_close_at_once(cx: &mut TestAppContext) 
     assert_eq!(script(3).calls(), 0);
 }
 
+// Breaks (bug): a button inside an item that closes the tab of the panel that has the focus, or ends a program
+// without the question.
+#[gpui_kit::test]
+fn an_item_that_asks_to_be_closed_is_asked_as_by_its_x(cx: &mut TestAppContext) {
+    let (_guard, _folder, app) = open_scripts(cx, size(px(1280.), px(800.)), TWO_KINDS);
+    script(1).answer(busy("sleep"));
+    script(2).answer(busy("vim"));
+    app.select_tab("script 2", cx);
+    app.item_asks_close(1, cx);
+    assert_eq!(app.wait_tab_question(cx), busy_lines("sleep is running in script 1.", "Close Terminal ends it."));
+    assert!(!script(1).was_closed() && !script(2).was_closed());
+    app.keys("escape", cx);
+
+    script(1).answer(Running::Idle);
+    app.select_tab("script 2", cx);
+    app.item_asks_close(1, cx);
+    app.wait_until("the idle tab to close", cx, |_, _| script(1).was_closed());
+    assert!(!script(2).was_closed());
+}
+
 // Breaks: the geometry of the popover: not 340 wide, not below the close slot with a 4 px gap, not
 // at the clicked tab's left edge, buttons not 28 high and 8 apart, a button less than 60 px below the click point
 // (a double click would hit it), Cancel not focused. A bug (a popover under the wrong tab, an Enter after the click

@@ -9,6 +9,7 @@ use gpui_kit::{AssetSource, Result, SharedString};
 icon_assets!(
     ExtraIcons,
     [
+        Blocks,
         Bookmark,
         Bot,
         Terminal,

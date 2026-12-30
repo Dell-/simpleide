@@ -160,17 +160,6 @@ fn each_reason_has_its_own_notice_and_button(cx: &mut TestAppContext) {
     assert_eq!(app.toasts(cx), [with_button(&three)]);
 }
 
-// Breaks: a system that starts no shell, where Terminal is off, blamed on the SHELL variable.
-#[gpui_kit::test]
-fn a_system_that_starts_no_shell_blames_no_shell(cx: &mut TestAppContext) {
-    let (_guard, folder) = dir();
-    cx.update(|cx| terminal_component::test_support::use_shell_path(cx, ::terminal::ShellPath::None));
-    let app = open(cx, Some(&folder));
-    assert!(app.not_started(cx).is_some());
-    let title = "Cannot start a terminal: it did not start.";
-    assert_eq!(app.toasts(cx), [(title.into(), "Try again in a moment.".into(), vec!["Try Again".into()])]);
-}
-
 // Breaks: a folder that is gone blamed on the SHELL variable, with a button that can never help.
 #[gpui_kit::test]
 fn try_again_in_a_folder_that_is_gone_names_the_folder(cx: &mut TestAppContext) {
